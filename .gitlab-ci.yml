@@ -1,0 +1,131 @@
+# Prevent duplicate pipelines (MR and BRANCH pipelines, when a MR is opened for the given branch)
+workflow:
+  rules:
+  - if: '$CI_OPEN_MERGE_REQUESTS != null && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "webide")'
+    when: never
+  - when: always
+
+default:
+  tags: [ flarenetwork ]
+
+stages:
+- build
+- lint
+- test
+
+##
+## PARTIALS
+##
+
+.partials:
+  cache-nodejs:
+    key:
+      files: [ pnpm-lock.yaml ]
+    paths:
+    - node_modules/
+    policy: pull
+
+
+##
+## SCANNERS
+##
+
+include:
+- template: Jobs/SAST.latest.gitlab-ci.yml
+- template: Jobs/Dependency-Scanning.latest.gitlab-ci.yml
+- template: Jobs/Secret-Detection.latest.gitlab-ci.yml
+
+sast:
+  needs: []
+
+dependency_scanning:
+  needs: []
+
+.secret-analyzer:
+  needs: []
+
+
+##
+## BUILD
+##
+
+build-node-modules:
+  stage: build
+  needs: []
+  image: node:24
+  timeout: 10 minutes
+  script:
+  - corepack enable pnpm
+  - pnpm install --frozen-lockfile
+  cache:
+  - key:
+      files: [ pnpm-lock.yaml ]
+    paths:
+    - node_modules/
+    policy: pull-push
+
+
+##
+## LINTERS
+##
+
+lint-contracts:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm lint-sol-contracts
+
+lint-test:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm lint-sol-test
+
+
+##
+## TESTS
+##
+
+test:
+  stage: test
+  image: flarefoundation/foundry-custom:latest
+  tags: [ flarenetwork-md ]
+  timeout: 10 minutes
+  needs: []
+  before_script:
+  - forge soldeer install
+  - forge build
+  script:
+  - forge test -vvv
+
+
+##
+## COVERAGE
+##
+
+coverage:
+  stage: test
+  image: flarefoundation/foundry-custom:latest
+  tags: [ flarenetwork-md ]
+  timeout: 10 minutes
+  needs: []
+  before_script:
+  - forge soldeer install
+  script:
+  - forge coverage --report summary --report lcov
+  # Captures the "% Lines" value from the forge summary "Total" row.
+  coverage: '/^\| Total\s+\| (\d+\.\d+)%/'
+  artifacts:
+    expire_in: 30 days
+    paths:
+    - lcov.info

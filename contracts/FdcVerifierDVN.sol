@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
+import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
+import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
+
+/**
+ * @title FdcVerifierDVN
+ * @notice A LayerZero V2 DVN verifier backed by Flare FDC `EVMTransaction`
+ *         attestations. The off-chain worker proves the source `PacketSent` log
+ *         with FDC, then calls `verifyPacket` here. The contract checks that
+ *         proof against the FDC Merkle root held by the `Relay` on this chain
+ *         (Flare's own Relay, or a relayed mirror on a non-Flare chain),
+ *         confirms the packet came from the expected source chain and Endpoint,
+ *         and hands it to LayerZero's `ReceiveUln302` so the message can be
+ *         delivered. Trust reduces to the Flare validator set.
+ */
+contract FdcVerifierDVN is IFdcVerifierDVN {
+    // Decoded LayerZero packet header; memory-only, so field order follows the
+    // wire layout rather than storage packing.
+    // solhint-disable-next-line gas-struct-packing
+    struct PacketHeader {
+        uint8 version;
+        uint64 nonce;
+        uint32 srcEid;
+        bytes32 sender;
+        uint32 dstEid;
+        bytes32 receiver;
+    }
+
+    uint256 public constant FDC_PROTOCOL_ID = 200;
+    bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE =
+        0x45564d5472616e73616374696f6e000000000000000000000000000000000000;
+    bytes32 public constant PACKET_SENT_SIG =
+        0x1ab700d4ced0c005b164c0f789fd09fcbb0156d4c2041b8a3bfbcd961cd1567f;
+    uint256 public constant PACKET_HEADER_LENGTH = 81;
+    uint256 public constant PACKET_MIN_LENGTH = 113;
+    uint8 public constant PACKET_VERSION = 1;
+    uint8 public constant TX_STATUS_SUCCESS = 1;
+
+    IRelay public immutable relay;
+    address public immutable receiveUln302;
+    address public immutable sourceEndpointV2;
+    bytes32 public immutable expectedSourceId;
+    uint32 public immutable sourceEid;
+    uint32 public immutable destinationEid;
+    uint16 public immutable requiredConfirmations;
+
+    mapping(bytes32 packetKey => bool verified) public isVerified;
+
+    constructor(
+        address _relay,
+        address _receiveUln302,
+        address _sourceEndpointV2,
+        bytes32 _expectedSourceId,
+        uint32 _sourceEid,
+        uint32 _destinationEid,
+        uint16 _requiredConfirmations
+    ) {
+        require(
+            _relay != address(0) &&
+            _receiveUln302 != address(0) &&
+            _sourceEndpointV2 != address(0),
+            ZeroAddress()
+        );
+        require(_requiredConfirmations > 0, InvalidConfirmations());
+        relay = IRelay(_relay);
+        receiveUln302 = _receiveUln302;
+        sourceEndpointV2 = _sourceEndpointV2;
+        expectedSourceId = _expectedSourceId;
+        sourceEid = _sourceEid;
+        destinationEid = _destinationEid;
+        requiredConfirmations = _requiredConfirmations;
+    }
+
+    function verifyPacket(
+        IEVMTransaction.Proof calldata _proof
+    )
+        external payable
+    {
+        uint256 relayFee = relay.protocolFeeInWei(FDC_PROTOCOL_ID);
+        require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
+
+        bytes32 leaf = keccak256(abi.encode(_proof.data));
+        require(
+            relay.verify{value: msg.value}(
+                FDC_PROTOCOL_ID,
+                _proof.data.votingRound,
+                leaf,
+                _proof.merkleProof
+            ),
+            InvalidProof()
+        );
+
+        _validateResponse(_proof.data);
+
+        IEVMTransaction.Event calldata packetSent = _findPacketSent(_proof.data.responseBody.events);
+        require(
+            packetSent.emitterAddress == sourceEndpointV2,
+            WrongEmitter(packetSent.emitterAddress)
+        );
+
+        (bytes memory encodedPayload, , ) = abi.decode(packetSent.data, (bytes, bytes, address));
+        (bytes memory packetHeader, bytes32 payloadHash) = _splitPacket(encodedPayload);
+        PacketHeader memory decodedHeader = _decodePacketHeader(packetHeader);
+
+        // Signal, not a lock: duplicates are harmless (ReceiveUln302.verify is
+        // idempotent per DVN) and re-verification must stay possible after
+        // EndpointV2 recovery flows (nilify), since ULN deletes DVN votes on
+        // commitVerification. The off-chain worker deduplicates by reading
+        // isVerified before submitting.
+        bytes32 key = keccak256(abi.encode(keccak256(packetHeader), payloadHash));
+        isVerified[key] = true;
+
+        IReceiveUlnE2(receiveUln302).verify(
+            packetHeader,
+            payloadHash,
+            uint64(requiredConfirmations)
+        );
+
+        emit Verified(
+            key,
+            _proof.data.votingRound,
+            decodedHeader.receiver,
+            decodedHeader.srcEid,
+            decodedHeader.dstEid,
+            decodedHeader.sender,
+            decodedHeader.nonce,
+            payloadHash
+        );
+    }
+
+    function rootAvailable(
+        uint64 _votingRound
+    )
+        external view
+        returns (bool)
+    {
+        return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
+    }
+
+    function _validateResponse(
+        IEVMTransaction.Response calldata _response
+    )
+        internal view
+    {
+        require(
+            _response.attestationType == EVM_TRANSACTION_ATTESTATION_TYPE,
+            InvalidAttestationType()
+        );
+        require(
+            _response.sourceId == expectedSourceId,
+            WrongSourceId()
+        );
+        require(
+            _response.requestBody.requiredConfirmations == requiredConfirmations,
+            WrongConfirmations()
+        );
+        require(
+            _response.requestBody.listEvents,
+            MissingRequestedLog()
+        );
+        require(
+            _response.requestBody.logIndices.length == 1,
+            UnexpectedRequestedLogCount(_response.requestBody.logIndices.length)
+        );
+        require(
+            _response.responseBody.status == TX_STATUS_SUCCESS,
+            TransactionFailed(_response.responseBody.status)
+        );
+        require(
+            _response.responseBody.events.length == 1,
+            UnexpectedRequestedLogCount(_response.responseBody.events.length)
+        );
+        require(
+            _response.responseBody.events[0].logIndex == _response.requestBody.logIndices[0],
+            MissingRequestedLog()
+        );
+        require(
+            !_response.responseBody.events[0].removed,
+            LogRemoved()
+        );
+    }
+
+    function _decodePacketHeader(
+        bytes memory _packetHeader
+    )
+        internal view
+        returns (PacketHeader memory decoded)
+    {
+        require(
+            _packetHeader.length == PACKET_HEADER_LENGTH,
+            PacketTooShort(_packetHeader.length)
+        );
+        decoded.version = uint8(_packetHeader[0]);
+        decoded.nonce = _readUint64(_packetHeader, 1);
+        decoded.srcEid = _readUint32(_packetHeader, 9);
+        decoded.sender = _readBytes32(_packetHeader, 13);
+        decoded.dstEid = _readUint32(_packetHeader, 45);
+        decoded.receiver = _readBytes32(_packetHeader, 49);
+
+        require(decoded.version == PACKET_VERSION, WrongPacketVersion(decoded.version));
+        require(decoded.srcEid == sourceEid, WrongPacketSourceEid(decoded.srcEid));
+        require(decoded.dstEid == destinationEid, WrongPacketDestinationEid(decoded.dstEid));
+    }
+
+    function _findPacketSent(
+        IEVMTransaction.Event[] calldata _events
+    )
+        internal pure
+        returns (IEVMTransaction.Event calldata)
+    {
+        require(_events.length == 1, UnexpectedRequestedLogCount(_events.length));
+        require(
+            _events[0].topics.length > 0 &&
+            _events[0].topics[0] == PACKET_SENT_SIG,
+            PacketSentLogMissing()
+        );
+        return _events[0];
+    }
+
+    function _splitPacket(
+        bytes memory _encodedPayload
+    )
+        internal pure
+        returns (bytes memory header, bytes32 payloadHash)
+    {
+        require(
+            _encodedPayload.length >= PACKET_MIN_LENGTH,
+            PacketTooShort(_encodedPayload.length)
+        );
+        header = new bytes(PACKET_HEADER_LENGTH);
+        for (uint256 i = 0; i < PACKET_HEADER_LENGTH; i++) header[i] = _encodedPayload[i];
+
+        bytes memory tail = new bytes(_encodedPayload.length - PACKET_HEADER_LENGTH);
+        for (uint256 i = 0; i < tail.length; i++) tail[i] = _encodedPayload[PACKET_HEADER_LENGTH + i];
+        payloadHash = keccak256(tail);
+    }
+
+    function _readUint64(
+        bytes memory _data,
+        uint256 _offset
+    )
+        internal pure
+        returns (uint64 value)
+    {
+        for (uint256 i = 0; i < 8; i++) {
+            value = (value << 8) | uint64(uint8(_data[_offset + i]));
+        }
+    }
+
+    function _readUint32(
+        bytes memory _data,
+        uint256 _offset
+    )
+        internal pure
+        returns (uint32 value)
+    {
+        for (uint256 i = 0; i < 4; i++) {
+            value = (value << 8) | uint32(uint8(_data[_offset + i]));
+        }
+    }
+
+    function _readBytes32(
+        bytes memory _data,
+        uint256 _offset
+    )
+        internal pure
+        returns (bytes32 value)
+    {
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            value := mload(add(add(_data, 0x20), _offset))
+        }
+    }
+
+}

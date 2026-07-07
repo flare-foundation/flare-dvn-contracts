@@ -1,0 +1,108 @@
+# Contributing
+
+If you want to contribute to this project, you MUST follow the guidelines below.
+
+Any changes you make SHOULD be noted in the changelog.
+
+For a merge request to be accepted, it MUST pass all linter checks, MUST pass
+all tests, and MUST be reviewed by at least one other contributor.
+
+## Set up your dev environment
+
+```bash
+# install Foundryup
+curl -L https://foundry.paradigm.xyz | bash
+foundryup
+
+# install Solidity dependencies (into ./dependencies, gitignored)
+forge soldeer install
+
+# install Node tooling (solhint)
+pnpm install
+
+# compile contracts
+forge build
+```
+
+### How to run
+
+```bash
+# all forge tests
+forge test
+
+# all tests of a test contract
+forge test --mc <ContractName>
+
+# specific test function
+forge test --mt <testName>
+
+# coverage report (lcov)
+forge coverage --report lcov
+```
+
+The default behavior for `forge test` is to only display a summary of passing
+and failing tests. To show more information change the verbosity level with the
+`-v` flag:
+
+- `-vv`: displays logs emitted during tests, including assertion errors (e.g., expected vs. actual values);
+- `-vvv`: shows execution traces for failing tests, in addition to logs;
+- `-vvvv`: displays execution traces for all tests and setup traces for failing tests;
+- `-vvvvv`: provides the most detailed output, showing execution and setup traces for all tests, including storage changes.
+
+## Linting and formatting
+
+- **Solidity** is linted with `solhint` and hand-formatted in the house style
+  (see below). Prettier is **not** used for Solidity.
+- **TypeScript** (if any is added) is formatted with Prettier.
+
+```bash
+# lint all Solidity (contracts + tests)
+pnpm lint-sol
+
+# lint only contracts/
+pnpm lint-sol-contracts
+
+# lint only test/
+pnpm lint-sol-test
+```
+
+Warnings are acceptable; lint **errors** must be resolved before a merge
+request is accepted.
+
+### Solidity style
+
+- **Version:** `^0.8.27` (compiled with solc 0.8.30, EVM target `cancun`, `via_ir` enabled).
+- **Named imports** only: `import {Foo} from "path/to/Foo.sol";`
+- **Custom errors** instead of revert strings: `require(condition, CustomError());`
+- **NatSpec** on public interfaces.
+- Max line length: 119 characters. Double quotes.
+- Function parameters: each on its own line, prefixed with `_`.
+- Visibility/mutability and `returns` each on their own indented line after the
+  parameter list; opening brace on its own line. Example:
+  ```solidity
+  function doSomething(
+      uint256 _value,
+      address _target
+  )
+      external
+      view
+      returns (uint256)
+  {
+      ...
+  }
+  ```
+
+## Commits
+
+Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+No co-authored-by lines.
+
+| Type | When to use |
+| --- | --- |
+| `feat` | Adding new features or functionality |
+| `fix` | Fixing a bug |
+| `refactor` | Restructuring code without changing behavior |
+| `test` | Adding or updating tests |
+| `docs` | Documentation changes |
+| `chore` | Maintenance tasks (dependencies, tooling, etc.) |
+| `ci` | CI/CD pipeline changes |

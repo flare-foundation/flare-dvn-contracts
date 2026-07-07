@@ -1,0 +1,20 @@
+[[dependencies]]
+name = "@layerzerolabs-lz-evm-messagelib-v2"
+version = "3.0.159"
+url = "https://soldeer-revisions.s3.amazonaws.com/@layerzerolabs-lz-evm-messagelib-v2/3_0_159_09-02-2026_08:11:18_lz-evm-messagelib-v2.zip"
+checksum = "900514a4781415f82d52e487ae97d35708a4ec5047854166d3c1e04ce9bfd74b"
+integrity = "3ca9510c0770dfe4d6213e8624e4872ed44662d4d9471e3578da7bed16a77d86"
+
+[[dependencies]]
+name = "flare-periphery"
+version = "0.1.52"
+url = "https://soldeer-revisions.s3.amazonaws.com/flare-periphery/0_1_52_30-06-2026_11:22:18_soldeer-flare-periphery.zip"
+checksum = "7cf6554b9cad9ac0c8c433c289253277b6b735ecc1cc705c098890e5629d00d1"
+integrity = "e909fff903223b6f2596fad61a916112050f40f9e1ae0068ac6244826a28bce5"
+
+[[dependencies]]
+name = "forge-std"
+version = "1.16.2"
+url = "https://soldeer-revisions.s3.amazonaws.com/forge-std/1_16_2_03-07-2026_07:37:45_forge-std-1.16.zip"
+checksum = "405dccc9d60d753f6abc412b4adf0359f4390f65dbadbbb277a12b4946ed8969"
+integrity = "5fb4325b60d7d4194bd0481e2f94398cf1d9c6561dd12a66fb2748ef4a68205f"

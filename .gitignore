@@ -1,0 +1,26 @@
+# Foundry
+artifacts/
+cache/
+broadcast/
+dependencies/
+
+# coverage
+coverage/
+lcov.info
+lcov.info.pruned
+coverage.json
+
+# node
+node_modules/
+pnpm-debug.log
+
+# env / secrets
+.env
+.env.*
+!.env.template
+
+# misc
+.DS_Store
+
+# Claude Code
+.claude

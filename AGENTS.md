@@ -1,0 +1,237 @@
+# Flare DVN Contracts - Agents Guide
+
+This document provides guidance for AI agents working in the
+`flare-dvn-contracts` repository.
+
+## Project Overview
+
+LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by
+Flare's FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
+genuinely emitted on the source chain; here that proof reduces to a Flare FDC
+`EVMTransaction` attestation checked against the destination chain's `Relay`
+Merkle root, so cross-chain messages are secured by the Flare validator set.
+Flare sits in the middle as the attestation layer; it is never endpoint A or B.
+
+`FdcVerifierDVN` (`contracts/FdcVerifierDVN.sol`) is the destination-side
+verifier. The off-chain worker proves a source `PacketSent` log with FDC, then
+calls `verifyPacket`. The contract checks that proof against the FDC Merkle root
+held by the `Relay` on the destination chain (Flare's native `Relay`, or a
+relayed mirror on a non-Flare chain), confirms the packet came from the expected
+source chain, Endpoint, and destination, then hands it to LayerZero's
+`ReceiveUln302` for delivery.
+
+The off-chain worker, the source-side DVN (fee and job accounting), and
+deployment live in other repositories.
+
+## Tech Stack
+
+- Solidity `^0.8.27`, compiled with solc 0.8.30
+- Foundry (`forge`) for build, test, and coverage
+- Soldeer for Solidity dependency management
+- EVM target: Cancun
+- Optimizer enabled with 200 runs and `via_ir = true`
+- Package manager for Node tooling: `pnpm`
+
+## Commands
+
+### Setup
+
+```bash
+forge soldeer install     # install Solidity dependencies (./dependencies)
+pnpm install              # install Node tooling (solhint)
+```
+
+### Build and Test
+
+```bash
+forge build
+forge test
+forge test --match-contract <ContractName>     # e.g. FdcVerifierDVNTest
+forge test --match-test <testName>              # e.g. testVerifyPacketSuccess
+forge test -vvv --match-test <testName>
+forge coverage --report lcov
+```
+
+Verbosity can be increased with `-v`, `-vv`, `-vvv`, `-vvvv`, or `-vvvvv`.
+
+### Lint
+
+```bash
+pnpm lint-sol            # solhint on contracts + tests
+pnpm lint-sol-contracts  # lint only contracts/
+pnpm lint-sol-test       # lint only test/
+```
+
+### Required Checks
+
+After every change, run these checks before considering work complete:
+
+```bash
+pnpm lint-sol            # no lint errors (warnings are acceptable)
+forge build              # compilation succeeds
+forge test               # all tests pass
+```
+
+## Project Structure
+
+```text
+contracts/
+  FdcVerifierDVN.sol       the DVN verifier implementation
+  userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
+test/                      Foundry tests (<ContractName>.t.sol)
+foundry.toml               Foundry + Soldeer config
+remappings.txt             dependency import remappings
+soldeer.lock               pinned Solidity dependencies
+.solhint.json              Solidity linter config
+.gitlab-ci.yml             CI pipeline (lint, test, coverage)
+```
+
+Public interfaces live in `contracts/userInterfaces/` with an `I` prefix and
+carry the events, errors, and function signatures; the implementation is
+`contract FdcVerifierDVN is IFdcVerifierDVN`. Tests reference errors through the
+interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
+
+## Architecture
+
+`FdcVerifierDVN` answers exactly one question: does this FDC proof prove that
+this exact LayerZero packet was emitted by the expected source Endpoint, from
+the expected source EID, to the expected destination EID, with the expected
+confirmations? If yes, it forwards to `ReceiveUln302`. Everything else is
+off-chain operation or source-side fee and job accounting.
+
+### Verification flow
+
+`verifyPacket(IEVMTransaction.Proof)` performs, in order:
+
+1. Reads the `Relay` fee (`protocolFeeInWei`) and requires `msg.value` covers
+   it; `verifyPacket` is `payable` and forwards the value to `relay.verify`, so
+   a future non-zero protocol fee cannot brick verification.
+2. Verifies the FDC attestation leaf against the `Relay` Merkle root
+   (`relay.verify`). Trust reduces to the Flare validator set that finalized the
+   root.
+3. Validates the attested response: attestation type is `EVMTransaction`, source
+   id matches, required confirmations equal the deploy-time immutable,
+   `listEvents` is set, exactly one requested and one returned log with matching
+   index, transaction status is success, and the log is not removed.
+4. Confirms the single event is `PacketSent` and was emitted by the configured
+   source Endpoint.
+5. Decodes the LayerZero packet header (PacketV1Codec layout) and checks packet
+   version, source EID, and destination EID against the deploy-time immutables.
+6. Records the packet key in `isVerified`, then calls
+   `ReceiveUln302.verify(packetHeader, payloadHash, requiredConfirmations)`.
+
+### Trust model
+
+On a Flare destination, `relay` is Flare's native `Relay` and the FDC Merkle
+root is canonical. On a non-Flare destination, `relay` is a mirror `Relay` fed
+by an off-chain relayer; the relayer and whoever controls the mirror's update
+key are trusted in addition to the Flare validator set. The contract never
+trusts data decoded off-chain — it re-derives the header and payload hash from
+the FDC-attested event, so a faulty off-chain decode can only cause a revert,
+never a false verification.
+
+### Duplicate handling (`isVerified` is a signal, not a lock)
+
+`isVerified[keccak256(abi.encode(keccak256(packetHeader), payloadHash))]` is
+set on every successful verification, but `verifyPacket` deliberately does
+**not** revert on duplicates:
+
+- Duplicates are harmless — `ReceiveUln302.verify` stores votes per DVN
+  (`hashLookup[headerHash][payloadHash][dvn]`), so a repeat call just
+  overwrites our own slot; delivery replay is prevented by the EndpointV2
+  nonce/payload lifecycle.
+- Re-verification must stay possible — `commitVerification` deletes the DVN
+  votes, and EndpointV2 recovery flows (`nilify`) require DVNs to verify the
+  same packet again. An on-chain guard would permanently brick that path.
+
+Duplicate-send protection lives off-chain: the worker checks `isVerified(key)`
+(a free `eth_call`) before submitting, and uses it as its crash-recovery
+idempotency probe.
+
+## Code Conventions
+
+### Solidity
+
+- Use Solidity `^0.8.27` (compiled with solc 0.8.30, EVM target Cancun, `via_ir`).
+- Use named imports only, for example:
+
+```solidity
+import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+```
+
+- Contracts and libraries use `PascalCase`.
+- Functions and variables use `camelCase`.
+- Function parameters are prefixed with `_`.
+- Constants use `UPPER_CASE_WITH_UNDERSCORES`.
+- Use custom errors instead of revert strings, for example
+  `require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));`.
+- Use NatSpec (`/// @notice`, `/// @dev`) on public interfaces and complex logic.
+
+Formatting style:
+
+- Maximum Solidity line length: 119 characters. Double quotes.
+- Function parameters go each on their own line.
+- Visibility and mutability go together on their own indented line after the
+  parameter list (e.g. `external view`, `internal pure`); `returns` goes on the
+  next line.
+- Opening brace goes on its own line after visibility.
+
+Example:
+
+```solidity
+function doSomething(
+    uint256 _value,
+    address _target
+)
+    external view
+    returns (uint256)
+{
+    ...
+}
+```
+
+- Solidity is linted with `solhint` and hand-formatted in this style. **Prettier
+  is not used for Solidity** — it is reserved for TypeScript, of which there is
+  none here yet. Do **not** run `forge fmt`; its style differs from the house
+  style.
+- Inline assembly must carry a `// solhint-disable-next-line no-inline-assembly`
+  annotation.
+
+### Testing
+
+- Tests live in `test/` and use `forge-std` `Test`.
+- Test files are named `<ContractName>.t.sol`; test contracts `<ContractName>Test`.
+- Use `setUp()` for initialization.
+- Test function naming:
+  - `testFeatureName` for success cases.
+  - `testFeatureNameRevertReason` for reverts.
+  - `testFuzz...` for fuzz tests.
+- Mock external interfaces (`Relay`, `ReceiveUln302`) with plain contracts
+  exposing matching signatures — the caller dispatches by selector at runtime.
+- Use `vm.expectRevert`, `vm.expectEmit`, `vm.deal`, `assertEq`, and `assertTrue`.
+
+## External Dependencies
+
+Dependencies are managed through Soldeer (`foundry.toml [dependencies]`).
+
+- `flare-periphery`: Flare FDC `IEVMTransaction` and `IRelay` interfaces
+- `@layerzerolabs-lz-evm-messagelib-v2`: LayerZero `IReceiveUlnE2` (the
+  `ReceiveUln302.verify` interface the DVN forwards to)
+- `forge-std`: Foundry test utilities
+
+## Commits
+
+Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Do
+not add `Co-authored-by` lines.
+
+Always include a commit body explaining what changed and why.
+
+| Type | When to use |
+| ---- | ----------- |
+| `feat` | Adding new features or functionality |
+| `fix` | Fixing a bug |
+| `refactor` | Restructuring code without changing behavior |
+| `test` | Adding or updating tests |
+| `docs` | Documentation changes |
+| `chore` | Maintenance tasks, dependencies, tooling |
+| `ci` | CI/CD pipeline changes |

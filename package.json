@@ -1,0 +1,21 @@
+{
+  "name": "flare-dvn-contracts",
+  "version": "0.1.0",
+  "description": "LayerZero V2 DVN smart contracts backed by Flare's FDC (Flare Data Connector).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "forge build",
+    "test": "forge test -vvv",
+    "coverage": "forge coverage --report lcov",
+    "lint-sol": "pnpm lint-sol-contracts && pnpm lint-sol-test",
+    "lint-sol-contracts": "solhint \"contracts/**/*.sol\"",
+    "lint-sol-test": "solhint \"test/**/*.sol\""
+  },
+  "devDependencies": {
+    "solhint": "^6.0.1"
+  },
+  "packageManager": "pnpm@11.10.0+sha512.0b7f8b98060031904c017e3a41eb187a16d40eeb829b95c4f8cb03681761fc4ab53dd219115b9b447f4dce1a05a214764461e7d3703392a9f32f9511ce8c86c8"
+}
