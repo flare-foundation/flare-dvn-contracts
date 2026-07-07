@@ -13,19 +13,27 @@ Merkle root, so cross-chain messages are secured by the Flare validator set.
 Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
 `FdcVerifierDVN` (`contracts/FdcVerifierDVN.sol`) is the destination-side
-verifier. The off-chain worker proves a source `PacketSent` log with FDC, then
-calls `verifyPacket`. The contract checks that proof against the FDC Merkle root
-held by the `Relay` on the destination chain (Flare's native `Relay`, or a
-relayed mirror on a non-Flare chain), confirms the packet came from the expected
-source chain, Endpoint, and destination, then hands it to LayerZero's
-`ReceiveUln302` for delivery.
+verifier, deployed once per destination chain. The off-chain worker proves a
+source `PacketSent` log with FDC, then calls `verifyPacket`. The contract
+checks that proof against the FDC Merkle root held by the `Relay` on this
+chain (Flare's native `Relay`, or a relayed mirror on a non-Flare chain),
+confirms the packet came from a configured source chain and its Endpoint, then
+hands it to LayerZero's `ReceiveUln302` for delivery.
 
-The off-chain worker, the source-side DVN (fee and job accounting), and
-deployment live in other repositories.
+Supported source chains are configured per LayerZero endpoint id
+(`addSourceConfig`/`removeSourceConfig`), so one contract per destination
+chain covers all inbound
+pathways. The owner (governance multisig; `Ownable2Step`) only
+manages the per-source configs; verification logic is not upgradable or
+configurable.
+
+The off-chain worker, the source-side DVN role (fee and job accounting —
+planned to be folded into this contract later), and deployment live in other
+repositories.
 
 ## Tech Stack
 
-- Solidity `^0.8.27`, compiled with solc 0.8.30
+- Solidity `^0.8.27`, compiled with solc 0.8.35
 - Foundry (`forge`) for build, test, and coverage
 - Soldeer for Solidity dependency management
 - EVM target: Cancun
@@ -94,10 +102,10 @@ interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 ## Architecture
 
 `FdcVerifierDVN` answers exactly one question: does this FDC proof prove that
-this exact LayerZero packet was emitted by the expected source Endpoint, from
-the expected source EID, to the expected destination EID, with the expected
-confirmations? If yes, it forwards to `ReceiveUln302`. Everything else is
-off-chain operation or source-side fee and job accounting.
+this exact LayerZero packet was emitted by a configured source chain's
+Endpoint, to this chain, with that source's required confirmations? If yes, it
+forwards to `ReceiveUln302`. Everything else is off-chain operation or
+source-side fee and job accounting.
 
 ### Verification flow
 
@@ -109,16 +117,26 @@ off-chain operation or source-side fee and job accounting.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Trust reduces to the Flare validator set that finalized the
    root.
-3. Validates the attested response: attestation type is `EVMTransaction`, source
-   id matches, required confirmations equal the deploy-time immutable,
+3. Validates the attested response shape: attestation type is `EVMTransaction`,
    `listEvents` is set, exactly one requested and one returned log with matching
    index, transaction status is success, and the log is not removed.
-4. Confirms the single event is `PacketSent` and was emitted by the configured
-   source Endpoint.
+4. Confirms the single event is `PacketSent`.
 5. Decodes the LayerZero packet header (PacketV1Codec layout) and checks packet
-   version, source EID, and destination EID against the deploy-time immutables.
-6. Records the packet key in `isVerified`, then calls
-   `ReceiveUln302.verify(packetHeader, payloadHash, requiredConfirmations)`.
+   version and that the destination EID is this chain (`localEid`).
+6. Loads the `SourceConfig` for the header's source EID (must be configured) and
+   checks the attestation source id, the requested confirmations, and the
+   `PacketSent` emitter against it.
+7. Records the packet key in `isVerified`, then calls
+   `ReceiveUln302.verify(packetHeader, payloadHash, config.requiredConfirmations)`.
+
+### Governance
+
+The owner is a governance multisig, set via the constructor's
+`_initialOwner`. Ownership transfer is two-step (`Ownable2Step`). The owner
+only adds and removes per-source configs
+(`addSourceConfig`/`removeSourceConfig`); removing a source stops accepting
+its packets and doubles as the per-pathway kill switch. The verification
+logic itself is immutable.
 
 ### Trust model
 
@@ -152,7 +170,7 @@ idempotency probe.
 
 ### Solidity
 
-- Use Solidity `^0.8.27` (compiled with solc 0.8.30, EVM target Cancun, `via_ir`).
+- Use Solidity `^0.8.27` (compiled with solc 0.8.35, EVM target Cancun, `via_ir`).
 - Use named imports only, for example:
 
 ```solidity
@@ -217,6 +235,7 @@ Dependencies are managed through Soldeer (`foundry.toml [dependencies]`).
 - `flare-periphery`: Flare FDC `IEVMTransaction` and `IRelay` interfaces
 - `@layerzerolabs-lz-evm-messagelib-v2`: LayerZero `IReceiveUlnE2` (the
   `ReceiveUln302.verify` interface the DVN forwards to)
+- `@openzeppelin-contracts`: `Ownable2Step`
 - `forge-std`: Foundry test utilities
 
 ## Commits

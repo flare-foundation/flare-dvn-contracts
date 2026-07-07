@@ -71,7 +71,7 @@ request is accepted.
 
 ### Solidity style
 
-- **Version:** `^0.8.27` (compiled with solc 0.8.30, EVM target `cancun`, `via_ir` enabled).
+- **Version:** `^0.8.27` (compiled with solc 0.8.35, EVM target `cancun`, `via_ir` enabled).
 - **Named imports** only: `import {Foo} from "path/to/Foo.sol";`
 - **Custom errors** instead of revert strings: `require(condition, CustomError());`
 - **NatSpec** on public interfaces.

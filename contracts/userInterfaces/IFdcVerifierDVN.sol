@@ -7,11 +7,27 @@ import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
 /**
  * @title IFdcVerifierDVN
  * @notice Public interface for the Flare FDC-backed LayerZero V2 DVN verifier.
- * The verifier checks a Flare FDC `EVMTransaction` proof of a source
- * `PacketSent` log against the destination `Relay` Merkle root, then forwards
- * the packet to LayerZero's `ReceiveUln302`.
+ * One contract per destination chain verifies Flare FDC `EVMTransaction`
+ * proofs of source `PacketSent` logs against the local `Relay` Merkle root and
+ * forwards the packets to LayerZero's `ReceiveUln302`. Supported source chains
+ * are configured per LayerZero endpoint id.
  */
 interface IFdcVerifierDVN {
+
+    /**
+     * @notice Verification parameters for one supported source chain. A source
+     *         is accepted while its config is present (`fdcSourceId` non-zero).
+     * @param fdcSourceId FDC source id attested for that chain (e.g. `testETH`).
+     * @param sourceEndpointV2 LayerZero EndpointV2 address on the source chain
+     *        (the expected `PacketSent` emitter).
+     * @param requiredConfirmations Source-chain confirmations required in the
+     *        FDC request and forwarded to `ReceiveUln302`.
+     */
+    struct SourceConfig {
+        bytes32 fdcSourceId;
+        address sourceEndpointV2;
+        uint16 requiredConfirmations;
+    }
 
     /**
      * @notice Emitted when a packet's FDC proof is verified and forwarded to
@@ -37,6 +53,20 @@ interface IFdcVerifierDVN {
     );
 
     /**
+     * @notice Emitted when a source chain's verification config is added.
+     * @param srcEid LayerZero endpoint id of the source chain.
+     * @param config The added configuration.
+     */
+    event SourceConfigAdded(uint32 indexed srcEid, SourceConfig config);
+
+    /**
+     * @notice Emitted when a source chain's verification config is removed;
+     *         packets from that source are no longer accepted.
+     * @param srcEid LayerZero endpoint id of the source chain.
+     */
+    event SourceConfigRemoved(uint32 indexed srcEid);
+
+    /**
      * @notice Reverts when the FDC proof fails Merkle verification on the Relay.
      */
     error InvalidProof();
@@ -47,13 +77,14 @@ interface IFdcVerifierDVN {
     error InvalidAttestationType();
 
     /**
-     * @notice Reverts when the attestation source id is not the configured one.
+     * @notice Reverts when the attestation source id does not match the packet
+     *         source chain's configured FDC source id.
      */
     error WrongSourceId();
 
     /**
-     * @notice Reverts when the requested confirmations differ from the
-     *         configured immutable.
+     * @notice Reverts when the requested confirmations differ from the packet
+     *         source chain's configured confirmations.
      */
     error WrongConfirmations();
 
@@ -81,12 +112,13 @@ interface IFdcVerifierDVN {
     error PacketSentLogMissing();
 
     /**
-     * @notice Reverts when the attested log was removed by a chain reorg.
+     * @notice Reverts when the attested log was removed by a chain reorganization.
      */
     error LogRemoved();
 
     /**
-     * @notice Reverts when the log emitter is not the configured source Endpoint.
+     * @notice Reverts when the log emitter is not the packet source chain's
+     *         configured EndpointV2.
      * @param have The observed emitter address.
      */
     error WrongEmitter(address have);
@@ -98,19 +130,25 @@ interface IFdcVerifierDVN {
     error WrongPacketVersion(uint8 have);
 
     /**
-     * @notice Reverts when the packet source EID is not the configured one.
-     * @param have The observed source EID.
+     * @notice Reverts when a source chain has no configuration.
+     * @param srcEid The source endpoint id.
      */
-    error WrongPacketSourceEid(uint32 have);
+    error SourceNotConfigured(uint32 srcEid);
 
     /**
-     * @notice Reverts when the packet destination EID is not the configured one.
+     * @notice Reverts when adding a config for an already-configured source.
+     * @param srcEid The source endpoint id.
+     */
+    error SourceAlreadyConfigured(uint32 srcEid);
+
+    /**
+     * @notice Reverts when the packet destination EID is not this chain's EID.
      * @param have The observed destination EID.
      */
     error WrongPacketDestinationEid(uint32 have);
 
     /**
-     * @notice Reverts when a required constructor address is the zero address.
+     * @notice Reverts when a required address argument is the zero address.
      */
     error ZeroAddress();
 
@@ -121,9 +159,19 @@ interface IFdcVerifierDVN {
     error PacketTooShort(uint256 have);
 
     /**
-     * @notice Reverts when the configured required confirmations is zero.
+     * @notice Reverts when a source config's required confirmations is zero.
      */
     error InvalidConfirmations();
+
+    /**
+     * @notice Reverts when an endpoint id argument is zero.
+     */
+    error InvalidEid();
+
+    /**
+     * @notice Reverts when a source config's FDC source id is zero.
+     */
+    error InvalidSourceConfig();
 
     /**
      * @notice Reverts when `msg.value` does not cover the Relay verification fee.
@@ -149,6 +197,21 @@ interface IFdcVerifierDVN {
         external payable;
 
     /**
+     * @notice Adds the verification config for a source chain. Reverts if the
+     *         source is already configured; to update, remove it first.
+     * @param _srcEid LayerZero endpoint id of the source chain.
+     * @param _config The configuration.
+     */
+    function addSourceConfig(uint32 _srcEid, SourceConfig calldata _config) external;
+
+    /**
+     * @notice Removes a source chain's config; packets from that source are no
+     *         longer accepted until a config is added again.
+     * @param _srcEid LayerZero endpoint id of the source chain.
+     */
+    function removeSourceConfig(uint32 _srcEid) external;
+
+    /**
      * @notice Returns whether the FDC root for a voting round is finalized.
      * @param _votingRound The FDC voting round id.
      * @return True if the root is finalized on the Relay.
@@ -164,6 +227,20 @@ interface IFdcVerifierDVN {
     function isVerified(bytes32 _packetKey) external view returns (bool);
 
     /**
+     * @notice Returns the verification config for a source chain.
+     * @param _srcEid LayerZero endpoint id of the source chain.
+     */
+    function sourceConfigs(
+        uint32 _srcEid
+    )
+        external view
+        returns (
+            bytes32 fdcSourceId,
+            address sourceEndpointV2,
+            uint16 requiredConfirmations
+        );
+
+    /**
      * @notice The Relay holding the FDC Merkle root on this chain.
      */
     function relay() external view returns (IRelay);
@@ -174,28 +251,7 @@ interface IFdcVerifierDVN {
     function receiveUln302() external view returns (address);
 
     /**
-     * @notice The expected source-chain LayerZero EndpointV2 emitter.
+     * @notice This chain's LayerZero endpoint id (expected packet destination).
      */
-    function sourceEndpointV2() external view returns (address);
-
-    /**
-     * @notice The expected FDC source id.
-     */
-    function expectedSourceId() external view returns (bytes32);
-
-    /**
-     * @notice The expected LayerZero source endpoint id.
-     */
-    function sourceEid() external view returns (uint32);
-
-    /**
-     * @notice The expected LayerZero destination endpoint id.
-     */
-    function destinationEid() external view returns (uint32);
-
-    /**
-     * @notice The confirmations required in the FDC request and forwarded to
-     *         `ReceiveUln302`.
-     */
-    function requiredConfirmations() external view returns (uint16);
+    function localEid() external view returns (uint32);
 }

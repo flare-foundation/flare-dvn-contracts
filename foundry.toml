@@ -16,6 +16,7 @@ via_ir = true
 forge-std = "1.16.2"
 flare-periphery = "0.1.52"
 "@layerzerolabs-lz-evm-messagelib-v2" = "3.0.159"
+"@openzeppelin-contracts" = "5.6.1"
 
 [soldeer]
 remappings_generate = false

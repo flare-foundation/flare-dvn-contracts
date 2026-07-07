@@ -1,3 +1,4 @@
 flare-periphery/=dependencies/flare-periphery-0.1.52/
 forge-std/=dependencies/forge-std-1.16.2/src/
 @layerzerolabs/lz-evm-messagelib-v2/=dependencies/@layerzerolabs-lz-evm-messagelib-v2-3.0.159/
+@openzeppelin/contracts/=dependencies/@openzeppelin-contracts-5.6.1/

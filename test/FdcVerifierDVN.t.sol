@@ -6,16 +6,25 @@ import {Test} from "forge-std/Test.sol";
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 
 contract FdcVerifierDVNTest is Test {
     // Deployment parameters.
+    uint32 private constant LOCAL_EID = 202;
+
+    // Configured source chain.
     address private constant SOURCE_ENDPOINT = address(0xE7D0);
-    bytes32 private constant EXPECTED_SOURCE_ID = bytes32("testSRC");
+    bytes32 private constant SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
-    uint32 private constant DST_EID = 202;
     uint16 private constant REQ_CONFS = 2;
+
+    // A second source chain for multi-pathway tests.
+    address private constant SOURCE_ENDPOINT_B = address(0xE7D1);
+    bytes32 private constant SOURCE_ID_B = bytes32("testSRC2");
+    uint32 private constant SRC_EID_B = 303;
+    uint16 private constant REQ_CONFS_B = 5;
 
     // Packet field fixtures.
     uint64 private constant NONCE = 7;
@@ -45,82 +54,144 @@ contract FdcVerifierDVNTest is Test {
     function setUp() public {
         relay = new MockRelay();
         uln = new MockReceiveUln302();
-        dvn = new FdcVerifierDVN(
-            address(relay),
-            address(uln),
-            SOURCE_ENDPOINT,
-            EXPECTED_SOURCE_ID,
-            SRC_EID,
-            DST_EID,
-            REQ_CONFS
-        );
+        dvn = new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(this));
+        dvn.addSourceConfig(SRC_EID, _sourceConfig());
     }
 
     // ── Constructor ─────────────────────────────────────────────────────────
 
-    function testConstructorSetsImmutables() public view {
+    function testConstructorSetsState() public view {
         assertEq(address(dvn.relay()), address(relay));
         assertEq(dvn.receiveUln302(), address(uln));
-        assertEq(dvn.sourceEndpointV2(), SOURCE_ENDPOINT);
-        assertEq(dvn.expectedSourceId(), EXPECTED_SOURCE_ID);
-        assertEq(dvn.sourceEid(), SRC_EID);
-        assertEq(dvn.destinationEid(), DST_EID);
-        assertEq(dvn.requiredConfirmations(), REQ_CONFS);
+        assertEq(dvn.localEid(), LOCAL_EID);
+        assertEq(dvn.owner(), address(this));
     }
 
     function testConstructorRevertZeroRelay() public {
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        new FdcVerifierDVN(
-            address(0),
-            address(uln),
-            SOURCE_ENDPOINT,
-            EXPECTED_SOURCE_ID,
-            SRC_EID,
-            DST_EID,
-            REQ_CONFS
-        );
+        new FdcVerifierDVN(address(0), address(uln), LOCAL_EID, address(this));
     }
 
     function testConstructorRevertZeroReceiveUln() public {
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        new FdcVerifierDVN(
-            address(relay),
-            address(0),
-            SOURCE_ENDPOINT,
-            EXPECTED_SOURCE_ID,
-            SRC_EID,
-            DST_EID,
-            REQ_CONFS
-        );
+        new FdcVerifierDVN(address(relay), address(0), LOCAL_EID, address(this));
     }
 
-    function testConstructorRevertZeroEndpoint() public {
+    function testConstructorRevertZeroLocalEid() public {
+        vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
+        new FdcVerifierDVN(address(relay), address(uln), 0, address(this));
+    }
+
+    function testConstructorRevertZeroOwner() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0))
+        );
+        new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(0));
+    }
+
+    function testOwnershipTransferTwoStep() public {
+        address newOwner = address(0xA11CE);
+        dvn.transferOwnership(newOwner);
+        assertEq(dvn.owner(), address(this), "owner changed before accept");
+        assertEq(dvn.pendingOwner(), newOwner);
+
+        vm.prank(newOwner);
+        dvn.acceptOwnership();
+        assertEq(dvn.owner(), newOwner);
+    }
+
+    // ── Source config administration ─────────────────────────────────────────
+
+    function testAddSourceConfigStoresAndEmits() public {
+        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
+            fdcSourceId: SOURCE_ID_B,
+            sourceEndpointV2: SOURCE_ENDPOINT_B,
+            requiredConfirmations: REQ_CONFS_B
+        });
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SourceConfigAdded(SRC_EID_B, config);
+        dvn.addSourceConfig(SRC_EID_B, config);
+
+        (bytes32 sourceId, address endpoint, uint16 confs) = dvn.sourceConfigs(SRC_EID_B);
+        assertEq(sourceId, SOURCE_ID_B);
+        assertEq(endpoint, SOURCE_ENDPOINT_B);
+        assertEq(confs, REQ_CONFS_B);
+    }
+
+    function testAddSourceConfigRevertAlreadyConfigured() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
+        );
+        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+    }
+
+    function testAddSourceConfigRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+    }
+
+    function testAddSourceConfigRevertZeroEid() public {
+        vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
+        dvn.addSourceConfig(0, _sourceConfig());
+    }
+
+    function testAddSourceConfigRevertZeroSourceId() public {
+        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
+        config.fdcSourceId = bytes32(0);
+        vm.expectRevert(IFdcVerifierDVN.InvalidSourceConfig.selector);
+        dvn.addSourceConfig(SRC_EID_B, config);
+    }
+
+    function testAddSourceConfigRevertZeroEndpoint() public {
+        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
+        config.sourceEndpointV2 = address(0);
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        new FdcVerifierDVN(
-            address(relay),
-            address(uln),
-            address(0),
-            EXPECTED_SOURCE_ID,
-            SRC_EID,
-            DST_EID,
-            REQ_CONFS
-        );
+        dvn.addSourceConfig(SRC_EID_B, config);
     }
 
-    function testConstructorRevertZeroConfirmations() public {
+    function testAddSourceConfigRevertZeroConfirmations() public {
+        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
+        config.requiredConfirmations = 0;
         vm.expectRevert(IFdcVerifierDVN.InvalidConfirmations.selector);
-        new FdcVerifierDVN(
-            address(relay),
-            address(uln),
-            SOURCE_ENDPOINT,
-            EXPECTED_SOURCE_ID,
-            SRC_EID,
-            DST_EID,
-            0
-        );
+        dvn.addSourceConfig(SRC_EID_B, config);
     }
 
-    // ── Happy path ──────────────────────────────────────────────────────────
+    function testRemoveSourceConfigDeletesAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SourceConfigRemoved(SRC_EID);
+        dvn.removeSourceConfig(SRC_EID);
+
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        assertEq(sourceId, bytes32(0), "config not deleted");
+    }
+
+    function testRemoveSourceConfigAllowsReAdd() public {
+        dvn.removeSourceConfig(SRC_EID);
+        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+        dvn.verifyPacket(_validProof());
+        assertTrue(dvn.isVerified(_defaultKey()));
+    }
+
+    function testRemoveSourceConfigRevertNotConfigured() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID_B)
+        );
+        dvn.removeSourceConfig(SRC_EID_B);
+    }
+
+    function testRemoveSourceConfigRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.removeSourceConfig(SRC_EID);
+    }
+
+    // ── verifyPacket: happy path ──────────────────────────────────────────────
 
     function testVerifyPacketSuccess() public {
         IEVMTransaction.Proof memory proof = _validProof();
@@ -131,7 +202,7 @@ contract FdcVerifierDVNTest is Test {
             VOTING_ROUND,
             RECEIVER,
             SRC_EID,
-            DST_EID,
+            LOCAL_EID,
             SENDER,
             NONCE,
             _defaultPayloadHash()
@@ -144,6 +215,30 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastPayloadHash(), _defaultPayloadHash(), "wrong payloadHash");
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS), "wrong confirmations");
         assertEq(uln.lastHeader(), _defaultHeader(), "wrong header forwarded");
+    }
+
+    function testVerifyPacketSecondSource() public {
+        dvn.addSourceConfig(
+            SRC_EID_B,
+            IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: SOURCE_ID_B,
+                sourceEndpointV2: SOURCE_ENDPOINT_B,
+                requiredConfirmations: REQ_CONFS_B
+            })
+        );
+
+        bytes memory header = _header(1, NONCE, SRC_EID_B, SENDER, LOCAL_EID, RECEIVER);
+        IEVMTransaction.Proof memory proof = _proofFor(
+            _encodedPayload(header, GUID, _message()),
+            SOURCE_ID_B,
+            SOURCE_ENDPOINT_B,
+            REQ_CONFS_B
+        );
+
+        dvn.verifyPacket(proof);
+
+        assertTrue(dvn.isVerified(_keyOf(header, _defaultPayloadHash())));
+        assertEq(uln.lastConfirmations(), uint64(REQ_CONFS_B), "per-source confirmations");
     }
 
     function testVerifyPacketForwardsExactRelayFee() public {
@@ -167,22 +262,31 @@ contract FdcVerifierDVNTest is Test {
         assertEq(address(dvn).balance, 0, "value stuck in verifier");
     }
 
+    function testVerifyPacketReverifySucceeds() public {
+        // Duplicates must not revert: ULN's verify is idempotent per DVN, and a
+        // packet must stay re-verifiable after EndpointV2 recovery (nilify)
+        // deletes the DVN votes on commitVerification.
+        IEVMTransaction.Proof memory proof = _validProof();
+        dvn.verifyPacket(proof);
+        dvn.verifyPacket(proof);
+
+        assertEq(uln.callCount(), 2, "re-verify not forwarded to ULN");
+        assertTrue(dvn.isVerified(_defaultKey()));
+    }
+
     function testDistinctPacketsBothVerify() public {
         dvn.verifyPacket(_validProof());
 
         // A second packet differing only by nonce yields a distinct key.
-        bytes memory header = _header(1, NONCE + 1, SRC_EID, SENDER, DST_EID, RECEIVER);
-        IEVMTransaction.Proof memory proof2 = _proofWithPayload(
-            _encodedPayload(header, GUID, _message())
-        );
-        dvn.verifyPacket(proof2);
+        bytes memory header = _header(1, NONCE + 1, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
+        dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
 
         assertEq(uln.callCount(), 2, "second packet not verified");
         assertTrue(dvn.isVerified(_defaultKey()));
         assertTrue(dvn.isVerified(_keyOf(header, _defaultPayloadHash())));
     }
 
-    // ── Fee reverts ─────────────────────────────────────────────────────────
+    // ── verifyPacket: fee and proof reverts ───────────────────────────────────
 
     function testVerifyPacketRevertInsufficientRelayFee() public {
         relay.setFee(1 ether);
@@ -204,7 +308,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
-    // ── Response-envelope reverts ─────────────────────────────────────────────
+    // ── verifyPacket: response-envelope reverts ───────────────────────────────
 
     function testVerifyPacketRevertWrongAttestationType() public {
         IEVMTransaction.Proof memory proof = _validProof();
@@ -308,7 +412,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
-    // ── Packet-header reverts ─────────────────────────────────────────────────
+    // ── verifyPacket: packet-header reverts ───────────────────────────────────
 
     function testVerifyPacketRevertPacketTooShort() public {
         // A 100-byte payload cannot hold header (81) + guid (32).
@@ -320,7 +424,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketRevertWrongPacketVersion() public {
-        bytes memory header = _header(2, NONCE, SRC_EID, SENDER, DST_EID, RECEIVER);
+        bytes memory header = _header(2, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
             _encodedPayload(header, GUID, _message())
         );
@@ -330,45 +434,42 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
-    function testVerifyPacketRevertWrongPacketSourceEid() public {
-        bytes memory header = _header(1, NONCE, SRC_EID + 1, SENDER, DST_EID, RECEIVER);
+    function testVerifyPacketRevertUnknownSource() public {
+        bytes memory header = _header(1, NONCE, SRC_EID + 1, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
             _encodedPayload(header, GUID, _message())
         );
         vm.expectRevert(
             abi.encodeWithSelector(
-                IFdcVerifierDVN.WrongPacketSourceEid.selector,
+                IFdcVerifierDVN.SourceNotConfigured.selector,
                 SRC_EID + 1
             )
         );
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertRemovedSource() public {
+        dvn.removeSourceConfig(SRC_EID);
+
+        IEVMTransaction.Proof memory proof = _validProof();
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID)
+        );
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongPacketDestinationEid() public {
-        bytes memory header = _header(1, NONCE, SRC_EID, SENDER, DST_EID + 1, RECEIVER);
+        bytes memory header = _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID + 1, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
             _encodedPayload(header, GUID, _message())
         );
         vm.expectRevert(
             abi.encodeWithSelector(
                 IFdcVerifierDVN.WrongPacketDestinationEid.selector,
-                DST_EID + 1
+                LOCAL_EID + 1
             )
         );
         dvn.verifyPacket(proof);
-    }
-
-    function testVerifyPacketReverifySucceeds() public {
-        // Duplicates must not revert: ULN's verify is idempotent per DVN, and a
-        // packet must stay re-verifiable after EndpointV2 recovery (nilify)
-        // deletes the DVN votes on commitVerification.
-        IEVMTransaction.Proof memory proof = _validProof();
-        dvn.verifyPacket(proof);
-        dvn.verifyPacket(proof);
-
-        assertEq(uln.callCount(), 2, "re-verify not forwarded to ULN");
-        assertEq(uln.lastPayloadHash(), _defaultPayloadHash());
-        assertTrue(dvn.isVerified(_defaultKey()));
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────
@@ -389,7 +490,7 @@ contract FdcVerifierDVNTest is Test {
     )
         public
     {
-        bytes memory header = _header(1, _nonce, SRC_EID, _sender, DST_EID, _receiver);
+        bytes memory header = _header(1, _nonce, SRC_EID, _sender, LOCAL_EID, _receiver);
         bytes32 payloadHash = _payloadHashOf(GUID, _message());
         bytes32 key = _keyOf(header, payloadHash);
 
@@ -399,7 +500,7 @@ contract FdcVerifierDVNTest is Test {
             VOTING_ROUND,
             _receiver,
             SRC_EID,
-            DST_EID,
+            LOCAL_EID,
             _sender,
             _nonce,
             payloadHash
@@ -424,15 +525,29 @@ contract FdcVerifierDVNTest is Test {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    /// @dev A fully valid proof for the default packet.
+    /// @dev A fully valid proof for the default packet from the default source.
     function _validProof() internal view returns (IEVMTransaction.Proof memory) {
         return _proofWithPayload(_encodedPayload(_defaultHeader(), GUID, _message()));
     }
 
-    /// @dev Wraps an arbitrary encoded payload in an otherwise-valid proof: one
-    ///      PacketSent event emitted by the source Endpoint, matching logIndex.
+    /// @dev Wraps an encoded payload in an otherwise-valid proof from the
+    ///      default source.
     function _proofWithPayload(
         bytes memory _payload
+    )
+        internal view
+        returns (IEVMTransaction.Proof memory)
+    {
+        return _proofFor(_payload, SOURCE_ID, SOURCE_ENDPOINT, REQ_CONFS);
+    }
+
+    /// @dev Builds a valid proof for an arbitrary source: one PacketSent event
+    ///      emitted by the given endpoint, matching logIndex.
+    function _proofFor(
+        bytes memory _payload,
+        bytes32 _fdcSourceId,
+        address _emitter,
+        uint16 _confirmations
     )
         internal view
         returns (IEVMTransaction.Proof memory proof)
@@ -442,7 +557,7 @@ contract FdcVerifierDVNTest is Test {
         topics[0] = dvn.PACKET_SENT_SIG();
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
-            emitterAddress: SOURCE_ENDPOINT,
+            emitterAddress: _emitter,
             topics: topics,
             data: abi.encode(_payload, bytes(""), SEND_LIB),
             removed: false
@@ -455,12 +570,12 @@ contract FdcVerifierDVNTest is Test {
             merkleProof: new bytes32[](0),
             data: IEVMTransaction.Response({
                 attestationType: dvn.EVM_TRANSACTION_ATTESTATION_TYPE(),
-                sourceId: EXPECTED_SOURCE_ID,
+                sourceId: _fdcSourceId,
                 votingRound: VOTING_ROUND,
                 lowestUsedTimestamp: 0,
                 requestBody: IEVMTransaction.RequestBody({
                     transactionHash: bytes32("tx"),
-                    requiredConfirmations: REQ_CONFS,
+                    requiredConfirmations: _confirmations,
                     provideInput: false,
                     listEvents: true,
                     logIndices: logIndices
@@ -478,6 +593,15 @@ contract FdcVerifierDVNTest is Test {
                 })
             })
         });
+    }
+
+    function _sourceConfig() internal pure returns (IFdcVerifierDVN.SourceConfig memory) {
+        return
+            IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: SOURCE_ID,
+                sourceEndpointV2: SOURCE_ENDPOINT,
+                requiredConfirmations: REQ_CONFS
+            });
     }
 
     function _message() internal pure returns (bytes memory) {
@@ -508,7 +632,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function _defaultHeader() internal pure returns (bytes memory) {
-        return _header(1, NONCE, SRC_EID, SENDER, DST_EID, RECEIVER);
+        return _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
     }
 
     function _encodedPayload(

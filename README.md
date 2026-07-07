@@ -16,14 +16,15 @@ Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
 | Contract | Side | Role |
 | --- | --- | --- |
-| `FdcVerifierDVN.sol` | destination | Verifies an FDC `EVMTransaction` proof of the source `PacketSent`, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. |
+| `FdcVerifierDVN.sol` | destination | One instance per destination chain. Verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. |
 
 `FdcVerifierDVN` answers exactly one question: *does this FDC proof prove that
-this exact LayerZero packet was emitted by the expected source Endpoint, from
-the expected source EID, to the expected destination EID, with the expected
-confirmations?* If yes, it forwards to LayerZero's `ReceiveUln302`. Everything
-else (source-side fee/job accounting, off-chain attestation and delivery) lives
-in other repositories.
+this exact LayerZero packet was emitted by a configured source chain's
+Endpoint, to this chain, with that source's required confirmations?* If yes,
+it forwards to LayerZero's `ReceiveUln302`. Supported source chains are
+configured per LayerZero endpoint id, so one contract per destination chain
+covers all inbound pathways. Everything else (source-side fee/job accounting,
+off-chain attestation and delivery) lives in other repositories.
 
 ## Development and contribution
 
