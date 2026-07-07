@@ -201,6 +201,9 @@ interface IFdcVerifierDVN {
      *         source is already configured; to update, remove it first.
      * @param _srcEid LayerZero endpoint id of the source chain.
      * @param _config The configuration.
+     * @dev Timelocked (`onlyOwnerWithTimelock`): adding a source can weaken
+     *      verification, so with a non-zero timelock duration the owner's call
+     *      only queues, and anyone executes it after the delay.
      */
     function addSourceConfig(uint32 _srcEid, SourceConfig calldata _config) external;
 
@@ -208,6 +211,8 @@ interface IFdcVerifierDVN {
      * @notice Removes a source chain's config; packets from that source are no
      *         longer accepted until a config is added again.
      * @param _srcEid LayerZero endpoint id of the source chain.
+     * @dev Deliberately not timelocked: this is the per-pathway kill switch
+     *      and must act immediately in an incident.
      */
     function removeSourceConfig(uint32 _srcEid) external;
 

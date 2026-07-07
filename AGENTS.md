@@ -23,7 +23,7 @@ hands it to LayerZero's `ReceiveUln302` for delivery.
 Supported source chains are configured per LayerZero endpoint id
 (`addSourceConfig`/`removeSourceConfig`), so one contract per destination
 chain covers all inbound
-pathways. The owner (governance multisig; `Ownable2Step`) only
+pathways. The owner (governance multisig; `Ownable2Step` + timelock) only
 manages the per-source configs; verification logic is not upgradable or
 configurable.
 
@@ -85,6 +85,7 @@ forge test               # all tests pass
 ```text
 contracts/
   FdcVerifierDVN.sol       the DVN verifier implementation
+  utils/                   shared helpers (OwnableWithTimelock)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
 test/                      Foundry tests (<ContractName>.t.sol)
 foundry.toml               Foundry + Soldeer config
@@ -132,11 +133,22 @@ source-side fee and job accounting.
 ### Governance
 
 The owner is a governance multisig, set via the constructor's
-`_initialOwner`. Ownership transfer is two-step (`Ownable2Step`). The owner
-only adds and removes per-source configs
-(`addSourceConfig`/`removeSourceConfig`); removing a source stops accepting
-its packets and doubles as the per-pathway kill switch. The verification
-logic itself is immutable.
+`_initialOwner`. Ownership transfer is two-step (`Ownable2Step`), and
+`OwnableWithTimelock` (ported from flare-smart-accounts; base swapped from
+`OwnableUpgradeable` to `Ownable2Step`) timelocks the security-sensitive
+admin call:
+
+- `addSourceConfig` is `onlyOwnerWithTimelock` — adding a source can weaken
+  verification, so with a non-zero timelock duration the owner's call only
+  queues (`CallTimelocked`), anyone executes it after the delay
+  (`executeTimelockedCall`), and the owner can cancel.
+- `removeSourceConfig` is plain `onlyOwner` and deliberately immediate — it
+  is the per-pathway kill switch and must act instantly in an incident.
+- `setTimelockDuration` (max 7 days) is itself timelocked; duration 0 turns
+  the timelock off (testnet mode). Deployments start at 0; governance sets a
+  non-zero duration for mainnet.
+
+The verification logic itself is immutable.
 
 ### Trust model
 

@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
+import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
@@ -34,6 +35,9 @@ contract FdcVerifierDVNTest is Test {
     uint32 private constant LOG_INDEX = 5;
     address private constant SEND_LIB = address(0x5EDB);
     uint64 private constant VOTING_ROUND = 999;
+
+    // Timelock duration used by the timelock tests.
+    uint256 private constant TIMELOCK = 1 days;
 
     FdcVerifierDVN private dvn;
     MockRelay private relay;
@@ -189,6 +193,142 @@ contract FdcVerifierDVNTest is Test {
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
         dvn.removeSourceConfig(SRC_EID);
+    }
+
+    // ── Timelock ──────────────────────────────────────────────────────────────
+
+    function testTimelockDurationInitiallyZero() public view {
+        assertEq(dvn.getTimelockDurationSeconds(), 0);
+    }
+
+    function testSetTimelockDurationDirectWhenZero() public {
+        // With duration 0 the timelock is off, so the call executes directly.
+        dvn.setTimelockDuration(TIMELOCK);
+        assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK);
+    }
+
+    function testSetTimelockDurationRevertTooLong() public {
+        vm.expectRevert(IOwnableWithTimelock.TimelockDurationTooLong.selector);
+        dvn.setTimelockDuration(7 days + 1);
+    }
+
+    function testSetTimelockDurationQueuedOnceActive() public {
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Changing the duration is itself timelocked now.
+        dvn.setTimelockDuration(2 days);
+        assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK, "applied without delay");
+
+        vm.warp(block.timestamp + TIMELOCK);
+        dvn.executeTimelockedCall(abi.encodeCall(dvn.setTimelockDuration, (2 days)));
+        assertEq(dvn.getTimelockDurationSeconds(), 2 days);
+    }
+
+    function testAddSourceConfigTimelockQueueAndExecute() public {
+        dvn.setTimelockDuration(TIMELOCK);
+        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
+            fdcSourceId: SOURCE_ID_B,
+            sourceEndpointV2: SOURCE_ENDPOINT_B,
+            requiredConfirmations: REQ_CONFS_B
+        });
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, config));
+
+        // The owner's call only queues.
+        vm.expectEmit(true, true, true, true);
+        emit IOwnableWithTimelock.CallTimelocked(
+            encodedCall,
+            keccak256(encodedCall),
+            block.timestamp + TIMELOCK
+        );
+        dvn.addSourceConfig(SRC_EID_B, config);
+
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
+        assertEq(sourceId, bytes32(0), "config applied without delay");
+        assertEq(
+            dvn.getExecuteTimelockedCallTimestamp(encodedCall),
+            block.timestamp + TIMELOCK
+        );
+
+        // After the delay anyone can execute.
+        vm.warp(block.timestamp + TIMELOCK);
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SourceConfigAdded(SRC_EID_B, config);
+        vm.expectEmit(true, true, true, true);
+        emit IOwnableWithTimelock.TimelockedCallExecuted(keccak256(encodedCall));
+        vm.prank(address(0xD00D));
+        dvn.executeTimelockedCall(encodedCall);
+
+        (sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
+        assertEq(sourceId, SOURCE_ID_B, "config not applied after execute");
+    }
+
+    function testExecuteTimelockedCallRevertTooEarly() public {
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        vm.warp(block.timestamp + TIMELOCK - 1);
+        vm.expectRevert(IOwnableWithTimelock.TimelockNotAllowedYet.selector);
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testExecuteTimelockedCallRevertUnknownCall() public {
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.executeTimelockedCall(hex"12345678");
+    }
+
+    function testExecuteTimelockedCallBubblesRevert() public {
+        // Validations run at execution time; a call queued for an
+        // already-configured source reverts with the underlying error.
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+
+        vm.warp(block.timestamp + TIMELOCK);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
+        );
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testCancelTimelockedCall() public {
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        vm.expectEmit(true, true, true, true);
+        emit IOwnableWithTimelock.TimelockedCallCanceled(keccak256(encodedCall));
+        dvn.cancelTimelockedCall(encodedCall);
+
+        vm.warp(block.timestamp + TIMELOCK);
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testCancelTimelockedCallRevertNonOwner() public {
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.cancelTimelockedCall(encodedCall);
+    }
+
+    function testCancelTimelockedCallRevertUnknownCall() public {
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.cancelTimelockedCall(hex"12345678");
+    }
+
+    function testRemoveSourceConfigInstantDespiteTimelock() public {
+        // The kill switch must act immediately even with the timelock active.
+        dvn.setTimelockDuration(TIMELOCK);
+        dvn.removeSourceConfig(SRC_EID);
+
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        assertEq(sourceId, bytes32(0), "remove was delayed");
     }
 
     // ── verifyPacket: happy path ──────────────────────────────────────────────

@@ -5,7 +5,7 @@ import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {OwnableWithTimelock} from "./utils/OwnableWithTimelock.sol";
 import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
 
 /**
@@ -19,9 +19,11 @@ import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
  *         from a configured source chain and its Endpoint, and hands it to
  *         LayerZero's `ReceiveUln302` so the message can be delivered.
  *         Verification trust reduces to the Flare validator set; the owner
- *         (governance) only manages the per-source configs.
+ *         (governance) only manages the per-source configs. Adding a source is
+ *         timelocked (it can weaken verification); removing one is immediate,
+ *         as it is the per-pathway kill switch.
  */
-contract FdcVerifierDVN is IFdcVerifierDVN, Ownable2Step {
+contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     // Decoded LayerZero packet header; memory-only, so field order follows the
     // wire layout rather than storage packing.
     // solhint-disable-next-line gas-struct-packing
@@ -130,7 +132,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, Ownable2Step {
         SourceConfig calldata _config
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         require(_srcEid != 0, InvalidEid());
         require(_config.fdcSourceId != bytes32(0), InvalidSourceConfig());

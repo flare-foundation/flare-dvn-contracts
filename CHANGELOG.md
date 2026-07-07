@@ -27,7 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       recovery flows (`nilify`).
     - Governance: owner (governance multisig) is set via the constructor's
       `_initialOwner`; ownership transfer is two-step (`Ownable2Step`).
-      Verification logic is immutable.
+      `addSourceConfig` is timelocked via `OwnableWithTimelock` (ported from
+      flare-smart-accounts onto `Ownable2Step`; queue/execute/cancel, max
+      7 days, duration 0 disables); `removeSourceConfig` is deliberately
+      immediate as the per-pathway kill switch. Verification logic is
+      immutable.
   - `IFdcVerifierDVN` public interface (events, errors, getters) under
     `contracts/userInterfaces`.
   - Foundry + Soldeer project setup (solc 0.8.35, `via_ir`, EVM target
