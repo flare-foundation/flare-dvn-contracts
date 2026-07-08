@@ -53,19 +53,28 @@ interface IOwnableWithTimelock {
      * @param _encodedCall ABI encoded call data.
      * @dev Can be executed by anyone after the timelock duration has passed.
      */
-    function executeTimelockedCall(bytes calldata _encodedCall) external;
+    function executeTimelockedCall(
+        bytes calldata _encodedCall
+    )
+        external;
 
     /**
      * @notice Cancels a queued timelocked call.
      * @param _encodedCall ABI encoded call data.
      */
-    function cancelTimelockedCall(bytes calldata _encodedCall) external;
+    function cancelTimelockedCall(
+        bytes calldata _encodedCall
+    )
+        external;
 
     /**
      * @notice Sets timelock duration for owner-controlled calls.
      * @param _timelockDurationSeconds Timelock duration in seconds.
      */
-    function setTimelockDuration(uint256 _timelockDurationSeconds) external;
+    function setTimelockDuration(
+        uint256 _timelockDurationSeconds
+    )
+        external;
 
     /**
      * @notice Returns timestamp when a timelocked call may be executed.

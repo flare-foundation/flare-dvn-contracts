@@ -12,15 +12,27 @@ contract MockRelay {
     uint256 public fee;
     bool public finalized = true;
 
-    function setVerifyReturn(bool _v) external {
+    function setVerifyReturn(
+        bool _v
+    )
+        external
+    {
         verifyReturn = _v;
     }
 
-    function setFee(uint256 _f) external {
+    function setFee(
+        uint256 _f
+    )
+        external
+    {
         fee = _f;
     }
 
-    function setFinalized(bool _f) external {
+    function setFinalized(
+        bool _f
+    )
+        external
+    {
         finalized = _f;
     }
 
@@ -36,11 +48,22 @@ contract MockRelay {
         return verifyReturn;
     }
 
-    function protocolFeeInWei(uint256) external view returns (uint256) {
+    function protocolFeeInWei(
+        uint256
+    )
+        external view
+        returns (uint256)
+    {
         return fee;
     }
 
-    function isFinalized(uint256, uint256) external view returns (bool) {
+    function isFinalized(
+        uint256,
+        uint256
+    )
+        external view
+        returns (bool)
+    {
         return finalized;
     }
 }
