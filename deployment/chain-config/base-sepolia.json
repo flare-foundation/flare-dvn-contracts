@@ -4,7 +4,9 @@
   "localEid": 40245,
   "owner": "0x0000000000000000000000000000000000000000",
   "timelockDurationSeconds": 0,
-  "sendLibs": [],
+  "sendLibs": [
+    "0xC1868e054425D378095A003EcbA3823a5D0135C9"
+  ],
   "sources": [
     {
       "srcEid": 40161,
