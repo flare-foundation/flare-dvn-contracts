@@ -212,6 +212,24 @@ contract FdcVerifierDVNTest is Test {
         dvn.setTimelockDuration(7 days + 1);
     }
 
+    function testSetTimelockDurationRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.setTimelockDuration(TIMELOCK);
+    }
+
+    function testAddSourceConfigRevertNonOwnerWhenTimelockActive() public {
+        // With the timelock armed, even queueing must be owner-only.
+        dvn.setTimelockDuration(TIMELOCK);
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+    }
+
     function testSetTimelockDurationQueuedOnceActive() public {
         dvn.setTimelockDuration(TIMELOCK);
 
@@ -275,6 +293,42 @@ contract FdcVerifierDVNTest is Test {
     function testExecuteTimelockedCallRevertUnknownCall() public {
         vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
         dvn.executeTimelockedCall(hex"12345678");
+    }
+
+    function testExecuteTimelockedCallRevertAlreadyExecuted() public {
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        vm.warp(block.timestamp + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testQueueSameCallAgainResetsDelay() public {
+        // vm.getBlockTimestamp instead of block.timestamp: under via_ir the
+        // optimizer may rematerialize TIMESTAMP reads (constant in a real
+        // transaction), which vm.warp violates.
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        // Re-queueing the identical call restarts its delay.
+        vm.warp(start + TIMELOCK / 2);
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        assertEq(dvn.getExecuteTimelockedCallTimestamp(encodedCall), start + TIMELOCK / 2 + TIMELOCK);
+
+        // At the original deadline the restarted delay has not passed yet.
+        vm.warp(start + TIMELOCK);
+        vm.expectRevert(IOwnableWithTimelock.TimelockNotAllowedYet.selector);
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testGetExecuteTimelockedCallTimestampRevertUnknownCall() public {
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.getExecuteTimelockedCallTimestamp(hex"12345678");
     }
 
     function testExecuteTimelockedCallBubblesRevert() public {
@@ -414,6 +468,17 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(dvn.isVerified(_defaultKey()));
     }
 
+    function testVerifyPacketEmptyMessage() public {
+        // Minimum legal packet: header (81) + guid (32) with an empty message.
+        bytes memory payload = _encodedPayload(_defaultHeader(), GUID, bytes(""));
+        bytes32 payloadHash = _payloadHashOf(GUID, bytes(""));
+
+        dvn.verifyPacket(_proofWithPayload(payload));
+
+        assertTrue(dvn.isVerified(_keyOf(_defaultHeader(), payloadHash)));
+        assertEq(uln.lastPayloadHash(), payloadHash);
+    }
+
     function testDistinctPacketsBothVerify() public {
         dvn.verifyPacket(_validProof());
 
@@ -478,6 +543,20 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertNoRequestedLogs() public {
+        // An empty logIndices list means "all events" in FDC; the contract
+        // must only accept requests pinned to exactly one log.
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.requestBody.logIndices = new uint32[](0);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.UnexpectedRequestedLogCount.selector,
+                0
+            )
+        );
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertTooManyRequestedLogs() public {
         IEVMTransaction.Proof memory proof = _validProof();
         uint32[] memory logIndices = new uint32[](2);
@@ -498,6 +577,18 @@ contract FdcVerifierDVNTest is Test {
         proof.data.responseBody.status = 0;
         vm.expectRevert(
             abi.encodeWithSelector(IFdcVerifierDVN.TransactionFailed.selector, 0)
+        );
+        dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertNoReturnedEvents() public {
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events = new IEVMTransaction.Event[](0);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.UnexpectedRequestedLogCount.selector,
+                0
+            )
         );
         dvn.verifyPacket(proof);
     }
@@ -528,6 +619,13 @@ contract FdcVerifierDVNTest is Test {
         IEVMTransaction.Proof memory proof = _validProof();
         proof.data.responseBody.events[0].removed = true;
         vm.expectRevert(IFdcVerifierDVN.LogRemoved.selector);
+        dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertNoTopics() public {
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].topics = new bytes32[](0);
+        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
         dvn.verifyPacket(proof);
     }
 
