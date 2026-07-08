@@ -1,0 +1,16 @@
+{
+  "relay": "0xDC58d3c588c054d16B5a3eC737b4AdeBAB5e1a98",
+  "receiveUln302": "0xdAf00F5eE2158dD58E0d3857851c432E34A3A851",
+  "localEid": 40161,
+  "owner": "0x0000000000000000000000000000000000000000",
+  "timelockDurationSeconds": 0,
+  "sendLibs": [],
+  "sources": [
+    {
+      "srcEid": 40294,
+      "fdcSourceId": "0x74657374464c5200000000000000000000000000000000000000000000000000",
+      "sourceEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
+      "requiredConfirmations": 2
+    }
+  ]
+}

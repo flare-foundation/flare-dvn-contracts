@@ -46,7 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Foundry + Soldeer project setup (solc 0.8.35, `via_ir`, EVM target
     `cancun`).
   - `solhint` configuration and lint scripts.
-  - GitLab CI pipeline (lint, test, coverage, security scanners).
+  - GitLab CI pipeline (lint, typecheck, format check, test, coverage,
+    security scanners).
+  - Deployment tooling in the flare-smart-accounts style: per-network
+    chain-config JSONs, a forge deploy script that deploys and wires the DVN
+    (source configs, send-lib allowlist, timelock, governance handover), a
+    bash wrapper (`pnpm deploy_dvn <network>`), and a TypeScript helper that
+    records deployed addresses in `deployment/deploys/<network>.json`.
+  - TypeScript toolchain for the deployment helpers (tsx, strict tsconfig,
+    ESLint, Prettier — Prettier formats TypeScript only, not Solidity).
   - Test suite (`test/FdcVerifierDVN.t.sol`, 100% line coverage) covering the
     happy path, multi-source verification, source-config administration, fee
     forwarding, idempotent re-verify, every validation revert, and fuzzed

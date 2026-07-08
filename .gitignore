@@ -3,6 +3,8 @@ artifacts/
 cache/
 broadcast/
 dependencies/
+forge-deploy-output.txt
+deployment/deploys/local.json
 
 # coverage
 coverage/

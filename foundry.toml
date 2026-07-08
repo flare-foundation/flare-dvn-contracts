@@ -1,5 +1,6 @@
 [profile.default]
 src = "contracts"
+script = "deployment/scripts"
 out = "artifacts"
 test = "test"
 cache_path = "cache"
@@ -9,6 +10,9 @@ optimizer_runs = 200
 solc_version = "0.8.35"
 libs = [
     "dependencies",
+]
+fs_permissions = [
+    { access = "read", path = "deployment/chain-config/" },
 ]
 via_ir = true
 

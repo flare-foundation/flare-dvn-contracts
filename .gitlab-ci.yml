@@ -91,6 +91,50 @@ lint-test:
   - corepack enable pnpm
   - pnpm lint-sol-test
 
+lint-deployment:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm lint-sol-deployment
+
+lint-ts:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm lint:check
+
+typecheck:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm typecheck
+
+format-check:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm format:check
+
 
 ##
 ## TESTS

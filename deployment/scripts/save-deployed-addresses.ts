@@ -1,0 +1,67 @@
+import fs from "node:fs";
+
+// Read Forge output from the output file the deploy wrapper tees into
+const outputPath = "forge-deploy-output.txt";
+const output = fs.readFileSync(outputPath, "utf8");
+
+const lines = output.split("\n");
+type ContractInfo = {
+  name: string;
+  contractName: string;
+  address: string;
+};
+
+const contracts: ContractInfo[] = [];
+let network: string = "unknown";
+
+lines.forEach((line: string) => {
+  const match = line.match(/^\s*DEPLOYED:\s*([^,]+),\s*([^:]+):\s*(0x[a-fA-F0-9]{40})$/);
+  const matchNetwork = line.match(/^\s*NETWORK:\s*([a-zA-Z0-9_-]+)/);
+  if (match && match[1] && match[2] && match[3]) {
+    contracts.push({
+      name: match[1].trim(),
+      contractName: match[2].trim(),
+      address: match[3].trim(),
+    });
+  } else if (matchNetwork && matchNetwork[1]) {
+    network = matchNetwork[1].trim();
+  }
+});
+
+if (network === "unknown") {
+  throw new Error("Network name not found in output");
+}
+
+const allowedNetworks = ["coston2", "sepolia", "base-sepolia", "local"];
+if (!allowedNetworks.includes(network)) {
+  throw new Error(`Invalid network: ${network}`);
+}
+
+if (contracts.length === 0) {
+  throw new Error("No DEPLOYED lines found in output");
+}
+
+fs.mkdirSync("deployment/deploys", { recursive: true });
+const filePath = `deployment/deploys/${network}.json`;
+
+let existingContracts: ContractInfo[] = [];
+if (fs.existsSync(filePath)) {
+  const raw: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  if (!Array.isArray(raw)) {
+    throw new Error(`Existing ${filePath} is not an array`);
+  }
+  existingContracts = raw as ContractInfo[];
+}
+
+// Replace entries with the same name, keep the rest, append new ones
+for (const contract of contracts) {
+  const index = existingContracts.findIndex((c) => c.name === contract.name);
+  if (index >= 0) {
+    existingContracts[index] = contract;
+  } else {
+    existingContracts.push(contract);
+  }
+}
+
+fs.writeFileSync(filePath, JSON.stringify(existingContracts, null, 2) + "\n");
+console.log(`Saved ${contracts.length} deployed address(es) to ${filePath}`);

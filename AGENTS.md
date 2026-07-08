@@ -39,6 +39,7 @@ The off-chain worker and deployment live in other repositories.
 - Solidity `^0.8.27`, compiled with solc 0.8.35
 - Foundry (`forge`) for build, test, and coverage
 - Soldeer for Solidity dependency management
+- TypeScript for deployment helpers, run directly through `tsx`
 - EVM target: Cancun
 - Optimizer enabled with 200 runs and `via_ir = true`
 - Package manager for Node tooling: `pnpm`
@@ -49,7 +50,7 @@ The off-chain worker and deployment live in other repositories.
 
 ```bash
 forge soldeer install     # install Solidity dependencies (./dependencies)
-pnpm install              # install Node tooling (solhint)
+pnpm install              # install Node tooling (solhint, eslint, prettier, tsx)
 ```
 
 ### Build and Test
@@ -65,22 +66,59 @@ forge coverage --report lcov
 
 Verbosity can be increased with `-v`, `-vv`, `-vvv`, `-vvvv`, or `-vvvvv`.
 
-### Lint
+### Lint, Format, and Type-Check
 
 ```bash
-pnpm lint-sol            # solhint on contracts + tests
+pnpm lint-sol            # solhint on contracts + tests + deployment
 pnpm lint-sol-contracts  # lint only contracts/
 pnpm lint-sol-test       # lint only test/
+pnpm lint-sol-deployment # lint only deployment/
+pnpm lint:check          # ESLint on TypeScript (fix: pnpm lint:fix)
+pnpm format:check        # Prettier on TypeScript (fix: pnpm format:fix)
+pnpm typecheck           # tsc --noEmit
 ```
+
+### Deployment
+
+```bash
+pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
+```
+
+Reads `deployment/chain-config/<network>.json`, deploys `FdcVerifierDVN` with
+the deployer as owner, adds the source configs, allowlists the send libraries,
+arms the timelock if `timelockDurationSeconds > 0`, then nominates
+chain-config's `owner` (governance must call `acceptOwnership`). Deployed
+addresses are recorded in `deployment/deploys/<network>.json`. Requires an env
+file with `<NETWORK>_RPC_URL` (dashes as underscores) and
+`DEPLOYER_PRIVATE_KEY` — see the tracked env template. The `local` network is
+an anvil dry-run target.
+
+Operational rule: a source config's `requiredConfirmations` must be >= the
+receive-ULN `confirmations` of every OApp served on that pathway, or those
+OApps' `commitVerification` reverts forever (`LZ_ULN_Verifying`). The deploy
+script warns when the value is below the chain's *default* ULN config, but
+OApps with custom configs cannot be enumerated on-chain — check this when
+onboarding each OApp.
 
 ### Required Checks
 
-After every change, run these checks before considering work complete:
+After every change, run the checks that match the touched area before
+considering work complete.
+
+For Solidity or deployment-script changes:
 
 ```bash
 pnpm lint-sol            # no lint errors (warnings are acceptable)
 forge build              # compilation succeeds
 forge test               # all tests pass
+```
+
+For TypeScript changes:
+
+```bash
+pnpm lint:check
+pnpm format:check
+pnpm typecheck
 ```
 
 ## Project Structure
@@ -91,11 +129,15 @@ contracts/
   utils/                   shared helpers (OwnableWithTimelock)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
 test/                      Foundry tests (<ContractName>.t.sol)
+deployment/
+  chain-config/            per-network deploy parameters (JSON)
+  deploys/                 deployed contract addresses per network
+  scripts/                 forge deploy script, bash wrapper, TS helpers
 foundry.toml               Foundry + Soldeer config
 remappings.txt             dependency import remappings
 soldeer.lock               pinned Solidity dependencies
 .solhint.json              Solidity linter config
-.gitlab-ci.yml             CI pipeline (lint, test, coverage)
+.gitlab-ci.yml             CI pipeline (lint, typecheck, test, coverage)
 ```
 
 Public interfaces live in `contracts/userInterfaces/` with an `I` prefix and
@@ -237,11 +279,20 @@ function doSomething(
 ```
 
 - Solidity is linted with `solhint` and hand-formatted in this style. **Prettier
-  is not used for Solidity** — it is reserved for TypeScript, of which there is
-  none here yet. Do **not** run `forge fmt`; its style differs from the house
+  is not used for Solidity** — it formats only the TypeScript under
+  `deployment/`. Do **not** run `forge fmt`; its style differs from the house
   style.
 - Inline assembly must carry a `// solhint-disable-next-line no-inline-assembly`
   annotation.
+
+### TypeScript
+
+- Deployment helpers only, under `deployment/scripts/`; run directly through
+  `tsx` (no build step).
+- ES modules syntax; strict `tsconfig` (`noUncheckedIndexedAccess`,
+  `exactOptionalPropertyTypes`, `noEmit`).
+- Linted with ESLint (`pnpm lint:check`), formatted with Prettier
+  (`pnpm format:check`).
 
 ### Testing
 

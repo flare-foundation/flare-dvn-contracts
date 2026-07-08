@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {Script, console2} from "forge-std/Script.sol";
+import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {FdcVerifierDVN} from "../../contracts/FdcVerifierDVN.sol";
+import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.sol";
+
+// solhint-disable no-console
+contract DeployFdcVerifierDVN is Script {
+    FdcVerifierDVN private dvn;
+
+    function run() external {
+        uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        address deployer = vm.addr(deployerPrivateKey);
+
+        string memory network = _network();
+        console2.log(string.concat("NETWORK: ", network));
+        string memory config = vm.readFile(
+            string.concat("deployment/chain-config/", network, ".json")
+        );
+
+        address relay = vm.parseJsonAddress(config, ".relay");
+        address receiveUln302 = vm.parseJsonAddress(config, ".receiveUln302");
+        uint32 localEid = uint32(vm.parseJsonUint(config, ".localEid"));
+        address owner = vm.parseJsonAddress(config, ".owner");
+        uint256 timelockDurationSeconds = vm.parseJsonUint(config, ".timelockDurationSeconds");
+
+        vm.startBroadcast();
+
+        // 1. Deploy with the deployer as owner to allow setup.
+        dvn = new FdcVerifierDVN(
+            relay,
+            receiveUln302,
+            localEid,
+            deployer
+        );
+
+        // 2. Add the source configs (inbound pathways).
+        for (uint256 i = 0; _sourceExists(config, i); i++) {
+            string memory path = string.concat(".sources[", vm.toString(i), "]");
+            IFdcVerifierDVN.SourceConfig memory sourceConfig = IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: vm.parseJsonBytes32(config, string.concat(path, ".fdcSourceId")),
+                sourceEndpointV2: vm.parseJsonAddress(config, string.concat(path, ".sourceEndpointV2")),
+                requiredConfirmations: uint16(vm.parseJsonUint(config, string.concat(path, ".requiredConfirmations")))
+            });
+            uint32 srcEid = uint32(vm.parseJsonUint(config, string.concat(path, ".srcEid")));
+            console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEid), "..."));
+            dvn.addSourceConfig(srcEid, sourceConfig);
+            _checkDefaultUlnConfirmations(receiveUln302, srcEid, sourceConfig.requiredConfirmations);
+        }
+
+        // 3. Allowlist the message libraries (send side).
+        address[] memory sendLibs = vm.parseJsonAddressArray(config, ".sendLibs");
+        for (uint256 i = 0; i < sendLibs.length; i++) {
+            console2.log(string.concat("Allowlisting message lib ", vm.toString(sendLibs[i]), "..."));
+            dvn.setMessageLib(sendLibs[i], true);
+        }
+
+        // 4. Add the timelock (0 keeps it off; testnet default).
+        if (timelockDurationSeconds > 0) {
+            console2.log("Setting timelock duration...");
+            dvn.setTimelockDuration(timelockDurationSeconds);
+        }
+
+        // 5. Hand ownership to governance. Ownable2Step: this only nominates;
+        //    governance must call acceptOwnership() to take over.
+        if (owner != address(0) && owner != deployer) {
+            console2.log("Transferring ownership to governance (pending acceptOwnership)...");
+            dvn.transferOwnership(owner);
+        }
+
+        vm.stopBroadcast();
+
+        _logDeploymentInfo();
+    }
+
+    function _network() internal view returns (string memory) {
+        uint256 chainId = block.chainid;
+        if (chainId == 114) {
+            return "coston2";
+        } else if (chainId == 11155111) {
+            return "sepolia";
+        } else if (chainId == 84532) {
+            return "base-sepolia";
+        } else if (chainId == 31337) {
+            return "local";
+        }
+        revert(string.concat("Unsupported chain id: ", vm.toString(chainId)));
+    }
+
+    function _sourceExists(
+        string memory _config,
+        uint256 _index
+    )
+        internal view
+        returns (bool)
+    {
+        return vm.keyExistsJson(_config, string.concat(".sources[", vm.toString(_index), "].srcEid"));
+    }
+
+    // Best-effort sanity check: an OApp only commits our verification when our
+    // confirmations are >= its receive-ULN config's confirmations. Per-OApp
+    // configs cannot be enumerated here, so warn against the chain's DEFAULT
+    // ULN config; custom-config OApps must be checked when onboarding.
+    function _checkDefaultUlnConfirmations(
+        address _receiveUln302,
+        uint32 _srcEid,
+        uint16 _requiredConfirmations
+    )
+        internal view
+    {
+        if (_receiveUln302.code.length == 0) {
+            console2.log(
+                string.concat(
+                    "NOTE: no code at receiveUln302; skipping the default ULN confirmations check for srcEid ",
+                    vm.toString(_srcEid)
+                )
+            );
+            return;
+        }
+        try UlnBase(_receiveUln302).getUlnConfig(address(0), _srcEid) returns (UlnConfig memory defaultConfig) {
+            if (_requiredConfirmations < defaultConfig.confirmations) {
+                console2.log(
+                    string.concat(
+                        "WARNING: srcEid ",
+                        vm.toString(_srcEid),
+                        ": requiredConfirmations ",
+                        vm.toString(_requiredConfirmations),
+                        " is below the default ULN config confirmations ",
+                        vm.toString(defaultConfig.confirmations),
+                        " - OApps on the default config will never commit"
+                    )
+                );
+            }
+        } catch {
+            console2.log(
+                string.concat(
+                    "NOTE: no default ULN config for srcEid ",
+                    vm.toString(_srcEid),
+                    " on this chain; skipping the confirmations check"
+                )
+            );
+        }
+    }
+
+    function _logDeploymentInfo() internal view {
+        // Logs formatted for save-deployed-addresses.ts
+        console2.log(
+            string.concat(
+                "DEPLOYED: FdcVerifierDVN, ",
+                "FdcVerifierDVN.sol: ",
+                vm.toString(address(dvn))
+            )
+        );
+    }
+}
