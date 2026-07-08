@@ -12,13 +12,18 @@ genuinely emitted on the source chain; here that proof reduces to a Flare FDC
 Merkle root, so cross-chain messages are secured by the Flare validator set.
 Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
-`FdcVerifierDVN` (`contracts/FdcVerifierDVN.sol`) is the destination-side
-verifier, deployed once per destination chain. The off-chain worker proves a
-source `PacketSent` log with FDC, then calls `verifyPacket`. The contract
-checks that proof against the FDC Merkle root held by the `Relay` on this
-chain (Flare's native `Relay`, or a relayed mirror on a non-Flare chain),
-confirms the packet came from a configured source chain and its Endpoint, then
-hands it to LayerZero's `ReceiveUln302` for delivery.
+`FdcVerifierDVN` (`contracts/FdcVerifierDVN.sol`) is deployed once per chain
+and serves both DVN roles. On the send side it implements `ILayerZeroDVN`:
+the send library (`SendUln302`) calls `getFee`/`assignJob` when an OApp
+quotes/sends; `assignJob` is restricted to allowlisted message libraries
+(`setMessageLib`), and pricing is delegated to an owner-set fee lib
+(`setFeeLib`, `IFdcDVNFeeLib`); while none is configured, jobs are accepted
+and quoted at zero. On the receive side the off-chain worker proves a source
+`PacketSent` log with FDC, then calls `verifyPacket`. The contract checks
+that proof against the FDC Merkle root held by the `Relay` on this chain
+(Flare's native `Relay`, or a relayed mirror on a non-Flare chain), confirms
+the packet came from a configured source chain and its Endpoint, then hands
+it to LayerZero's `ReceiveUln302` for delivery.
 
 Supported source chains are configured per LayerZero endpoint id
 (`addSourceConfig`/`removeSourceConfig`), so one contract per destination
@@ -27,9 +32,7 @@ pathways. The owner (governance multisig; `Ownable2Step` + timelock) only
 manages the per-source configs; verification logic is not upgradable or
 configurable.
 
-The off-chain worker, the source-side DVN role (fee and job accounting —
-planned to be folded into this contract later), and deployment live in other
-repositories.
+The off-chain worker and deployment live in other repositories.
 
 ## Tech Stack
 
@@ -105,8 +108,8 @@ interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 `FdcVerifierDVN` answers exactly one question: does this FDC proof prove that
 this exact LayerZero packet was emitted by a configured source chain's
 Endpoint, to this chain, with that source's required confirmations? If yes, it
-forwards to `ReceiveUln302`. Everything else is off-chain operation or
-source-side fee and job accounting.
+forwards to `ReceiveUln302`. The send side is pure job acceptance (and,
+later, fee accounting); actual attestation work happens off-chain.
 
 ### Verification flow
 
@@ -129,6 +132,19 @@ source-side fee and job accounting.
    `PacketSent` emitter against it.
 7. Records the packet key in `isVerified`, then calls
    `ReceiveUln302.verify(packetHeader, payloadHash, config.requiredConfirmations)`.
+
+### Send side
+
+`SendUln302` calls `getFee`/`assignJob` on every DVN in an OApp's send config
+during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
+libraries (`setMessageLib`, owner-set). Pricing is delegated to an owner-set
+fee lib (`setFeeLib`) implementing `IFdcDVNFeeLib.getFee`, so the pricing
+model (flat fee, pushed gas oracle, FTSO conversion — see dvn-demo's
+`docs/gas-oracle-design.md`) can evolve without redeploying the DVN. While no
+fee lib is configured, jobs are accepted and quoted at zero. Fees that a
+message library accrues to this DVN are collected with
+`withdrawFee(lib, to, amount)` (owner-only), which calls the library's
+`withdrawFee`.
 
 ### Governance
 
@@ -246,7 +262,9 @@ Dependencies are managed through Soldeer (`foundry.toml [dependencies]`).
 
 - `flare-periphery`: Flare FDC `IEVMTransaction` and `IRelay` interfaces
 - `@layerzerolabs-lz-evm-messagelib-v2`: LayerZero `IReceiveUlnE2` (the
-  `ReceiveUln302.verify` interface the DVN forwards to)
+  `ReceiveUln302.verify` interface the DVN forwards to) and `ILayerZeroDVN`
+  (the send-side `getFee`/`assignJob` interface)
+- `@layerzerolabs-lz-evm-protocol-v2`: LayerZero `ISendLib` (fee withdrawal)
 - `@openzeppelin-contracts`: `Ownable2Step`
 - `forge-std`: Foundry test utilities
 

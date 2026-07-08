@@ -3,16 +3,20 @@ pragma solidity >=0.8.4 <0.9;
 
 import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
+import {IFdcDVNFeeLib} from "./IFdcDVNFeeLib.sol";
 
 /**
  * @title IFdcVerifierDVN
- * @notice Public interface for the Flare FDC-backed LayerZero V2 DVN verifier.
- * One contract per destination chain verifies Flare FDC `EVMTransaction`
- * proofs of source `PacketSent` logs against the local `Relay` Merkle root and
- * forwards the packets to LayerZero's `ReceiveUln302`. Supported source chains
- * are configured per LayerZero endpoint id.
+ * @notice Public interface for the Flare FDC-backed LayerZero V2 DVN.
+ * One contract per chain serves both DVN roles. On the send side the send
+ * library prices and assigns verification jobs (`getFee`/`assignJob`, from
+ * `ILayerZeroDVN`). On the receive side the contract verifies Flare FDC
+ * `EVMTransaction` proofs of source `PacketSent` logs against the local
+ * `Relay` Merkle root and forwards the packets to LayerZero's `ReceiveUln302`.
+ * Supported source chains are configured per LayerZero endpoint id.
  */
-interface IFdcVerifierDVN {
+interface IFdcVerifierDVN is ILayerZeroDVN {
 
     /**
      * @notice Verification parameters for one supported source chain. A source
@@ -65,6 +69,29 @@ interface IFdcVerifierDVN {
      * @param srcEid LayerZero endpoint id of the source chain.
      */
     event SourceConfigRemoved(uint32 indexed srcEid);
+
+    /**
+     * @notice Emitted when a message library is allowed or disallowed to
+     *         assign jobs.
+     * @param lib The message library address.
+     * @param allowed Whether the library may call `assignJob`.
+     */
+    event MessageLibSet(address indexed lib, bool allowed);
+
+    /**
+     * @notice Emitted when accrued fees are withdrawn from a message library.
+     * @param lib The message library holding the fees.
+     * @param to Recipient of the withdrawn fees.
+     * @param amount Amount withdrawn in wei.
+     */
+    event FeeWithdrawn(address indexed lib, address indexed to, uint256 amount);
+
+    /**
+     * @notice Emitted when the pricing hook is set or cleared.
+     * @param feeLib The new fee lib (zero address clears it; jobs are then
+     *        quoted at zero).
+     */
+    event FeeLibSet(address feeLib);
 
     /**
      * @notice Reverts when the FDC proof fails Merkle verification on the Relay.
@@ -174,6 +201,11 @@ interface IFdcVerifierDVN {
     error InvalidSourceConfig();
 
     /**
+     * @notice Reverts when the caller is not an allowed message library.
+     */
+    error OnlyMessageLib();
+
+    /**
      * @notice Reverts when `msg.value` does not cover the Relay verification fee.
      * @param required The Relay fee in wei.
      * @param provided The value supplied by the caller.
@@ -205,7 +237,11 @@ interface IFdcVerifierDVN {
      *      verification, so with a non-zero timelock duration the owner's call
      *      only queues, and anyone executes it after the delay.
      */
-    function addSourceConfig(uint32 _srcEid, SourceConfig calldata _config) external;
+    function addSourceConfig(
+        uint32 _srcEid,
+        SourceConfig calldata _config
+    )
+        external;
 
     /**
      * @notice Removes a source chain's config; packets from that source are no
@@ -214,14 +250,55 @@ interface IFdcVerifierDVN {
      * @dev Deliberately not timelocked: this is the per-pathway kill switch
      *      and must act immediately in an incident.
      */
-    function removeSourceConfig(uint32 _srcEid) external;
+    function removeSourceConfig(
+        uint32 _srcEid
+    )
+        external;
+
+    /**
+     * @notice Allows or disallows a message library to assign jobs.
+     * @param _lib The message library address (e.g. `SendUln302`).
+     * @param _allowed Whether the library may call `assignJob`.
+     */
+    function setMessageLib(
+        address _lib,
+        bool _allowed
+    )
+        external;
+
+    /**
+     * @notice Withdraws fees accrued to this DVN inside a message library.
+     * @param _lib The message library holding the fees (must be allowlisted).
+     * @param _to Recipient of the withdrawn fees.
+     * @param _amount Amount to withdraw in wei.
+     */
+    function withdrawFee(
+        address _lib,
+        address _to,
+        uint256 _amount
+    )
+        external;
+
+    /**
+     * @notice Sets or clears the pricing hook. While unset, jobs are accepted
+     *         and quoted at zero.
+     * @param _feeLib The fee lib address, or zero to clear.
+     */
+    function setFeeLib(
+        address _feeLib
+    )
+        external;
 
     /**
      * @notice Returns whether the FDC root for a voting round is finalized.
      * @param _votingRound The FDC voting round id.
      * @return True if the root is finalized on the Relay.
      */
-    function rootAvailable(uint64 _votingRound) external view returns (bool);
+    function rootAvailable(
+        uint64 _votingRound
+    )
+        external view
+        returns (bool);
 
     /**
      * @notice Returns whether a packet key has been verified at least once.
@@ -229,7 +306,11 @@ interface IFdcVerifierDVN {
      * @dev A signal, not a lock: used by the off-chain worker as its
      *      idempotency probe; `verifyPacket` does not revert on duplicates.
      */
-    function isVerified(bytes32 _packetKey) external view returns (bool);
+    function isVerified(
+        bytes32 _packetKey
+    )
+        external view
+        returns (bool);
 
     /**
      * @notice Returns the verification config for a source chain.
@@ -244,6 +325,21 @@ interface IFdcVerifierDVN {
             address sourceEndpointV2,
             uint16 requiredConfirmations
         );
+
+    /**
+     * @notice Returns whether a message library may assign jobs.
+     * @param _lib The message library address.
+     */
+    function messageLibs(
+        address _lib
+    )
+        external view
+        returns (bool);
+
+    /**
+     * @notice The pricing hook jobs are quoted with (zero address when unset).
+     */
+    function feeLib() external view returns (IFdcDVNFeeLib);
 
     /**
      * @notice The Relay holding the FDC Merkle root on this chain.

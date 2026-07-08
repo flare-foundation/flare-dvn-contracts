@@ -32,7 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       7 days, duration 0 disables); `removeSourceConfig` is deliberately
       immediate as the per-pathway kill switch. Verification logic is
       immutable.
-  - `IFdcVerifierDVN` public interface (events, errors, getters) under
+    - Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the
+      same address can be an OApp's send-config DVN; `assignJob` is
+      restricted to allowlisted message libraries (`setMessageLib`), and
+      accrued fees are collected via the `withdrawFee` passthrough to the
+      send library. Pricing is delegated to an owner-set fee lib
+      (`setFeeLib`, `IFdcDVNFeeLib`) so the model can evolve without
+      redeploying the DVN; while none is configured, jobs are accepted and
+      quoted at zero.
+  - `IFdcVerifierDVN` public interface (extends `ILayerZeroDVN`; events,
+    errors, getters) and the `IFdcDVNFeeLib` pricing-hook interface under
     `contracts/userInterfaces`.
   - Foundry + Soldeer project setup (solc 0.8.35, `via_ir`, EVM target
     `cancun`).

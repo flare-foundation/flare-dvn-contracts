@@ -7,9 +7,12 @@ import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
+import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
+import {MockSendLib} from "./utils/MockSendLib.sol";
+import {MockFeeLib} from "./utils/MockFeeLib.sol";
 
 contract FdcVerifierDVNTest is Test {
     // Deployment parameters.
@@ -42,6 +45,7 @@ contract FdcVerifierDVNTest is Test {
     FdcVerifierDVN private dvn;
     MockRelay private relay;
     MockReceiveUln302 private uln;
+    MockSendLib private sendLib;
 
     // Mirror of the contract event so vm.expectEmit can match it.
     event Verified(
@@ -58,6 +62,7 @@ contract FdcVerifierDVNTest is Test {
     function setUp() public {
         relay = new MockRelay();
         uln = new MockReceiveUln302();
+        sendLib = new MockSendLib();
         dvn = new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(this));
         dvn.addSourceConfig(SRC_EID, _sourceConfig());
     }
@@ -193,6 +198,140 @@ contract FdcVerifierDVNTest is Test {
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
         dvn.removeSourceConfig(SRC_EID);
+    }
+
+    // ── Send side: getFee / assignJob ─────────────────────────────────────────
+
+    function testGetFeeQuotesZero() public view {
+        // Fee model is not decided yet; jobs are quoted at zero.
+        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+    }
+
+    function testAssignJobReturnsZeroFee() public {
+        dvn.setMessageLib(SEND_LIB, true);
+
+        vm.prank(SEND_LIB);
+        uint256 fee = dvn.assignJob(_assignJobParam(), "");
+        assertEq(fee, 0);
+    }
+
+    function testAssignJobRevertNotMessageLib() public {
+        vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
+        dvn.assignJob(_assignJobParam(), "");
+    }
+
+    function testAssignJobRevertAfterDisallow() public {
+        dvn.setMessageLib(SEND_LIB, true);
+        dvn.setMessageLib(SEND_LIB, false);
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
+        dvn.assignJob(_assignJobParam(), "");
+    }
+
+    function testSetMessageLibStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.MessageLibSet(SEND_LIB, true);
+        dvn.setMessageLib(SEND_LIB, true);
+        assertTrue(dvn.messageLibs(SEND_LIB));
+
+        dvn.setMessageLib(SEND_LIB, false);
+        assertFalse(dvn.messageLibs(SEND_LIB));
+    }
+
+    function testSetMessageLibRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.setMessageLib(SEND_LIB, true);
+    }
+
+    function testSetMessageLibRevertZeroAddress() public {
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        dvn.setMessageLib(address(0), true);
+    }
+
+    function testWithdrawFeePassthrough() public {
+        dvn.setMessageLib(address(sendLib), true);
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.FeeWithdrawn(address(sendLib), address(0xFEE), 123);
+        dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
+
+        assertEq(sendLib.callCount(), 1);
+        assertEq(sendLib.lastTo(), address(0xFEE));
+        assertEq(sendLib.lastAmount(), 123);
+    }
+
+    function testWithdrawFeeRevertUnknownLib() public {
+        vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
+        dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
+    }
+
+    function testWithdrawFeeRevertZeroRecipient() public {
+        dvn.setMessageLib(address(sendLib), true);
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        dvn.withdrawFee(address(sendLib), address(0), 123);
+    }
+
+    function testWithdrawFeeRevertNonOwner() public {
+        dvn.setMessageLib(address(sendLib), true);
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
+    }
+
+    // ── Fee lib hook ──────────────────────────────────────────────────────────
+
+    function testSetFeeLibStoresAndEmits() public {
+        MockFeeLib lib = new MockFeeLib();
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.FeeLibSet(address(lib));
+        dvn.setFeeLib(address(lib));
+        assertEq(address(dvn.feeLib()), address(lib));
+    }
+
+    function testSetFeeLibClears() public {
+        dvn.setFeeLib(address(new MockFeeLib()));
+        dvn.setFeeLib(address(0));
+        assertEq(address(dvn.feeLib()), address(0));
+        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+    }
+
+    function testSetFeeLibRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.setFeeLib(address(0xF33));
+    }
+
+    function testGetFeeDelegatesToFeeLib() public {
+        dvn.setFeeLib(address(new MockFeeLib()));
+
+        // The mock echoes a hash of all arguments, proving exact forwarding.
+        uint256 expected = uint256(
+            keccak256(abi.encode(SRC_EID, uint64(REQ_CONFS), address(0xABCD), bytes("opt")))
+        );
+        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "opt"), expected);
+    }
+
+    function testAssignJobDelegatesToFeeLib() public {
+        dvn.setFeeLib(address(new MockFeeLib()));
+        dvn.setMessageLib(SEND_LIB, true);
+
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        uint256 expected = uint256(
+            keccak256(abi.encode(param.dstEid, param.confirmations, param.sender, bytes("opt")))
+        );
+
+        vm.prank(SEND_LIB);
+        uint256 fee = dvn.assignJob(param, "opt");
+        assertEq(fee, expected);
     }
 
     // ── Timelock ──────────────────────────────────────────────────────────────
@@ -750,7 +889,12 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 
-    function testFuzzVerifyPacketForwardsFee(uint96 _fee, uint96 _extra) public {
+    function testFuzzVerifyPacketForwardsFee(
+        uint96 _fee,
+        uint96 _extra
+    )
+        public
+    {
         relay.setFee(_fee);
         uint256 value = uint256(_fee) + uint256(_extra);
         vm.deal(address(this), value);
@@ -839,6 +983,17 @@ contract FdcVerifierDVNTest is Test {
                 fdcSourceId: SOURCE_ID,
                 sourceEndpointV2: SOURCE_ENDPOINT,
                 requiredConfirmations: REQ_CONFS
+            });
+    }
+
+    function _assignJobParam() internal pure returns (ILayerZeroDVN.AssignJobParam memory) {
+        return
+            ILayerZeroDVN.AssignJobParam({
+                dstEid: SRC_EID,
+                packetHeader: bytes(""),
+                payloadHash: bytes32(0),
+                confirmations: REQ_CONFS,
+                sender: address(0xABCD)
             });
     }
 

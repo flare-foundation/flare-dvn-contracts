@@ -4,9 +4,11 @@ pragma solidity ^0.8.27;
 import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
+import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {OwnableWithTimelock} from "./utils/OwnableWithTimelock.sol";
 import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
+import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
  * @title FdcVerifierDVN
@@ -52,6 +54,13 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
     mapping(bytes32 packetKey => bool verified) public isVerified;
+    mapping(address lib => bool allowed) public messageLibs;
+    IFdcDVNFeeLib public feeLib;
+
+    modifier onlyMessageLib() {
+        require(messageLibs[msg.sender], OnlyMessageLib());
+        _;
+    }
 
     constructor(
         address _relay,
@@ -127,6 +136,17 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         );
     }
 
+    function assignJob(
+        AssignJobParam calldata _param,
+        bytes calldata _options
+    )
+        external payable
+        onlyMessageLib
+        returns (uint256 fee)
+    {
+        return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
+    }
+
     function addSourceConfig(
         uint32 _srcEid,
         SourceConfig calldata _config
@@ -154,6 +174,42 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         emit SourceConfigRemoved(_srcEid);
     }
 
+    function setMessageLib(
+        address _lib,
+        bool _allowed
+    )
+        external
+        onlyOwner
+    {
+        require(_lib != address(0), ZeroAddress());
+        messageLibs[_lib] = _allowed;
+        emit MessageLibSet(_lib, _allowed);
+    }
+
+    function setFeeLib(
+        address _feeLib
+    )
+        external
+        onlyOwner
+    {
+        feeLib = IFdcDVNFeeLib(_feeLib);
+        emit FeeLibSet(_feeLib);
+    }
+
+    function withdrawFee(
+        address _lib,
+        address _to,
+        uint256 _amount
+    )
+        external
+        onlyOwner
+    {
+        require(messageLibs[_lib], OnlyMessageLib());
+        require(_to != address(0), ZeroAddress());
+        ISendLib(_lib).withdrawFee(_to, _amount);
+        emit FeeWithdrawn(_lib, _to, _amount);
+    }
+
     function rootAvailable(
         uint64 _votingRound
     )
@@ -161,6 +217,38 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         returns (bool)
     {
         return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
+    }
+
+    function getFee(
+        uint32 _dstEid,
+        uint64 _confirmations,
+        address _sender,
+        bytes calldata _options
+    )
+        external view
+        returns (uint256 fee)
+    {
+        return _quote(_dstEid, _confirmations, _sender, _options);
+    }
+
+    // Pricing is delegated to the owner-set fee lib so the model can evolve
+    // (flat fee, pushed gas oracle, FTSO conversion) without redeploying the
+    // DVN. While no fee lib is configured, jobs are accepted and quoted at
+    // zero.
+    function _quote(
+        uint32 _dstEid,
+        uint64 _confirmations,
+        address _sender,
+        bytes calldata _options
+    )
+        internal view
+        returns (uint256 fee)
+    {
+        IFdcDVNFeeLib lib = feeLib;
+        if (address(lib) == address(0)) {
+            return 0;
+        }
+        return lib.getFee(_dstEid, _confirmations, _sender, _options);
     }
 
     function _decodePacketHeader(
