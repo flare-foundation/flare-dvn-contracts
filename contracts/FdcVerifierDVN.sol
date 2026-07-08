@@ -227,10 +227,14 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     {
         require(_encodedPayload.length >= PACKET_MIN_LENGTH, PacketTooShort(_encodedPayload.length));
         header = new bytes(PACKET_HEADER_LENGTH);
-        for (uint256 i = 0; i < PACKET_HEADER_LENGTH; i++) header[i] = _encodedPayload[i];
+        for (uint256 i = 0; i < PACKET_HEADER_LENGTH; i++) {
+            header[i] = _encodedPayload[i];
+        }
 
         bytes memory tail = new bytes(_encodedPayload.length - PACKET_HEADER_LENGTH);
-        for (uint256 i = 0; i < tail.length; i++) tail[i] = _encodedPayload[PACKET_HEADER_LENGTH + i];
+        for (uint256 i = 0; i < tail.length; i++) {
+            tail[i] = _encodedPayload[PACKET_HEADER_LENGTH + i];
+        }
         payloadHash = keccak256(tail);
     }
 
