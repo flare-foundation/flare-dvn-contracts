@@ -207,10 +207,20 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   configs, so all its send-side quotes revert.
 - Optional owner-set sanity bounds (`setGasPriceBounds`,
   `setDstNativeUsdBounds`, `setSrcNativeUsdBounds`) cap each updater-pushed
-  value to a `[min, max]` band, enforced at push time — defence in depth
-  against a compromised or buggy updater key (the key can otherwise only
-  cause bounded, event-visible mispricing, killable via `setUpdater`).
-  Unset bands (0, 0) impose no constraint; FTSO-read prices are not bounded.
+  value to a `[min, max]` band — defence in depth against a compromised or
+  buggy updater key (the key can otherwise only cause bounded, event-visible
+  mispricing, killable via `setUpdater`). Bands are enforced both at push time
+  **and re-checked inside `getFee`** against the *current* band, so tightening
+  bounds during incident recovery (after revoking the updater) rejects an
+  already-stored out-of-range value immediately instead of serving it until it
+  goes stale. FTSO-read prices come from a trusted oracle and are never bounded.
+- **Bounds are optional today; set sane bands in production.** Unset bands
+  `(0, 0)` still impose no constraint, so a destination priced entirely from
+  pushed values with no bands could be driven to a near-zero quote by a
+  compromised updater (low gas/dst-USD, high src-USD). Production destinations
+  using pushed values must be configured with meaningful non-zero bands on
+  every pushed input; the deploy tooling should set them. (Making a full
+  `min>0 && max>0` band mandatory on-chain is a deferred hardening decision.)
 - `gasUnits` starts as a conservative placeholder (450k) and should be
   replaced with measured verifyPacket + commitVerification gas during the
   testnet rollout.

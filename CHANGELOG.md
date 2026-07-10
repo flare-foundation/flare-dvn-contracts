@@ -60,8 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     stale inputs or unconfigured destinations (fail-safe). Optional owner-set
     `[min, max]` sanity bounds on each pushed value
     (`setGasPriceBounds`/`setDstNativeUsdBounds`/`setSrcNativeUsdBounds`),
-    enforced at push time, cap the damage a compromised or buggy updater
-    key can do.
+    enforced at push time and re-checked inside `getFee` against the current
+    band (so tightening bounds during incident recovery rejects an already
+    stored out-of-range value at once), cap the damage a compromised or buggy
+    updater key can do. FTSO-read prices are never bounds-checked.
   - `IFdcVerifierDVN` public interface (extends `ILayerZeroDVN`; events,
     errors, getters) and the `IFdcDVNFeeLib` pricing interface under
     `contracts/userInterfaces`.

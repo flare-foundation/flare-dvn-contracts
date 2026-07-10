@@ -333,6 +333,36 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(gasPriceWei, type(uint128).max);
     }
 
+    function testGetFeeRechecksGasPriceAgainstCurrentBounds() public {
+        // Inclusive bounds: the already-stored 5 gwei quotes fine.
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+
+        // Tightening the bounds rejects the stored value immediately, without
+        // waiting for it to go stale (incident-recovery path).
+        feeLib.setGasPriceBounds(DST_EID, 10 gwei, 100 gwei);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+    }
+
+    function testGetFeeRechecksDstUsdAgainstCurrentBounds() public {
+        feeLib.setDstNativeUsdBounds(DST_EID, 100e18, 10_000e18);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+
+        feeLib.setDstNativeUsdBounds(DST_EID, 3000e18, 10_000e18);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+    }
+
+    function testGetFeeRechecksSrcUsdAgainstCurrentBounds() public {
+        feeLib.setSrcNativeUsdBounds(0.001e18, 1e18);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+
+        feeLib.setSrcNativeUsdBounds(0.02e18, 1e18);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.getFee(DST_EID, 0, address(0), "");
+    }
+
     // ── getFee: pushed-price mode ─────────────────────────────────────────────
 
     function testGetFeeMatchesFormula() public view {
@@ -461,6 +491,18 @@ contract FdcDVNFeeLibTest is Test {
     function testGetFeeSrcPriceFromFtso() public {
         _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp);
         feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testGetFeeFtsoPriceNotBoundsChecked() public {
+        // FTSO-read prices come from a trusted oracle, not the hot updater, so
+        // getFee must not apply src-native bounds to them: a band that would
+        // reject the value in pushed mode leaves the FTSO quote untouched.
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+        feeLib.setSrcNativeUsdBounds(1e18, 2e18); // excludes SRC_USD (0.015e18)
 
         uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);

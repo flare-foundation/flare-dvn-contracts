@@ -217,6 +217,15 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
             StaleGasPrice(_dstEid)
         );
 
+        // Re-check each stored pushed value against the CURRENT bounds, not
+        // only the bounds that applied at push time. Tightening bounds (e.g.
+        // during incident recovery, after revoking a compromised updater)
+        // then rejects an out-of-range stored value immediately instead of
+        // serving it until it goes stale. Unset bounds still impose no
+        // constraint (see the operator note in AGENTS.md); FTSO-read prices
+        // are never bounded, so the USD rechecks live in their pushed branch.
+        _checkBounds(prices.gasPriceWei, gasPriceBounds[_dstEid]);
+
         uint256 srcUsd = _srcUsdPrice(config.maxPriceAge);
         uint256 dstUsd = _dstUsdPrice(_dstEid, config, prices);
 
@@ -257,6 +266,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
             (usd, updatedAt) = _ftsoPrice(srcNativeFeedId);
         } else {
             (usd, updatedAt) = (srcNativeUsd, srcNativeUsdAt);
+            _checkBounds(srcNativeUsd, srcNativeUsdBounds);
         }
         require(usd != 0 && _isFresh(updatedAt, _maxPriceAge), StaleSrcUsdPrice());
     }
@@ -274,6 +284,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
             (usd, updatedAt) = _ftsoPrice(_config.dstNativeFeedId);
         } else {
             (usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdAt);
+            _checkBounds(_prices.nativeUsd, dstNativeUsdBounds[_dstEid]);
         }
         require(usd != 0 && _isFresh(updatedAt, _config.maxPriceAge), StaleDstUsdPrice(_dstEid));
     }
