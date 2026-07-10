@@ -182,6 +182,11 @@ interface IFdcDVNFeeLib {
     error ZeroAddress();
 
     /**
+     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
+     */
+    error RenounceDisabled();
+
+    /**
      * @notice Sets (or updates) the pricing config for a destination chain.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _config The configuration.

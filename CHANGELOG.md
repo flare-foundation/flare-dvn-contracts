@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       flare-smart-accounts onto `Ownable2Step`; queue/execute/cancel, max
       7 days, duration 0 disables); `removeSourceConfig` is deliberately
       immediate as the per-pathway kill switch. Verification logic is
-      immutable.
+      immutable. `renounceOwnership` reverts on both `FdcVerifierDVN` and
+      `FdcDVNFeeLib` — the permanent multisig can rotate via the two-step
+      transfer but can never orphan a contract.
     - Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the
       same address can be an OApp's send-config DVN; `assignJob` is
       restricted to allowlisted message libraries (`setMessageLib`), and

@@ -66,6 +66,18 @@ contract FdcDVNFeeLibTest is Test {
         new FdcDVNFeeLib(address(0));
     }
 
+    function testRenounceOwnershipDisabled() public {
+        vm.expectRevert(IFdcDVNFeeLib.RenounceDisabled.selector);
+        feeLib.renounceOwnership();
+        assertEq(feeLib.owner(), address(this), "owner orphaned");
+    }
+
+    function testRenounceOwnershipDisabledForNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(IFdcDVNFeeLib.RenounceDisabled.selector);
+        feeLib.renounceOwnership();
+    }
+
     // ── Destination config administration ─────────────────────────────────────
 
     function testSetDstConfigStoresAndEmits() public {

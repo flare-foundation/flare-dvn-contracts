@@ -231,6 +231,20 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         return _quote(_dstEid, _confirmations, _sender, _options);
     }
 
+    /**
+     * @notice Disabled: ownership can never be renounced.
+     * @dev Governance is a permanent multisig, so an orphaned owner would
+     *      brick source-config administration and the send-side fee lib wiring.
+     *      Ownership can still be transferred (two-step) to rotate the multisig.
+     */
+    function renounceOwnership()
+        public
+        pure
+        override
+    {
+        revert RenounceDisabled();
+    }
+
     // Pricing is delegated to the owner-set fee lib so the model can evolve
     // (flat fee, pushed gas oracle, FTSO conversion) without redeploying the
     // DVN. While no fee lib is configured, jobs are accepted and quoted at

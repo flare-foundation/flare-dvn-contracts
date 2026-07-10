@@ -224,6 +224,20 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         }
     }
 
+    /**
+     * @notice Disabled: ownership can never be renounced.
+     * @dev Governance is a permanent multisig; an orphaned owner would freeze
+     *      destination config, updater management, and sanity bounds forever.
+     *      Ownership can still be transferred (two-step) to rotate the multisig.
+     */
+    function renounceOwnership()
+        public
+        pure
+        override
+    {
+        revert RenounceDisabled();
+    }
+
     function _srcUsdPrice(
         uint32 _maxPriceAge
     )

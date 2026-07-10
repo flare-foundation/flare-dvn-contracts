@@ -109,6 +109,18 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.owner(), newOwner);
     }
 
+    function testRenounceOwnershipDisabled() public {
+        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        dvn.renounceOwnership();
+        assertEq(dvn.owner(), address(this), "owner orphaned");
+    }
+
+    function testRenounceOwnershipDisabledForNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        dvn.renounceOwnership();
+    }
+
     // ── Source config administration ─────────────────────────────────────────
 
     function testAddSourceConfigStoresAndEmits() public {

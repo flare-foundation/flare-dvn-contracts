@@ -213,6 +213,11 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error InsufficientRelayFee(uint256 required, uint256 provided);
 
     /**
+     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
+     */
+    error RenounceDisabled();
+
+    /**
      * @notice Verifies an FDC `EVMTransaction` proof of a source `PacketSent`
      *         log and forwards the packet to `ReceiveUln302`.
      * @param _proof FDC proof containing the attested transaction response.
