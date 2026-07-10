@@ -360,11 +360,20 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
             header[i] = _encodedPayload[i];
         }
 
-        bytes memory tail = new bytes(_encodedPayload.length - PACKET_HEADER_LENGTH);
-        for (uint256 i = 0; i < tail.length; i++) {
-            tail[i] = _encodedPayload[PACKET_HEADER_LENGTH + i];
+        // Hash the payload tail in place instead of copying it into a new
+        // bytes array first: that copy scaled with packet size while the hash
+        // does not need it. The tail starts PACKET_HEADER_LENGTH bytes past
+        // the length word; its length is non-negative by the PACKET_MIN_LENGTH
+        // check above.
+        uint256 headerLength = PACKET_HEADER_LENGTH;
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            let payloadLength := mload(_encodedPayload)
+            payloadHash := keccak256(
+                add(_encodedPayload, add(0x20, headerLength)),
+                sub(payloadLength, headerLength)
+            )
         }
-        payloadHash = keccak256(tail);
     }
 
     function _readUint64(

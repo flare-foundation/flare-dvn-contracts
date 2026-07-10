@@ -214,6 +214,16 @@ following dvn-demo's `docs/gas-oracle-design.md`):
 - `gasUnits` starts as a conservative placeholder (450k) and should be
   replaced with measured verifyPacket + commitVerification gas during the
   testnet rollout.
+- **Packet-size ceiling (worker-enforced)**: verification cost — FDC proof,
+  calldata, memory, hashing, and destination `verifyPacket` +
+  `commitVerification` gas — grows with packet size, but the DVN quote is
+  fixed and the `getFee` interface has no message-size input. So the worker
+  must refuse packets above a maximum supported size **before** purchasing the
+  FDC proof (an on-chain reject at `verifyPacket` would not refund the
+  already-bought proof), `gasUnits` must be priced against that worst-case
+  size, and the DVN must not be advertised to OApps whose configured
+  `maxMessageSize` exceeds the ceiling. Enforcement lives in the off-chain
+  worker, not these contracts.
 - **18-decimal onboarding invariant**: the conversion assumes every source
   and destination native token uses 18-decimal accounting — destination wei
   convert directly to source wei and the USD floor hardcodes `1e18`. All
