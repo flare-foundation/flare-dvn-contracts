@@ -194,7 +194,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.removeSourceConfig(SRC_EID);
         dvn.addSourceConfig(SRC_EID, _sourceConfig());
         dvn.verifyPacket(_validProof());
-        assertTrue(dvn.isVerified(_defaultKey()));
+        assertTrue(dvn.hasEverVerified(_defaultKey()));
     }
 
     function testRemoveSourceConfigRevertNotConfigured() public {
@@ -555,7 +555,7 @@ contract FdcVerifierDVNTest is Test {
 
         dvn.verifyPacket(proof);
 
-        assertTrue(dvn.isVerified(_defaultKey()), "packet not marked verified");
+        assertTrue(dvn.hasEverVerified(_defaultKey()), "packet not marked verified");
         assertEq(uln.callCount(), 1, "ReceiveUln302.verify not called once");
         assertEq(uln.lastPayloadHash(), _defaultPayloadHash(), "wrong payloadHash");
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS), "wrong confirmations");
@@ -582,7 +582,7 @@ contract FdcVerifierDVNTest is Test {
 
         dvn.verifyPacket(proof);
 
-        assertTrue(dvn.isVerified(_keyOf(header, _defaultPayloadHash())));
+        assertTrue(dvn.hasEverVerified(_keyOf(header, _defaultPayloadHash())));
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS_B), "per-source confirmations");
     }
 
@@ -593,7 +593,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket{value: 1 ether}(_validProof());
 
         assertEq(address(relay).balance, 1 ether, "fee not forwarded");
-        assertTrue(dvn.isVerified(_defaultKey()));
+        assertTrue(dvn.hasEverVerified(_defaultKey()));
     }
 
     function testVerifyPacketForwardsOverpayment() public {
@@ -616,7 +616,26 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
 
         assertEq(uln.callCount(), 2, "re-verify not forwarded to ULN");
-        assertTrue(dvn.isVerified(_defaultKey()));
+        assertTrue(dvn.hasEverVerified(_defaultKey()));
+    }
+
+    function testNeedsVerificationTracksLiveVote() public {
+        bytes32 headerHash = keccak256(_defaultHeader());
+        bytes32 payloadHash = _defaultPayloadHash();
+
+        // No vote yet: submission is needed.
+        assertTrue(dvn.needsVerification(headerHash, payloadHash), "should need verification initially");
+
+        dvn.verifyPacket(_validProof());
+
+        // Active vote: no re-submission needed, but the permanent flag is set.
+        assertFalse(dvn.needsVerification(headerHash, payloadHash), "active vote still reported as needed");
+        assertTrue(dvn.hasEverVerified(_defaultKey()), "permanent flag not set");
+
+        // commitVerification/nilify consumes the vote: needed again, flag stays.
+        uln.consume(headerHash, payloadHash, address(dvn));
+        assertTrue(dvn.needsVerification(headerHash, payloadHash), "consumed vote not reported as needed");
+        assertTrue(dvn.hasEverVerified(_defaultKey()), "permanent flag must persist");
     }
 
     function testVerifyPacketEmptyMessage() public {
@@ -626,7 +645,7 @@ contract FdcVerifierDVNTest is Test {
 
         dvn.verifyPacket(_proofWithPayload(payload));
 
-        assertTrue(dvn.isVerified(_keyOf(_defaultHeader(), payloadHash)));
+        assertTrue(dvn.hasEverVerified(_keyOf(_defaultHeader(), payloadHash)));
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 
@@ -638,8 +657,8 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
 
         assertEq(uln.callCount(), 2, "second packet not verified");
-        assertTrue(dvn.isVerified(_defaultKey()));
-        assertTrue(dvn.isVerified(_keyOf(header, _defaultPayloadHash())));
+        assertTrue(dvn.hasEverVerified(_defaultKey()));
+        assertTrue(dvn.hasEverVerified(_keyOf(header, _defaultPayloadHash())));
     }
 
     // ── verifyPacket: fee and proof reverts ───────────────────────────────────
@@ -897,7 +916,7 @@ contract FdcVerifierDVNTest is Test {
 
         dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
 
-        assertTrue(dvn.isVerified(key));
+        assertTrue(dvn.hasEverVerified(key));
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 

@@ -173,7 +173,7 @@ later, fee accounting); actual attestation work happens off-chain.
 6. Loads the `SourceConfig` for the header's source EID (must be configured) and
    checks the attestation source id, the requested confirmations, and the
    `PacketSent` emitter against it.
-7. Records the packet key in `isVerified`, then calls
+7. Records the packet key in `hasEverVerified`, then calls
    `ReceiveUln302.verify(packetHeader, payloadHash, config.requiredConfirmations)`.
 
 ### Send side
@@ -245,10 +245,10 @@ trusts data decoded off-chain — it re-derives the header and payload hash from
 the FDC-attested event, so a faulty off-chain decode can only cause a revert,
 never a false verification.
 
-### Duplicate handling (`isVerified` is a signal, not a lock)
+### Duplicate handling (no on-chain lock; use `needsVerification` off-chain)
 
-`isVerified[keccak256(abi.encode(keccak256(packetHeader), payloadHash))]` is
-set on every successful verification, but `verifyPacket` deliberately does
+`hasEverVerified[keccak256(abi.encode(keccak256(packetHeader), payloadHash))]`
+is set on every successful verification, but `verifyPacket` deliberately does
 **not** revert on duplicates:
 
 - Duplicates are harmless — `ReceiveUln302.verify` stores votes per DVN
@@ -259,9 +259,14 @@ set on every successful verification, but `verifyPacket` deliberately does
   votes, and EndpointV2 recovery flows (`nilify`) require DVNs to verify the
   same packet again. An on-chain guard would permanently brick that path.
 
-Duplicate-send protection lives off-chain: the worker checks `isVerified(key)`
-(a free `eth_call`) before submitting, and uses it as its crash-recovery
-idempotency probe.
+Duplicate-send protection lives off-chain, and the worker must use the right
+probe. `hasEverVerified` is a **permanent** flag: it stays `true` after a vote
+has been consumed by `commitVerification` (or after `nilify`), so using it as
+the skip condition would wrongly suppress a required re-verification. The
+worker instead calls `needsVerification(headerHash, payloadHash)` (a free
+`eth_call`), which reads the live `hashLookup` entry and returns `true`
+whenever no active vote is stored — including after commit/nilify. Reserve
+`hasEverVerified` for "was this ever seen" auditing, not dedup.
 
 ## Code Conventions
 

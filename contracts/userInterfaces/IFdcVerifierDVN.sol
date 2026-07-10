@@ -226,7 +226,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @dev Deliberately not guarded against duplicates: `ReceiveUln302.verify`
      *      is idempotent per DVN, and a packet must remain re-verifiable after
      *      EndpointV2 recovery flows (`nilify`). Callers avoid paying for
-     *      duplicates by checking `isVerified` first.
+     *      redundant submissions by checking `needsVerification` first (live
+     *      ULN state), not the permanent `hasEverVerified` flag.
      */
     function verifyPacket(
         IEVMTransaction.Proof calldata _proof
@@ -306,13 +307,31 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         returns (bool);
 
     /**
-     * @notice Returns whether a packet key has been verified at least once.
+     * @notice Returns whether a packet key has ever been verified.
      * @param _packetKey Packet key, `keccak256(headerHash, payloadHash)`.
-     * @dev A signal, not a lock: used by the off-chain worker as its
-     *      idempotency probe; `verifyPacket` does not revert on duplicates.
+     * @dev Permanent audit flag, never cleared. NOT a valid active-vote
+     *      signal: a committed or nilified packet still reads `true` here while
+     *      its ULN vote has been consumed. Use `needsVerification` to decide
+     *      whether a (re-)submission is required.
      */
-    function isVerified(
+    function hasEverVerified(
         bytes32 _packetKey
+    )
+        external view
+        returns (bool);
+
+    /**
+     * @notice Returns whether this DVN must (re-)submit a verification for a
+     *         packet, i.e. it has no currently active vote in `ReceiveUln302`.
+     * @param _headerHash keccak256 of the packet header.
+     * @param _payloadHash The packet payload hash.
+     * @dev The off-chain worker's correct idempotency probe: reflects live ULN
+     *      state, so it flips back to `true` after `commitVerification` consumes
+     *      the vote (including the `nilify` recovery flow).
+     */
+    function needsVerification(
+        bytes32 _headerHash,
+        bytes32 _payloadHash
     )
         external view
         returns (bool);

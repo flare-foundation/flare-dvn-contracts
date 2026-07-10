@@ -7,10 +7,19 @@ pragma solidity ^0.8.27;
  *         assert what was forwarded to LayerZero's `ReceiveUln302`.
  */
 contract MockReceiveUln302 {
+    struct Verification {
+        bool submitted;
+        uint64 confirmations;
+    }
+
     bytes public lastHeader;
     bytes32 public lastPayloadHash;
     uint64 public lastConfirmations;
     uint256 public callCount;
+
+    // Mirrors ReceiveUlnBase.hashLookup so needsVerification can be exercised.
+    mapping(bytes32 headerHash => mapping(bytes32 payloadHash => mapping(address dvn => Verification)))
+        public hashLookup;
 
     function verify(
         bytes calldata _header,
@@ -23,5 +32,17 @@ contract MockReceiveUln302 {
         lastPayloadHash = _payloadHash;
         lastConfirmations = _confirmations;
         callCount++;
+        hashLookup[keccak256(_header)][_payloadHash][msg.sender] = Verification(true, _confirmations);
+    }
+
+    // Simulates commitVerification/nilify consuming a stored vote.
+    function consume(
+        bytes32 _headerHash,
+        bytes32 _payloadHash,
+        address _dvn
+    )
+        external
+    {
+        delete hashLookup[_headerHash][_payloadHash][_dvn];
     }
 }

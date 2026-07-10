@@ -4,6 +4,7 @@ pragma solidity ^0.8.27;
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
+import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {OwnableWithTimelock} from "./utils/OwnableWithTimelock.sol";
@@ -53,7 +54,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     uint32 public immutable localEid;
 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
-    mapping(bytes32 packetKey => bool verified) public isVerified;
+    mapping(bytes32 packetKey => bool everVerified) public hasEverVerified;
     mapping(address lib => bool allowed) public messageLibs;
     IFdcDVNFeeLib public feeLib;
 
@@ -113,10 +114,11 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         // Signal, not a lock: duplicates are harmless (ReceiveUln302.verify is
         // idempotent per DVN) and re-verification must stay possible after
         // EndpointV2 recovery flows (nilify), since ULN deletes DVN votes on
-        // commitVerification. The off-chain worker deduplicates by reading
-        // isVerified before submitting.
+        // commitVerification. This is a permanent "ever verified" flag, so it is
+        // NOT a valid active-vote signal; the worker skips submission via
+        // `needsVerification` (live ULN state), not this flag.
         bytes32 key = keccak256(abi.encode(keccak256(packetHeader), payloadHash));
-        isVerified[key] = true;
+        hasEverVerified[key] = true;
 
         IReceiveUlnE2(receiveUln302).verify(
             packetHeader,
@@ -229,6 +231,25 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         returns (uint256 fee)
     {
         return _quote(_dstEid, _confirmations, _sender, _options);
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function needsVerification(
+        bytes32 _headerHash,
+        bytes32 _payloadHash
+    )
+        external view
+        returns (bool)
+    {
+        // Live ULN state: `submitted` is cleared when commitVerification
+        // consumes the vote, so a re-verification (e.g. after nilify) reports
+        // as needed again. Contrast `hasEverVerified`, which never clears.
+        (bool submitted, ) = IReceiveUlnLookup(receiveUln302).hashLookup(
+            _headerHash,
+            _payloadHash,
+            address(this)
+        );
+        return !submitted;
     }
 
     /**

@@ -22,9 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       `payable` `verifyPacket`, so a future non-zero fee cannot brick
       verification.
     - Records each verified packet key (`keccak256(headerHash, payloadHash)`)
-      in `isVerified` as an off-chain idempotency signal; duplicates are not
+      in `hasEverVerified` as a permanent audit flag; duplicates are not
       rejected on-chain so packets stay re-verifiable after EndpointV2
-      recovery flows (`nilify`).
+      recovery flows (`nilify`). The off-chain worker's dedup probe is
+      `needsVerification(headerHash, payloadHash)`, which reads the live
+      `ReceiveUln302.hashLookup` vote (via the `IReceiveUlnLookup` projection)
+      so it correctly reports a re-verification as needed after a vote is
+      consumed — `hasEverVerified` must not be used as that signal.
     - Governance: owner (governance multisig) is set via the constructor's
       `_initialOwner`; ownership transfer is two-step (`Ownable2Step`).
       `addSourceConfig` is timelocked via `OwnableWithTimelock` (ported from
