@@ -212,11 +212,13 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         uint256 srcUsd = _srcUsdPrice(config.maxPriceAge);
         uint256 dstUsd = _dstUsdPrice(_dstEid, config, prices);
 
+        // Round every division up so the quoted fee never dips below the
+        // modelled cost through repeated flooring.
         uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei;
-        uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd);
-        fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR);
+        uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd, Math.Rounding.Ceil);
+        fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR, Math.Rounding.Ceil);
 
-        uint256 floorSrcWei = uint256(config.floorUsd) * 1e18 / srcUsd;
+        uint256 floorSrcWei = Math.mulDiv(config.floorUsd, 1e18, srcUsd, Math.Rounding.Ceil);
         if (fee < floorSrcWei) {
             fee = floorSrcWei;
         }

@@ -9,6 +9,7 @@ import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
 import {IFtsoV2} from "../contracts/userInterfaces/IFtsoV2.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 
@@ -340,8 +341,8 @@ contract FdcDVNFeeLibTest is Test {
         vm.prank(UPDATER);
         feeLib.setGasPrice(DST_EID, 1);
 
-        // floor = floorUsd / srcUsd = 0.1 / 0.015 src native.
-        uint256 expectedFloor = uint256(FLOOR_USD) * 1e18 / SRC_USD;
+        // floor = ceil(floorUsd * 1e18 / srcUsd), i.e. 0.1 / 0.015 src native.
+        uint256 expectedFloor = Math.mulDiv(uint256(FLOOR_USD), 1e18, SRC_USD, Math.Rounding.Ceil);
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expectedFloor);
     }
 
@@ -415,8 +416,11 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setSrcNativeUsd(_srcUsd);
         vm.stopPrank();
 
-        uint256 raw = uint256(GAS_UNITS) * _gasPrice * _dstUsd / _srcUsd * MULTIPLIER_BPS / 10_000;
-        uint256 floorWei = uint256(FLOOR_USD) * 1e18 / _srcUsd;
+        // Mirror the contract exactly: full-precision mulDiv, rounding up.
+        uint256 costDstWei = uint256(GAS_UNITS) * _gasPrice;
+        uint256 costSrcWei = Math.mulDiv(costDstWei, _dstUsd, _srcUsd, Math.Rounding.Ceil);
+        uint256 raw = Math.mulDiv(costSrcWei, MULTIPLIER_BPS, 10_000, Math.Rounding.Ceil);
+        uint256 floorWei = Math.mulDiv(uint256(FLOOR_USD), 1e18, _srcUsd, Math.Rounding.Ceil);
         uint256 expected = raw > floorWei ? raw : floorWei;
 
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
