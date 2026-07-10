@@ -262,6 +262,18 @@ does not neutralize an unconsumed stored vote: an attacker can still commit and
 overwrite the NIL payload, so it must be paired with the ULN/source rotation
 above.
 
+**Cancel queued timelocked calls before removing a source.** The timelock
+stores only `keccak256(calldata) -> ETA`, with no expiry and no owner or
+config generation. A matured (or still-pending) `addSourceConfig(eid, …)` —
+even one scheduled by a previous owner — can be executed by **anyone**
+immediately after a `removeSourceConfig(eid)` and silently resurrect the
+source with no fresh delay or approval. Likewise, superseded `setTimelockDuration`
+calls can be executed later in an arbitrary order. So during an incident:
+enumerate outstanding queued calls from `CallTimelocked` events,
+`cancelTimelockedCall` every entry relevant to the affected EID, and only then
+remove. Note a failed execution attempt restores the deleted queue entry (EVM
+atomicity), so a stale entry stays live until it is explicitly cancelled.
+
 ### Trust model
 
 On a Flare destination, `relay` is Flare's native `Relay` and the FDC Merkle
