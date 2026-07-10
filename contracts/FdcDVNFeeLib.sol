@@ -40,6 +40,14 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     uint128 public srcNativeUsd;
     uint64 public srcNativeUsdAt;
 
+    // Optional sanity bounds on updater-pushed values (defence in depth against
+    // a compromised or buggy updater key). Enforced at push time; FTSO-read
+    // prices are not bounded. A zero `max` disables the upper bound, a zero
+    // `min` the lower, so unset bounds impose no constraint.
+    mapping(uint32 dstEid => Bounds) public gasPriceBounds;
+    mapping(uint32 dstEid => Bounds) public dstNativeUsdBounds;
+    Bounds public srcNativeUsdBounds;
+
     modifier onlyUpdater() {
         require(updaters[msg.sender], OnlyUpdater());
         _;
@@ -100,6 +108,44 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit SrcNativeFeedIdSet(_feedId);
     }
 
+    function setGasPriceBounds(
+        uint32 _dstEid,
+        uint128 _min,
+        uint128 _max
+    )
+        external
+        onlyOwner
+    {
+        require(_max == 0 || _min <= _max, InvalidBounds());
+        gasPriceBounds[_dstEid] = Bounds(_min, _max);
+        emit GasPriceBoundsSet(_dstEid, _min, _max);
+    }
+
+    function setDstNativeUsdBounds(
+        uint32 _dstEid,
+        uint128 _min,
+        uint128 _max
+    )
+        external
+        onlyOwner
+    {
+        require(_max == 0 || _min <= _max, InvalidBounds());
+        dstNativeUsdBounds[_dstEid] = Bounds(_min, _max);
+        emit DstNativeUsdBoundsSet(_dstEid, _min, _max);
+    }
+
+    function setSrcNativeUsdBounds(
+        uint128 _min,
+        uint128 _max
+    )
+        external
+        onlyOwner
+    {
+        require(_max == 0 || _min <= _max, InvalidBounds());
+        srcNativeUsdBounds = Bounds(_min, _max);
+        emit SrcNativeUsdBoundsSet(_min, _max);
+    }
+
     function setGasPrice(
         uint32 _dstEid,
         uint128 _gasPriceWei
@@ -109,6 +155,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     {
         require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
         require(_gasPriceWei != 0, InvalidPrice());
+        _checkBounds(_gasPriceWei, gasPriceBounds[_dstEid]);
         DstPrices storage prices = dstPrices[_dstEid];
         prices.gasPriceWei = _gasPriceWei;
         prices.gasPriceAt = uint64(block.timestamp);
@@ -124,6 +171,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     {
         require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
         require(_usd != 0, InvalidPrice());
+        _checkBounds(_usd, dstNativeUsdBounds[_dstEid]);
         DstPrices storage prices = dstPrices[_dstEid];
         prices.nativeUsd = _usd;
         prices.nativeUsdAt = uint64(block.timestamp);
@@ -137,6 +185,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         onlyUpdater
     {
         require(_usd != 0, InvalidPrice());
+        _checkBounds(_usd, srcNativeUsdBounds);
         srcNativeUsd = _usd;
         srcNativeUsdAt = uint64(block.timestamp);
         emit SrcNativeUsdSet(_usd);
@@ -227,5 +276,17 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         returns (bool)
     {
         return _updatedAt <= block.timestamp && block.timestamp - _updatedAt <= _maxPriceAge;
+    }
+
+    function _checkBounds(
+        uint128 _value,
+        Bounds memory _bounds
+    )
+        internal pure
+    {
+        require(
+            (_bounds.max == 0 || _value <= _bounds.max) && _value >= _bounds.min,
+            PriceOutOfBounds()
+        );
     }
 }

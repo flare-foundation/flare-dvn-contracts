@@ -38,6 +38,19 @@ interface IFdcDVNFeeLib {
     }
 
     /**
+     * @notice Optional sanity bounds on an updater-pushed value. A pushed
+     *         value must satisfy `min <= value` and, when `max != 0`,
+     *         `value <= max`; a zero `max` disables the upper bound and a zero
+     *         `min` the lower, so an unset (0, 0) band imposes no constraint.
+     * @param min Lower bound, inclusive (zero disables).
+     * @param max Upper bound, inclusive (zero disables).
+     */
+    struct Bounds {
+        uint128 min;
+        uint128 max;
+    }
+
+    /**
      * @notice Emitted when a destination's pricing config is set or updated.
      * @param dstEid LayerZero endpoint id of the destination chain.
      * @param config The new configuration.
@@ -85,6 +98,32 @@ interface IFdcDVNFeeLib {
     event SrcNativeUsdSet(uint128 usd);
 
     /**
+     * @notice Emitted when the sanity bounds on a destination's pushed gas
+     *         price are set.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     * @param min Lower bound, inclusive (zero disables).
+     * @param max Upper bound, inclusive (zero disables).
+     */
+    event GasPriceBoundsSet(uint32 indexed dstEid, uint128 min, uint128 max);
+
+    /**
+     * @notice Emitted when the sanity bounds on a destination's pushed native
+     *         USD price are set.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     * @param min Lower bound, inclusive (zero disables).
+     * @param max Upper bound, inclusive (zero disables).
+     */
+    event DstNativeUsdBoundsSet(uint32 indexed dstEid, uint128 min, uint128 max);
+
+    /**
+     * @notice Emitted when the sanity bounds on the pushed source native USD
+     *         price are set.
+     * @param min Lower bound, inclusive (zero disables).
+     * @param max Upper bound, inclusive (zero disables).
+     */
+    event SrcNativeUsdBoundsSet(uint128 min, uint128 max);
+
+    /**
      * @notice Reverts when quoting a destination with no pricing config.
      * @param dstEid The destination endpoint id.
      */
@@ -114,6 +153,17 @@ interface IFdcDVNFeeLib {
      * @notice Reverts when a pushed price is zero.
      */
     error InvalidPrice();
+
+    /**
+     * @notice Reverts when a pushed price falls outside its configured sanity
+     *         bounds.
+     */
+    error PriceOutOfBounds();
+
+    /**
+     * @notice Reverts when bounds are set with a nonzero `max` below `min`.
+     */
+    error InvalidBounds();
 
     /**
      * @notice Reverts when a destination config has a zero eid, gas units,
@@ -207,6 +257,44 @@ interface IFdcDVNFeeLib {
         external;
 
     /**
+     * @notice Sets the sanity bounds on a destination's pushed gas price.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _min Lower bound, inclusive (zero disables).
+     * @param _max Upper bound, inclusive (zero disables).
+     */
+    function setGasPriceBounds(
+        uint32 _dstEid,
+        uint128 _min,
+        uint128 _max
+    )
+        external;
+
+    /**
+     * @notice Sets the sanity bounds on a destination's pushed native USD
+     *         price.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _min Lower bound, inclusive (zero disables).
+     * @param _max Upper bound, inclusive (zero disables).
+     */
+    function setDstNativeUsdBounds(
+        uint32 _dstEid,
+        uint128 _min,
+        uint128 _max
+    )
+        external;
+
+    /**
+     * @notice Sets the sanity bounds on the pushed source native USD price.
+     * @param _min Lower bound, inclusive (zero disables).
+     * @param _max Upper bound, inclusive (zero disables).
+     */
+    function setSrcNativeUsdBounds(
+        uint128 _min,
+        uint128 _max
+    )
+        external;
+
+    /**
      * @notice Quotes the DVN fee for verifying a packet.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _confirmations Source-chain confirmations requested for the job
@@ -264,6 +352,43 @@ interface IFdcDVNFeeLib {
     )
         external view
         returns (bool);
+
+    /**
+     * @notice Returns the sanity bounds on a destination's pushed gas price.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     */
+    function gasPriceBounds(
+        uint32 _dstEid
+    )
+        external view
+        returns (
+            uint128 min,
+            uint128 max
+        );
+
+    /**
+     * @notice Returns the sanity bounds on a destination's pushed native USD
+     *         price.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     */
+    function dstNativeUsdBounds(
+        uint32 _dstEid
+    )
+        external view
+        returns (
+            uint128 min,
+            uint128 max
+        );
+
+    /**
+     * @notice Returns the sanity bounds on the pushed source native USD price.
+     */
+    function srcNativeUsdBounds()
+        external view
+        returns (
+            uint128 min,
+            uint128 max
+        );
 
     /**
      * @notice The FTSO feed id of the source native token (zero when pushed).

@@ -205,6 +205,12 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   destinations, so a dead updater fails safe instead of quoting mispriced
   fees; a chain that is never an FDC source (Base) simply has no dst
   configs, so all its send-side quotes revert.
+- Optional owner-set sanity bounds (`setGasPriceBounds`,
+  `setDstNativeUsdBounds`, `setSrcNativeUsdBounds`) cap each updater-pushed
+  value to a `[min, max]` band, enforced at push time — defence in depth
+  against a compromised or buggy updater key (the key can otherwise only
+  cause bounded, event-visible mispricing, killable via `setUpdater`).
+  Unset bands (0, 0) impose no constraint; FTSO-read prices are not bounded.
 - `gasUnits` starts as a conservative placeholder (450k) and should be
   replaced with measured verifyPacket + commitVerification gas during the
   testnet rollout.

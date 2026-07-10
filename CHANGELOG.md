@@ -47,7 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `IFtsoV2`, a view projection of the production payable interface,
     sound for zero-fee core feeds) or pushed by the updater role elsewhere;
     destination gas prices are always updater-pushed. Quotes revert on
-    stale inputs or unconfigured destinations (fail-safe).
+    stale inputs or unconfigured destinations (fail-safe). Optional owner-set
+    `[min, max]` sanity bounds on each pushed value
+    (`setGasPriceBounds`/`setDstNativeUsdBounds`/`setSrcNativeUsdBounds`),
+    enforced at push time, cap the damage a compromised or buggy updater
+    key can do.
   - `IFdcVerifierDVN` public interface (extends `ILayerZeroDVN`; events,
     errors, getters) and the `IFdcDVNFeeLib` pricing interface under
     `contracts/userInterfaces`.

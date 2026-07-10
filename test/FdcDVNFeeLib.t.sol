@@ -229,6 +229,97 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setSrcNativeUsd(0);
     }
 
+    // ── Price sanity bounds ───────────────────────────────────────────────────
+
+    function testSetGasPriceBoundsStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.GasPriceBoundsSet(DST_EID, 1 gwei, 100 gwei);
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+
+        (uint128 min, uint128 max) = feeLib.gasPriceBounds(DST_EID);
+        assertEq(min, 1 gwei);
+        assertEq(max, 100 gwei);
+    }
+
+    function testSetBoundsRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+    }
+
+    function testSetBoundsRevertMinAboveMax() public {
+        vm.expectRevert(IFdcDVNFeeLib.InvalidBounds.selector);
+        feeLib.setGasPriceBounds(DST_EID, 100 gwei, 1 gwei);
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidBounds.selector);
+        feeLib.setDstNativeUsdBounds(DST_EID, 2, 1);
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidBounds.selector);
+        feeLib.setSrcNativeUsdBounds(2, 1);
+    }
+
+    function testSetBoundsAllowsMinWithoutMax() public {
+        // max == 0 keeps the upper bound disabled while a floor still applies.
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 0);
+        (uint128 min, uint128 max) = feeLib.gasPriceBounds(DST_EID);
+        assertEq(min, 1 gwei);
+        assertEq(max, 0);
+    }
+
+    function testGasPriceRejectedAboveMax() public {
+        feeLib.setGasPriceBounds(DST_EID, 0, 100 gwei);
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setGasPrice(DST_EID, 101 gwei);
+    }
+
+    function testGasPriceRejectedBelowMin() public {
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setGasPrice(DST_EID, 1 gwei - 1);
+    }
+
+    function testGasPriceAcceptedWithinBounds() public {
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 1 gwei); // min edge
+        feeLib.setGasPrice(DST_EID, 100 gwei); // max edge
+        vm.stopPrank();
+        (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, 100 gwei);
+    }
+
+    function testDstNativeUsdBoundsEnforced() public {
+        feeLib.setDstNativeUsdBounds(DST_EID, 100e18, 10_000e18);
+        vm.startPrank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setDstNativeUsd(DST_EID, 99e18);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setDstNativeUsd(DST_EID, 10_001e18);
+        feeLib.setDstNativeUsd(DST_EID, 2000e18); // within
+        vm.stopPrank();
+    }
+
+    function testSrcNativeUsdBoundsEnforced() public {
+        feeLib.setSrcNativeUsdBounds(0.001e18, 1e18);
+        vm.startPrank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setSrcNativeUsd(2e18);
+        feeLib.setSrcNativeUsd(0.02e18); // within
+        vm.stopPrank();
+    }
+
+    function testUnsetBoundsAllowAnyValue() public {
+        // No bounds configured (setUp leaves them unset): extreme values push.
+        vm.prank(UPDATER);
+        feeLib.setGasPrice(DST_EID, type(uint128).max);
+        (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, type(uint128).max);
+    }
+
     // ── getFee: pushed-price mode ─────────────────────────────────────────────
 
     function testGetFeeMatchesFormula() public view {
