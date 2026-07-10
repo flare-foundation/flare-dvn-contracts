@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
-import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
+import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";

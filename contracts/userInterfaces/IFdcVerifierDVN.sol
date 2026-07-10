@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.4 <0.9;
 
-import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
-import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
+import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IFdcDVNFeeLib} from "./IFdcDVNFeeLib.sol";
 

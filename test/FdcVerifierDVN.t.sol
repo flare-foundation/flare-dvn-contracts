@@ -6,7 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
-import {IEVMTransaction} from "flare-periphery/src/coston2/IEVMTransaction.sol";
+import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
