@@ -76,7 +76,13 @@ pnpm lint-sol-deployment # lint only deployment/
 pnpm lint:check          # ESLint on TypeScript (fix: pnpm lint:fix)
 pnpm format:check        # Prettier on TypeScript (fix: pnpm format:fix)
 pnpm typecheck           # tsc --noEmit
+pnpm spellcheck          # cspell on contracts, tests, deployment, and docs
 ```
+
+New words that are legitimate (identifiers, EVM opcodes, project terms) go
+in the `words` list of `.vscode/cspell.json`. In CI the `spellcheck` job is
+advisory (`allow_failure`), so a stray word surfaces in the pipeline without
+blocking a merge.
 
 ### Deployment
 

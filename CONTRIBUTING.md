@@ -17,7 +17,7 @@ foundryup
 # install Solidity dependencies (into ./dependencies, gitignored)
 forge soldeer install
 
-# install Node tooling (solhint)
+# install Node tooling (solhint, ESLint, Prettier, cspell)
 pnpm install
 
 # compile contracts
@@ -53,21 +53,30 @@ and failing tests. To show more information change the verbosity level with the
 
 - **Solidity** is linted with `solhint` and hand-formatted in the house style
   (see below). Prettier is **not** used for Solidity.
-- **TypeScript** (if any is added) is formatted with Prettier.
+- **TypeScript** (the deployment helpers under `deployment/`) is linted with
+  ESLint and formatted with Prettier, and type-checked with `tsc`.
+- **Spelling** across contracts, tests, deployment scripts, and docs is
+  checked with `cspell`.
 
 ```bash
-# lint all Solidity (contracts + tests)
-pnpm lint-sol
+# Solidity (solhint)
+pnpm lint-sol             # contracts + tests + deployment
+pnpm lint-sol-contracts   # only contracts/
+pnpm lint-sol-test        # only test/
+pnpm lint-sol-deployment  # only deployment/
 
-# lint only contracts/
-pnpm lint-sol-contracts
+# TypeScript
+pnpm lint:check           # ESLint (auto-fix: pnpm lint:fix)
+pnpm format:check         # Prettier (auto-fix: pnpm format:fix)
+pnpm typecheck            # tsc --noEmit
 
-# lint only test/
-pnpm lint-sol-test
+# Spelling
+pnpm spellcheck           # cspell; add legit new words to .vscode/cspell.json
 ```
 
 Warnings are acceptable; lint **errors** must be resolved before a merge
-request is accepted.
+request is accepted. Spelling is advisory — the CI `spellcheck` job surfaces
+unknown words without blocking a merge.
 
 ### Solidity style
 
