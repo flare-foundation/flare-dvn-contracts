@@ -24,7 +24,10 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         Verification trust reduces to the Flare validator set; the owner
  *         (governance) only manages the per-source configs. Adding a source is
  *         timelocked (it can weaken verification); removing one is immediate,
- *         as it is the per-pathway kill switch.
+ *         as it blocks new votes for that pathway. Removal is not a complete
+ *         kill switch: a vote already stored in `ReceiveUln302` survives and
+ *         can still be committed, so incident response must also rotate the
+ *         affected OApps' receive-ULN config (see AGENTS.md).
  */
 contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     // Decoded LayerZero packet header; memory-only, so field order follows the

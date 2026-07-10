@@ -57,6 +57,8 @@
     "mstore",
     "NatSpec",
     "natspec",
+    "nilification",
+    "nilify",
     "nonce",
     "nonces",
     "OApp",

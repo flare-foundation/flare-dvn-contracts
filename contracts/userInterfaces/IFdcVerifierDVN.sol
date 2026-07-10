@@ -250,11 +250,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         external;
 
     /**
-     * @notice Removes a source chain's config; packets from that source are no
-     *         longer accepted until a config is added again.
+     * @notice Removes a source chain's config; new proofs from that source are
+     *         no longer accepted until a config is added again.
      * @param _srcEid LayerZero endpoint id of the source chain.
-     * @dev Deliberately not timelocked: this is the per-pathway kill switch
-     *      and must act immediately in an incident.
+     * @dev Deliberately not timelocked so it can act immediately in an incident.
+     *      Note this blocks only NEW votes: a vote already stored in
+     *      `ReceiveUln302` (`hashLookup[..][dvn]`) survives removal and can
+     *      still be consumed by `commitVerification`. It is therefore not a
+     *      complete kill switch — see the incident-response notes in AGENTS.md.
      */
     function removeSourceConfig(
         uint32 _srcEid

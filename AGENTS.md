@@ -228,12 +228,39 @@ admin call:
   queues (`CallTimelocked`), anyone executes it after the delay
   (`executeTimelockedCall`), and the owner can cancel.
 - `removeSourceConfig` is plain `onlyOwner` and deliberately immediate — it
-  is the per-pathway kill switch and must act instantly in an incident.
+  blocks **new** votes for a pathway and must act instantly in an incident.
+  It is not a complete kill switch on its own (see Incident response below).
 - `setTimelockDuration` (max 7 days) is itself timelocked; duration 0 turns
   the timelock off (testnet mode). Deployments start at 0; governance sets a
   non-zero duration for mainnet.
 
 The verification logic itself is immutable.
+
+### Incident response
+
+`removeSourceConfig` stops the DVN from casting **new** votes for a source, but
+it does not revoke a vote already written to `ReceiveUln302`. Votes live in
+LayerZero storage under `hashLookup[headerHash][payloadHash][dvn]`, and
+`commitVerification` consumes a stored vote without consulting this DVN again.
+So after a removal:
+
+- Any vote already stored for an affected packet can still be committed, and
+  EndpointV2 will record the message despite the removal.
+- A public `removeSourceConfig` transaction can be front-run by one last
+  `verifyPacket`. Coordinate the removal privately/atomically where possible
+  (e.g. via the multisig's private mempool path) so an attacker cannot slip in
+  a final vote.
+- Old votes are not bound to a config generation: removing and later re-adding
+  an EID with a stronger policy does not invalidate votes cast under the old
+  config.
+
+A complete incident response therefore also requires **rotating the affected
+OApps' current receive-ULN/DVN configuration**, because `commitVerification`
+reads that current config — coordinate this with the OApp owners. Use `nilify`
+for payloads that have **already** been committed, but note nilification alone
+does not neutralize an unconsumed stored vote: an attacker can still commit and
+overwrite the NIL payload, so it must be paired with the ULN/source rotation
+above.
 
 ### Trust model
 

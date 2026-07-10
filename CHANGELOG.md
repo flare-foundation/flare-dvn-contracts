@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       `addSourceConfig` is timelocked via `OwnableWithTimelock` (ported from
       flare-smart-accounts onto `Ownable2Step`; queue/execute/cancel, max
       7 days, duration 0 disables); `removeSourceConfig` is deliberately
-      immediate as the per-pathway kill switch. Verification logic is
+      immediate and blocks new votes for a pathway (not a complete kill
+      switch — votes already stored in `ReceiveUln302` survive; see the
+      incident-response notes in AGENTS.md). Verification logic is
       immutable. `renounceOwnership` reverts on both `FdcVerifierDVN` and
       `FdcDVNFeeLib` — the permanent multisig can rotate via the two-step
       transfer but can never orphan a contract.
