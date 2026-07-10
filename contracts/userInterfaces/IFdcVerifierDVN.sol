@@ -218,6 +218,12 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error RenounceDisabled();
 
     /**
+     * @notice Reverts when `assignJob` receives non-zero `msg.value`; the DVN
+     *         is paid via `getFee` and has no native-recovery path.
+     */
+    error NonZeroValue();
+
+    /**
      * @notice Verifies an FDC `EVMTransaction` proof of a source `PacketSent`
      *         log and forwards the packet to `ReceiveUln302`.
      * @param _proof FDC proof containing the attested transaction response.

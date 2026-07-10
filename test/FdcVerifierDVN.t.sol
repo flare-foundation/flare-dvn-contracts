@@ -232,6 +232,17 @@ contract FdcVerifierDVNTest is Test {
         dvn.assignJob(_assignJobParam(), "");
     }
 
+    function testAssignJobRevertNonZeroValue() public {
+        dvn.setMessageLib(SEND_LIB, true);
+        vm.deal(SEND_LIB, 1 ether);
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.NonZeroValue.selector);
+        dvn.assignJob{value: 1 ether}(_assignJobParam(), "");
+
+        assertEq(address(dvn).balance, 0, "value must not be trapped");
+    }
+
     function testAssignJobRevertAfterDisallow() public {
         dvn.setMessageLib(SEND_LIB, true);
         dvn.setMessageLib(SEND_LIB, false);

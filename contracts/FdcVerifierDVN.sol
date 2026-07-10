@@ -149,6 +149,9 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         onlyMessageLib
         returns (uint256 fee)
     {
+        // Payable only to satisfy ILayerZeroDVN; the DVN charges via getFee and
+        // has no native-recovery path, so reject any value to avoid trapping it.
+        require(msg.value == 0, NonZeroValue());
         return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
     }
 

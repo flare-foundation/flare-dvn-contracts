@@ -43,7 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the
       same address can be an OApp's send-config DVN; `assignJob` is
       restricted to allowlisted message libraries (`setMessageLib`), and
-      accrued fees are collected via the `withdrawFee` passthrough to the
+      rejects any `msg.value` (`NonZeroValue`) since the DVN is paid via
+      `getFee` and has no native-recovery path. Accrued fees are collected
+      via the `withdrawFee` passthrough to the
       send library. Pricing is delegated to an owner-set fee lib
       (`setFeeLib`, `IFdcDVNFeeLib`) so the model can evolve without
       redeploying the DVN; while none is configured, jobs are accepted and
