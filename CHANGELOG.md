@@ -40,8 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       (`setFeeLib`, `IFdcDVNFeeLib`) so the model can evolve without
       redeploying the DVN; while none is configured, jobs are accepted and
       quoted at zero.
+  - `FdcDVNFeeLib` — the pricing hook implementation (one instance per
+    chain): `max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
+    floorUsd / srcUsd)` per destination, with native USD prices read live
+    from FTSO where a feed id is configured (Flare chains; read through
+    `IFtsoV2`, a view projection of the production payable interface,
+    sound for zero-fee core feeds) or pushed by the updater role elsewhere;
+    destination gas prices are always updater-pushed. Quotes revert on
+    stale inputs or unconfigured destinations (fail-safe).
   - `IFdcVerifierDVN` public interface (extends `ILayerZeroDVN`; events,
-    errors, getters) and the `IFdcDVNFeeLib` pricing-hook interface under
+    errors, getters) and the `IFdcDVNFeeLib` pricing interface under
     `contracts/userInterfaces`.
   - Foundry + Soldeer project setup (solc 0.8.35, `via_ir`, EVM target
     `cancun`).

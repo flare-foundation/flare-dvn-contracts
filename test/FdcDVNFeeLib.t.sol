@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {Test} from "forge-std/Test.sol";
+
+import {FdcDVNFeeLib} from "../contracts/FdcDVNFeeLib.sol";
+import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
+import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
+import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
+import {IFtsoV2} from "../contracts/userInterfaces/IFtsoV2.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {MockRelay} from "./utils/MockRelay.sol";
+import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
+
+contract FdcDVNFeeLibTest is Test {
+    // Destination under test (Sepolia-like: expensive dst native).
+    uint32 private constant DST_EID = 40161;
+
+    // Default pricing config: 450k gas, 1.5x margin, $0.10 floor, 1h staleness.
+    uint64 private constant GAS_UNITS = 450_000;
+    uint16 private constant MULTIPLIER_BPS = 15_000;
+    uint128 private constant FLOOR_USD = 0.1e18;
+    uint32 private constant MAX_PRICE_AGE = 3600;
+
+    // Pushed prices: dst gas 5 gwei, dst native $2000 (ETH), src native $0.015 (C2FLR).
+    uint128 private constant GAS_PRICE = 5 gwei;
+    uint128 private constant DST_USD = 2000e18;
+    uint128 private constant SRC_USD = 0.015e18;
+
+    address private constant UPDATER = address(0x0BD);
+
+    // FTSO plumbing (Flare ContractRegistry address is a chain-wide constant).
+    address private constant REGISTRY = 0xaD67FE66660Fb8dFE9d6b1b4240d8650e30F6019;
+    address private constant FTSO = address(0xF750);
+    bytes21 private constant SRC_FEED_ID = bytes21(bytes22(0x01464c522f5553440000000000000000000000000000));
+    bytes21 private constant DST_FEED_ID = bytes21(bytes22(0x014554482f5553440000000000000000000000000000));
+
+    FdcDVNFeeLib private feeLib;
+
+    function setUp() public {
+        // Start at a realistic timestamp so age arithmetic behaves.
+        vm.warp(1_000_000);
+
+        feeLib = new FdcDVNFeeLib(address(this));
+        feeLib.setUpdater(UPDATER, true);
+        feeLib.setDstConfig(DST_EID, _config());
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE);
+        feeLib.setDstNativeUsd(DST_EID, DST_USD);
+        feeLib.setSrcNativeUsd(SRC_USD);
+        vm.stopPrank();
+    }
+
+    // ── Constructor / ownership ───────────────────────────────────────────────
+
+    function testConstructorSetsOwner() public view {
+        assertEq(feeLib.owner(), address(this));
+    }
+
+    function testConstructorRevertZeroOwner() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0))
+        );
+        new FdcDVNFeeLib(address(0));
+    }
+
+    // ── Destination config administration ─────────────────────────────────────
+
+    function testSetDstConfigStoresAndEmits() public {
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 500_000;
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
+        feeLib.setDstConfig(DST_EID, config);
+
+        (, uint64 gasUnits, , , ) = feeLib.dstConfigs(DST_EID);
+        assertEq(gasUnits, 500_000);
+    }
+
+    function testSetDstConfigRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        feeLib.setDstConfig(DST_EID, _config());
+    }
+
+    function testSetDstConfigRevertInvalid() public {
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(0, config);
+
+        config.gasUnits = 0;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(DST_EID, config);
+
+        config = _config();
+        config.multiplierBps = 0;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(DST_EID, config);
+
+        config = _config();
+        config.maxPriceAge = 0;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(DST_EID, config);
+    }
+
+    function testRemoveDstConfigDeletesConfigAndPrices() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
+        feeLib.removeDstConfig(DST_EID);
+
+        (, uint64 gasUnits, , , ) = feeLib.dstConfigs(DST_EID);
+        assertEq(gasUnits, 0, "config not deleted");
+        (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, 0, "prices not deleted");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 0, address(0), "");
+    }
+
+    function testRemoveDstConfigRevertUnknown() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+        );
+        feeLib.removeDstConfig(1);
+    }
+
+    function testRemoveDstConfigRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        feeLib.removeDstConfig(DST_EID);
+    }
+
+    // ── Updater administration ────────────────────────────────────────────────
+
+    function testSetUpdaterStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.UpdaterSet(address(0xB07), true);
+        feeLib.setUpdater(address(0xB07), true);
+        assertTrue(feeLib.updaters(address(0xB07)));
+
+        feeLib.setUpdater(address(0xB07), false);
+        assertFalse(feeLib.updaters(address(0xB07)));
+    }
+
+    function testSetUpdaterRevertZeroAddress() public {
+        vm.expectRevert(IFdcDVNFeeLib.ZeroAddress.selector);
+        feeLib.setUpdater(address(0), true);
+    }
+
+    function testSetUpdaterRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        feeLib.setUpdater(address(0xB07), true);
+    }
+
+    // ── Price pushes ──────────────────────────────────────────────────────────
+
+    function testSetGasPriceStoresAndEmits() public {
+        vm.warp(block.timestamp + 100);
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.GasPriceSet(DST_EID, 7 gwei);
+        vm.prank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 7 gwei);
+
+        (uint128 gasPriceWei, uint64 gasPriceAt, , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, 7 gwei);
+        assertEq(gasPriceAt, block.timestamp);
+    }
+
+    function testSetGasPriceRevertNotUpdater() public {
+        vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
+        feeLib.setGasPrice(DST_EID, 7 gwei);
+    }
+
+    function testSetGasPriceRevertUnknownDestination() public {
+        vm.prank(UPDATER);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+        );
+        feeLib.setGasPrice(1, 7 gwei);
+    }
+
+    function testSetGasPriceRevertZero() public {
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidPrice.selector);
+        feeLib.setGasPrice(DST_EID, 0);
+    }
+
+    function testSetDstNativeUsdStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstNativeUsdSet(DST_EID, 2500e18);
+        vm.prank(UPDATER);
+        feeLib.setDstNativeUsd(DST_EID, 2500e18);
+
+        (, , uint128 nativeUsd, uint64 nativeUsdAt) = feeLib.dstPrices(DST_EID);
+        assertEq(nativeUsd, 2500e18);
+        assertEq(nativeUsdAt, block.timestamp);
+    }
+
+    function testSetDstNativeUsdRevertNotUpdater() public {
+        vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
+        feeLib.setDstNativeUsd(DST_EID, 2500e18);
+    }
+
+    function testSetSrcNativeUsdStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.SrcNativeUsdSet(0.02e18);
+        vm.prank(UPDATER);
+        feeLib.setSrcNativeUsd(0.02e18);
+
+        assertEq(feeLib.srcNativeUsd(), 0.02e18);
+        assertEq(feeLib.srcNativeUsdAt(), block.timestamp);
+    }
+
+    function testSetSrcNativeUsdRevertZero() public {
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidPrice.selector);
+        feeLib.setSrcNativeUsd(0);
+    }
+
+    // ── getFee: pushed-price mode ─────────────────────────────────────────────
+
+    function testGetFeeMatchesFormula() public view {
+        // cost = gasUnits * gasPrice * dstUsd / srcUsd
+        //      = 450000 * 5 gwei * 2000 / 0.015 = 3e20 src wei; * 1.5 = 4.5e20.
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0xABCD), ""), expected);
+        assertEq(expected, 4.5e20, "worked example drifted");
+    }
+
+    function testGetFeeIgnoresUnusedArgs() public view {
+        uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
+        assertEq(feeLib.getFee(DST_EID, 99, address(0), "opts"), fee);
+    }
+
+    function testGetFeeAppliesFloor() public {
+        // A negligible gas price pushes the raw cost below the floor.
+        vm.prank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 1);
+
+        // floor = floorUsd / srcUsd = 0.1 / 0.015 src native.
+        uint256 expectedFloor = uint256(FLOOR_USD) * 1e18 / SRC_USD;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expectedFloor);
+    }
+
+    function testGetFeeRevertUnknownDestination() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+        );
+        feeLib.getFee(1, 2, address(0), "");
+    }
+
+    function testGetFeeRevertStaleGasPrice() public {
+        vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
+        // Keep the USD prices fresh so only the gas price is stale.
+        vm.startPrank(UPDATER);
+        feeLib.setDstNativeUsd(DST_EID, DST_USD);
+        feeLib.setSrcNativeUsd(SRC_USD);
+        vm.stopPrank();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.StaleGasPrice.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertStaleSrcUsdPrice() public {
+        vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE);
+        feeLib.setDstNativeUsd(DST_EID, DST_USD);
+        vm.stopPrank();
+
+        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertStaleDstUsdPrice() public {
+        vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE);
+        feeLib.setSrcNativeUsd(SRC_USD);
+        vm.stopPrank();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.StaleDstUsdPrice.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertNoPricesPushed() public {
+        feeLib.setDstConfig(40999, _config());
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.StaleGasPrice.selector, uint32(40999))
+        );
+        feeLib.getFee(40999, 2, address(0), "");
+    }
+
+    function testFuzzGetFeeMatchesFormula(
+        uint64 _gasPrice,
+        uint96 _dstUsd,
+        uint64 _srcUsd
+    )
+        public
+    {
+        vm.assume(_gasPrice != 0);
+        vm.assume(_dstUsd != 0);
+        vm.assume(_srcUsd != 0);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, _gasPrice);
+        feeLib.setDstNativeUsd(DST_EID, _dstUsd);
+        feeLib.setSrcNativeUsd(_srcUsd);
+        vm.stopPrank();
+
+        uint256 raw = uint256(GAS_UNITS) * _gasPrice * _dstUsd / _srcUsd * MULTIPLIER_BPS / 10_000;
+        uint256 floorWei = uint256(FLOOR_USD) * 1e18 / _srcUsd;
+        uint256 expected = raw > floorWei ? raw : floorWei;
+
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testGetFeeHandlesOverflowingIntermediates() public {
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.floorUsd = 0;
+        config.gasUnits = uint64(1) << 63;
+        config.multiplierBps = 10_000;
+        feeLib.setDstConfig(DST_EID, config);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, uint128(1) << 127);
+        feeLib.setDstNativeUsd(DST_EID, uint128(1) << 127);
+        feeLib.setSrcNativeUsd(uint128(1) << 63);
+        vm.stopPrank();
+
+        // Both costDstWei * dstUsd and costSrcWei * multiplier overflow,
+        // while their respective quotients fit in uint256.
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), uint256(1) << 254);
+    }
+
+    // ── getFee: FTSO mode ─────────────────────────────────────────────────────
+
+    function testGetFeeSrcPriceFromFtso() public {
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testGetFeeBothPricesFromFtso() public {
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp);
+        _mockFtso(DST_FEED_ID, DST_USD, block.timestamp);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.dstNativeFeedId = DST_FEED_ID;
+        feeLib.setDstConfig(DST_EID, config);
+
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testGetFeeRevertStaleFtsoPrice() public {
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_PRICE_AGE - 1);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertFutureFtsoPrice() public {
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp + 1);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testSetSrcNativeFeedIdClearsBackToPushed() public {
+        _mockFtso(SRC_FEED_ID, 0.03e18, block.timestamp);
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+        uint256 ftsoFee = feeLib.getFee(DST_EID, 2, address(0), "");
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.SrcNativeFeedIdSet(bytes21(0));
+        feeLib.setSrcNativeFeedId(bytes21(0));
+        uint256 pushedFee = feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // FTSO price ($0.03) is double the pushed price ($0.015), so the
+        // FTSO-mode fee is half the pushed-mode fee.
+        assertEq(pushedFee, ftsoFee * 2);
+    }
+
+    // ── Integration with the DVN ──────────────────────────────────────────────
+
+    function testDvnQuotesThroughFeeLib() public {
+        FdcVerifierDVN dvn = new FdcVerifierDVN(
+            address(new MockRelay()),
+            address(new MockReceiveUln302()),
+            40294,
+            address(this)
+        );
+        dvn.setFeeLib(address(feeLib));
+
+        uint256 expected = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
+        assertEq(dvn.getFee(DST_EID, 2, address(0xABCD), ""), expected);
+        assertGt(expected, 0);
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    function _config() internal pure returns (IFdcDVNFeeLib.DstConfig memory) {
+        return
+            IFdcDVNFeeLib.DstConfig({
+                floorUsd: FLOOR_USD,
+                gasUnits: GAS_UNITS,
+                multiplierBps: MULTIPLIER_BPS,
+                maxPriceAge: MAX_PRICE_AGE,
+                dstNativeFeedId: bytes21(0)
+            });
+    }
+
+    /// @dev Routes ContractRegistry's FtsoV2 lookup to a mock address and
+    ///      mocks the feed read on it.
+    function _mockFtso(
+        bytes21 _feedId,
+        uint256 _valueWei,
+        uint256 _timestamp
+    )
+        internal
+    {
+        vm.etch(REGISTRY, hex"00");
+        vm.etch(FTSO, hex"00");
+        vm.mockCall(
+            REGISTRY,
+            abi.encodeWithSelector(
+                IFlareContractRegistry.getContractAddressByHash.selector,
+                keccak256(abi.encode("FtsoV2"))
+            ),
+            abi.encode(FTSO)
+        );
+        vm.mockCall(
+            FTSO,
+            abi.encodeWithSelector(IFtsoV2.getFeedByIdInWei.selector, _feedId),
+            abi.encode(_valueWei, uint64(_timestamp))
+        );
+    }
+}

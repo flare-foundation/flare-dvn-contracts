@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {ContractRegistry} from "flare-periphery/src/flare/ContractRegistry.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
+import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
+
+/**
+ * @title FdcDVNFeeLib
+ * @notice Prices verification jobs for the Flare FDC DVN, following the
+ *         push-oracle design: an off-chain updater pushes destination gas
+ *         prices (and, on chains without FTSO, native USD prices) on-chain,
+ *         and `getFee` computes
+ *         `max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
+ *         floorUsd / srcUsd)` in source-chain native wei. Where an FTSO feed
+ *         id is configured (Flare chains), the native USD price is read live
+ *         from FTSO via the ContractRegistry instead of being pushed. Quotes
+ *         revert on stale inputs or unconfigured destinations, so a dead
+ *         updater fails safe instead of quoting mispriced fees.
+ */
+contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
+    // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
+    struct DstPrices {
+        uint128 gasPriceWei;
+        uint64 gasPriceAt;
+        uint128 nativeUsd;
+        uint64 nativeUsdAt;
+    }
+
+    uint256 public constant BPS_DENOMINATOR = 10000;
+
+    mapping(uint32 dstEid => DstConfig) public dstConfigs;
+    mapping(uint32 dstEid => DstPrices) public dstPrices;
+    mapping(address updater => bool allowed) public updaters;
+
+    bytes21 public srcNativeFeedId;
+    uint128 public srcNativeUsd;
+    uint64 public srcNativeUsdAt;
+
+    modifier onlyUpdater() {
+        require(updaters[msg.sender], OnlyUpdater());
+        _;
+    }
+
+    constructor(
+        address _initialOwner
+    )
+        Ownable(_initialOwner)
+    {}
+
+    function setDstConfig(
+        uint32 _dstEid,
+        DstConfig calldata _config
+    )
+        external
+        onlyOwner
+    {
+        require(
+            _dstEid != 0 && _config.gasUnits != 0 && _config.multiplierBps != 0 && _config.maxPriceAge != 0,
+            InvalidConfig()
+        );
+        dstConfigs[_dstEid] = _config;
+        emit DstConfigSet(_dstEid, _config);
+    }
+
+    function removeDstConfig(
+        uint32 _dstEid
+    )
+        external
+        onlyOwner
+    {
+        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
+        delete dstConfigs[_dstEid];
+        delete dstPrices[_dstEid];
+        emit DstConfigRemoved(_dstEid);
+    }
+
+    function setUpdater(
+        address _updater,
+        bool _allowed
+    )
+        external
+        onlyOwner
+    {
+        require(_updater != address(0), ZeroAddress());
+        updaters[_updater] = _allowed;
+        emit UpdaterSet(_updater, _allowed);
+    }
+
+    function setSrcNativeFeedId(
+        bytes21 _feedId
+    )
+        external
+        onlyOwner
+    {
+        srcNativeFeedId = _feedId;
+        emit SrcNativeFeedIdSet(_feedId);
+    }
+
+    function setGasPrice(
+        uint32 _dstEid,
+        uint128 _gasPriceWei
+    )
+        external
+        onlyUpdater
+    {
+        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
+        require(_gasPriceWei != 0, InvalidPrice());
+        DstPrices storage prices = dstPrices[_dstEid];
+        prices.gasPriceWei = _gasPriceWei;
+        prices.gasPriceAt = uint64(block.timestamp);
+        emit GasPriceSet(_dstEid, _gasPriceWei);
+    }
+
+    function setDstNativeUsd(
+        uint32 _dstEid,
+        uint128 _usd
+    )
+        external
+        onlyUpdater
+    {
+        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
+        require(_usd != 0, InvalidPrice());
+        DstPrices storage prices = dstPrices[_dstEid];
+        prices.nativeUsd = _usd;
+        prices.nativeUsdAt = uint64(block.timestamp);
+        emit DstNativeUsdSet(_dstEid, _usd);
+    }
+
+    function setSrcNativeUsd(
+        uint128 _usd
+    )
+        external
+        onlyUpdater
+    {
+        require(_usd != 0, InvalidPrice());
+        srcNativeUsd = _usd;
+        srcNativeUsdAt = uint64(block.timestamp);
+        emit SrcNativeUsdSet(_usd);
+    }
+
+    function getFee(
+        uint32 _dstEid,
+        uint64 /* _confirmations */,
+        address /* _sender */,
+        bytes calldata /* _options */
+    )
+        external view
+        returns (uint256 fee)
+    {
+        DstConfig memory config = dstConfigs[_dstEid];
+        require(config.gasUnits != 0, UnknownDestination(_dstEid));
+
+        DstPrices memory prices = dstPrices[_dstEid];
+        require(
+            prices.gasPriceWei != 0 && _isFresh(prices.gasPriceAt, config.maxPriceAge),
+            StaleGasPrice(_dstEid)
+        );
+
+        uint256 srcUsd = _srcUsdPrice(config.maxPriceAge);
+        uint256 dstUsd = _dstUsdPrice(_dstEid, config, prices);
+
+        uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei;
+        uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd);
+        fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR);
+
+        uint256 floorSrcWei = uint256(config.floorUsd) * 1e18 / srcUsd;
+        if (fee < floorSrcWei) {
+            fee = floorSrcWei;
+        }
+    }
+
+    function _srcUsdPrice(
+        uint32 _maxPriceAge
+    )
+        internal view
+        returns (uint256 usd)
+    {
+        uint256 updatedAt;
+        if (srcNativeFeedId != bytes21(0)) {
+            (usd, updatedAt) = _ftsoPrice(srcNativeFeedId);
+        } else {
+            (usd, updatedAt) = (srcNativeUsd, srcNativeUsdAt);
+        }
+        require(usd != 0 && _isFresh(updatedAt, _maxPriceAge), StaleSrcUsdPrice());
+    }
+
+    function _dstUsdPrice(
+        uint32 _dstEid,
+        DstConfig memory _config,
+        DstPrices memory _prices
+    )
+        internal view
+        returns (uint256 usd)
+    {
+        uint256 updatedAt;
+        if (_config.dstNativeFeedId != bytes21(0)) {
+            (usd, updatedAt) = _ftsoPrice(_config.dstNativeFeedId);
+        } else {
+            (usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdAt);
+        }
+        require(usd != 0 && _isFresh(updatedAt, _config.maxPriceAge), StaleDstUsdPrice(_dstEid));
+    }
+
+    function _ftsoPrice(
+        bytes21 _feedId
+    )
+        internal view
+        returns (uint256 value, uint256 timestamp)
+    {
+        // Resolved through the ContractRegistry and read through IFtsoV2, a
+        // view projection of the production payable interface (see IFtsoV2
+        // for why that is sound for zero-fee feeds).
+        IFtsoV2 ftsoV2 = IFtsoV2(ContractRegistry.getContractAddressByHash(keccak256(abi.encode("FtsoV2"))));
+        (uint256 feedValue, uint64 feedTimestamp) = ftsoV2.getFeedByIdInWei(_feedId);
+        return (feedValue, feedTimestamp);
+    }
+
+    function _isFresh(
+        uint256 _updatedAt,
+        uint32 _maxPriceAge
+    )
+        internal view
+        returns (bool)
+    {
+        return _updatedAt <= block.timestamp && block.timestamp - _updatedAt <= _maxPriceAge;
+    }
+}

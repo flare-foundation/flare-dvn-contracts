@@ -5,17 +5,214 @@ pragma solidity >=0.8.4 <0.9;
  * @title IFdcDVNFeeLib
  * @notice Pricing hook for the Flare FDC DVN. The DVN delegates `getFee` and
  *         `assignJob` quotes to an owner-set implementation of this interface,
- *         so the pricing model can evolve (flat fee, pushed gas oracle, FTSO
- *         conversion) without redeploying the DVN.
+ *         so the pricing model can evolve without redeploying the DVN.
+ *
+ * The reference implementation (`FdcDVNFeeLib`) quotes
+ * `max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier, floorUsd / srcUsd)`
+ * per destination. Native USD prices come either live from FTSO (when a feed
+ * id is configured; Flare chains) or from updater-pushed values (chains
+ * without FTSO). Destination gas prices are always updater-pushed. Quotes
+ * revert on stale inputs or unconfigured destinations, so a dead updater
+ * fails safe instead of quoting mispriced fees.
  */
 interface IFdcDVNFeeLib {
 
     /**
+     * @notice Pricing parameters for one destination chain.
+     * @param floorUsd Minimum fee in USD, 1e18-scaled (dust protection and
+     *        fixed-cost coverage; converted to source native at quote time).
+     * @param gasUnits Destination gas of one verification
+     *        (`verifyPacket` + `commitVerification`).
+     * @param multiplierBps Margin multiplier in basis points (15000 = 1.5x).
+     * @param maxPriceAge Maximum age of price inputs in seconds; older
+     *        prices make quotes revert.
+     * @param dstNativeFeedId FTSO feed id of the destination native token;
+     *        zero means the price is updater-pushed instead.
+     */
+    struct DstConfig {
+        uint128 floorUsd;
+        uint64 gasUnits;
+        uint16 multiplierBps;
+        uint32 maxPriceAge;
+        bytes21 dstNativeFeedId;
+    }
+
+    /**
+     * @notice Emitted when a destination's pricing config is set or updated.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     * @param config The new configuration.
+     */
+    event DstConfigSet(uint32 indexed dstEid, DstConfig config);
+
+    /**
+     * @notice Emitted when a destination's pricing config is removed; quotes
+     *         for it revert afterwards.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     */
+    event DstConfigRemoved(uint32 indexed dstEid);
+
+    /**
+     * @notice Emitted when an updater is allowed or disallowed to push prices.
+     * @param updater The updater address.
+     * @param allowed Whether the updater may push prices.
+     */
+    event UpdaterSet(address indexed updater, bool allowed);
+
+    /**
+     * @notice Emitted when the source native FTSO feed id is set or cleared.
+     * @param feedId The feed id; zero switches to updater-pushed pricing.
+     */
+    event SrcNativeFeedIdSet(bytes21 feedId);
+
+    /**
+     * @notice Emitted when a destination gas price is pushed.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     * @param gasPriceWei Gas price in destination-chain wei.
+     */
+    event GasPriceSet(uint32 indexed dstEid, uint128 gasPriceWei);
+
+    /**
+     * @notice Emitted when a destination native USD price is pushed.
+     * @param dstEid LayerZero endpoint id of the destination chain.
+     * @param usd USD price of one destination native token, 1e18-scaled.
+     */
+    event DstNativeUsdSet(uint32 indexed dstEid, uint128 usd);
+
+    /**
+     * @notice Emitted when the source native USD price is pushed.
+     * @param usd USD price of one source native token, 1e18-scaled.
+     */
+    event SrcNativeUsdSet(uint128 usd);
+
+    /**
+     * @notice Reverts when quoting a destination with no pricing config.
+     * @param dstEid The destination endpoint id.
+     */
+    error UnknownDestination(uint32 dstEid);
+
+    /**
+     * @notice Reverts when the destination gas price is unset or older than
+     *         `maxPriceAge`.
+     * @param dstEid The destination endpoint id.
+     */
+    error StaleGasPrice(uint32 dstEid);
+
+    /**
+     * @notice Reverts when the source native USD price is unset or older than
+     *         `maxPriceAge`.
+     */
+    error StaleSrcUsdPrice();
+
+    /**
+     * @notice Reverts when the destination native USD price is unset or older
+     *         than `maxPriceAge`.
+     * @param dstEid The destination endpoint id.
+     */
+    error StaleDstUsdPrice(uint32 dstEid);
+
+    /**
+     * @notice Reverts when a pushed price is zero.
+     */
+    error InvalidPrice();
+
+    /**
+     * @notice Reverts when a destination config has a zero eid, gas units,
+     *         multiplier, or max price age.
+     */
+    error InvalidConfig();
+
+    /**
+     * @notice Reverts when the caller is not an allowed updater.
+     */
+    error OnlyUpdater();
+
+    /**
+     * @notice Reverts when a required address argument is the zero address.
+     */
+    error ZeroAddress();
+
+    /**
+     * @notice Sets (or updates) the pricing config for a destination chain.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _config The configuration.
+     */
+    function setDstConfig(
+        uint32 _dstEid,
+        DstConfig calldata _config
+    )
+        external;
+
+    /**
+     * @notice Removes a destination's pricing config and pushed prices;
+     *         quotes for it revert afterwards.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     */
+    function removeDstConfig(
+        uint32 _dstEid
+    )
+        external;
+
+    /**
+     * @notice Allows or disallows an updater to push prices.
+     * @param _updater The updater address (the off-chain price bot).
+     * @param _allowed Whether the updater may push prices.
+     */
+    function setUpdater(
+        address _updater,
+        bool _allowed
+    )
+        external;
+
+    /**
+     * @notice Sets the FTSO feed id for the source native token; zero clears
+     *         it and switches to updater-pushed pricing.
+     * @param _feedId The FTSO feed id (e.g. FLR/USD).
+     */
+    function setSrcNativeFeedId(
+        bytes21 _feedId
+    )
+        external;
+
+    /**
+     * @notice Pushes a destination gas price.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _gasPriceWei Gas price in destination-chain wei.
+     */
+    function setGasPrice(
+        uint32 _dstEid,
+        uint128 _gasPriceWei
+    )
+        external;
+
+    /**
+     * @notice Pushes a destination native USD price (used when the
+     *         destination has no FTSO feed id configured).
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _usd USD price of one destination native token, 1e18-scaled.
+     */
+    function setDstNativeUsd(
+        uint32 _dstEid,
+        uint128 _usd
+    )
+        external;
+
+    /**
+     * @notice Pushes the source native USD price (used when no source FTSO
+     *         feed id is configured).
+     * @param _usd USD price of one source native token, 1e18-scaled.
+     */
+    function setSrcNativeUsd(
+        uint128 _usd
+    )
+        external;
+
+    /**
      * @notice Quotes the DVN fee for verifying a packet.
      * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @param _confirmations Source-chain confirmations requested for the job.
-     * @param _sender The source OApp requesting the job.
-     * @param _options DVN options (unused by current pricing models).
+     * @param _confirmations Source-chain confirmations requested for the job
+     *        (unused by the current pricing model).
+     * @param _sender The source OApp requesting the job (unused).
+     * @param _options DVN options (unused).
      * @return fee Fee in source-chain native wei.
      */
     function getFee(
@@ -26,4 +223,60 @@ interface IFdcDVNFeeLib {
     )
         external view
         returns (uint256 fee);
+
+    /**
+     * @notice Returns the pricing config for a destination chain.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     */
+    function dstConfigs(
+        uint32 _dstEid
+    )
+        external view
+        returns (
+            uint128 floorUsd,
+            uint64 gasUnits,
+            uint16 multiplierBps,
+            uint32 maxPriceAge,
+            bytes21 dstNativeFeedId
+        );
+
+    /**
+     * @notice Returns the pushed prices for a destination chain.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     */
+    function dstPrices(
+        uint32 _dstEid
+    )
+        external view
+        returns (
+            uint128 gasPriceWei,
+            uint64 gasPriceAt,
+            uint128 nativeUsd,
+            uint64 nativeUsdAt
+        );
+
+    /**
+     * @notice Returns whether an address may push prices.
+     * @param _updater The updater address.
+     */
+    function updaters(
+        address _updater
+    )
+        external view
+        returns (bool);
+
+    /**
+     * @notice The FTSO feed id of the source native token (zero when pushed).
+     */
+    function srcNativeFeedId() external view returns (bytes21);
+
+    /**
+     * @notice The pushed USD price of the source native token, 1e18-scaled.
+     */
+    function srcNativeUsd() external view returns (uint128);
+
+    /**
+     * @notice When the source native USD price was last pushed.
+     */
+    function srcNativeUsdAt() external view returns (uint64);
 }

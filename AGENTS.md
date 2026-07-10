@@ -126,6 +126,7 @@ pnpm typecheck
 ```text
 contracts/
   FdcVerifierDVN.sol       the DVN verifier implementation
+  FdcDVNFeeLib.sol         the pricing hook implementation (push oracle + FTSO)
   utils/                   shared helpers (OwnableWithTimelock)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
 test/                      Foundry tests (<ContractName>.t.sol)
@@ -181,12 +182,32 @@ later, fee accounting); actual attestation work happens off-chain.
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
 libraries (`setMessageLib`, owner-set). Pricing is delegated to an owner-set
 fee lib (`setFeeLib`) implementing `IFdcDVNFeeLib.getFee`, so the pricing
-model (flat fee, pushed gas oracle, FTSO conversion — see dvn-demo's
-`docs/gas-oracle-design.md`) can evolve without redeploying the DVN. While no
-fee lib is configured, jobs are accepted and quoted at zero. Fees that a
-message library accrues to this DVN are collected with
-`withdrawFee(lib, to, amount)` (owner-only), which calls the library's
-`withdrawFee`.
+model can evolve without redeploying the DVN; while no fee lib is configured,
+jobs are accepted and quoted at zero. Fees that a message library accrues to
+this DVN are collected with `withdrawFee(lib, to, amount)` (owner-only),
+which calls the library's `withdrawFee`.
+
+`FdcDVNFeeLib` is the pricing implementation (one instance per chain,
+following dvn-demo's `docs/gas-oracle-design.md`):
+
+- `fee = max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
+  floorUsd / srcUsd)`, quoted in source-chain native wei; per-destination
+  config (`setDstConfig`: gas units, multiplier bps, USD floor, max price
+  age, optional FTSO feed id).
+- Native USD prices come live from FTSO (feed id configured; Flare chains,
+  resolved via the ContractRegistry and read through `IFtsoV2`, a view
+  projection of the production payable interface — sound for zero-fee core
+  feeds, reverts fail-safe if a feed fee is ever set; see `IFtsoV2`) or from
+  updater-pushed values (chains without FTSO). Destination gas prices are
+  always pushed by the updater role (`setUpdater`) — the off-chain price
+  bot, which can only push prices.
+- Quotes revert on stale inputs (`maxPriceAge`) or unconfigured
+  destinations, so a dead updater fails safe instead of quoting mispriced
+  fees; a chain that is never an FDC source (Base) simply has no dst
+  configs, so all its send-side quotes revert.
+- `gasUnits` starts as a conservative placeholder (450k) and should be
+  replaced with measured verifyPacket + commitVerification gas during the
+  testnet rollout.
 
 ### Governance
 
@@ -244,7 +265,7 @@ idempotency probe.
 - Use named imports only, for example:
 
 ```solidity
-import {IRelay} from "flare-periphery/src/coston2/IRelay.sol";
+import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 ```
 
 - Contracts and libraries use `PascalCase`.
