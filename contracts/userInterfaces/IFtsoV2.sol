@@ -16,10 +16,18 @@ pragma solidity >=0.8.4 <0.9;
  *      flare-smart-contracts-v2). If a fee is ever set on a used feed, the
  *      staticcall reverts and quotes fail safe: `getFee`/`assignJob` (new
  *      sends through the DVN) revert on FTSO-priced pathways, while the
- *      receive side (`verifyPacket`, delivery) is unaffected. Recovery is one
- *      owner transaction — switch to updater-pushed pricing or swap the fee
- *      lib via `setFeeLib` — or Flare governance allowlisting this contract
- *      in the FastUpdater's `freeFetchAddresses` (fee-exempt callers).
+ *      receive side (`verifyPacket`, delivery) is unaffected.
+ * @dev This is an availability dependency on the current, upgradeable FtsoV2
+ *      runtime, not a permanent ABI guarantee: the ContractRegistry target,
+ *      the FtsoV2 implementation, and per-feed fees are all governance
+ *      changeable. Operator recovery from a fee/behaviour change is to switch
+ *      the affected token to updater-pushed pricing — `setSrcNativeFeedId(0)`
+ *      for the source native, or a destination `DstConfig` with a zero
+ *      `dstNativeFeedId` — which only helps if a fresh pushed price for that
+ *      token is already being maintained. (Note: Flare's own
+ *      `FastUpdater.freeFetchAddresses` fee exemption is keyed on the caller
+ *      it sees, which is the FtsoV2 contract, not this fee lib, so it is not
+ *      an exemption this project can arrange for itself.)
  */
 interface IFtsoV2 {
 
