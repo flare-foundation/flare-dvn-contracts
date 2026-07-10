@@ -20,6 +20,14 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *         from FTSO via the ContractRegistry instead of being pushed. Quotes
  *         revert on stale inputs or unconfigured destinations, so a dead
  *         updater fails safe instead of quoting mispriced fees.
+ * @dev Onboarding invariant: every source and destination native token must
+ *      use 18-decimal accounting. The gas conversion treats destination wei
+ *      as directly ratio-convertible to source wei, and the USD floor
+ *      hardcodes `1e18`. All currently supported chains (Flare, Ethereum/
+ *      Sepolia, Base) satisfy this. A native with a different decimal count
+ *      would be mispriced and must not be added under the current model —
+ *      it first requires generalising the conversion with explicit
+ *      `10^srcDecimals / 10^dstDecimals` scaling.
  */
 contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.

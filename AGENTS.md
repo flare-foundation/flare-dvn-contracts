@@ -214,6 +214,13 @@ following dvn-demo's `docs/gas-oracle-design.md`):
 - `gasUnits` starts as a conservative placeholder (450k) and should be
   replaced with measured verifyPacket + commitVerification gas during the
   testnet rollout.
+- **18-decimal onboarding invariant**: the conversion assumes every source
+  and destination native token uses 18-decimal accounting — destination wei
+  convert directly to source wei and the USD floor hardcodes `1e18`. All
+  supported chains (Flare, Ethereum/Sepolia, Base) satisfy this. Onboarding a
+  chain whose native has a different decimal count would be mispriced; it must
+  not be added under the current model without first generalising the math
+  with explicit `10^srcDecimals / 10^dstDecimals` scaling.
 
 ### Governance
 
