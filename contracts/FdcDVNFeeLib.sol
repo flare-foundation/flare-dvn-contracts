@@ -49,9 +49,9 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     uint64 public srcNativeUsdAt;
 
     // Optional sanity bounds on updater-pushed values (defence in depth against
-    // a compromised or buggy updater key). Enforced at push time; FTSO-read
-    // prices are not bounded. A zero `max` disables the upper bound, a zero
-    // `min` the lower, so unset bounds impose no constraint.
+    // a compromised or buggy updater key). Enforced at push time and rechecked
+    // at quote time; FTSO-read prices are not bounded. See `Bounds` for the
+    // zero-disables-a-side semantics.
     mapping(uint32 dstEid => Bounds) public gasPriceBounds;
     mapping(uint32 dstEid => Bounds) public dstNativeUsdBounds;
     Bounds public srcNativeUsdBounds;
@@ -222,13 +222,10 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
             StaleGasPrice(_dstEid)
         );
 
-        // Re-check each stored pushed value against the CURRENT bounds, not
-        // only the bounds that applied at push time. Tightening bounds (e.g.
-        // during incident recovery, after revoking a compromised updater)
-        // then rejects an out-of-range stored value immediately instead of
-        // serving it until it goes stale. Unset bounds still impose no
-        // constraint (see the operator note in AGENTS.md); FTSO-read prices
-        // are never bounded, so the USD rechecks live in their pushed branch.
+        // Re-check pushed values against the CURRENT bounds, so tightening them
+        // (e.g. incident recovery) rejects a stored out-of-range value at once
+        // rather than waiting for staleness. FTSO-read prices are never bounded,
+        // so the USD rechecks live in their pushed branch.
         _checkBounds(prices.gasPriceWei, gasPriceBounds[_dstEid]);
 
         uint256 srcUsd = _srcUsdPrice(config.maxPriceAge);
