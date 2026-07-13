@@ -29,17 +29,23 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *      it first requires generalising the conversion with explicit
  *      `10^srcDecimals / 10^dstDecimals` scaling.
  * @dev Ratio-coherence invariant: the quote uses `dstUsd / srcUsd`, which is
- *      only coherent when both USD legs describe the same market moment. Read
- *      live from FTSO they are (same block), so a production destination
- *      should price BOTH the source and destination native USD from FTSO.
- *      When either leg is updater-pushed, the two legs can briefly reflect
- *      different moments (one updated, the other not yet), skewing the ratio
- *      within a market move until both catch up. Each push carries an
- *      observation timestamp and is individually fresh/monotonic, but
- *      cross-leg coherence is not enforced on-chain; a pushed-USD destination
- *      accepts this bounded skew and should keep a tight push cadence and
- *      narrow bounds. (An atomic per-destination USD snapshot would enforce
- *      it on-chain — deferred while the shipped deployment uses FTSO.)
+ *      only coherent when both USD legs describe close to the same market
+ *      moment. Two FTSO **core (block-latency) feeds** are: FTSOv2 maintains
+ *      them on one low-latency cadence — a ~90s anchor voting round with
+ *      per-block FastUpdater deltas on top — so reading both in a single quote
+ *      yields values at most block-latency (seconds) apart, bounding the ratio
+ *      skew. So a production destination should price BOTH the source and
+ *      destination native USD from core feeds — not an arbitrary custom feed,
+ *      whose update cadence need not track the core cadence, and not a mix of
+ *      FTSO and pushed. When either leg is updater-pushed, the
+ *      two legs can briefly reflect different moments (one updated, the other
+ *      not yet), skewing the ratio within a market move until both catch up.
+ *      Each push carries an observation timestamp and is individually
+ *      fresh/monotonic, but cross-leg coherence is not enforced on-chain; a
+ *      pushed-USD destination accepts this bounded skew and should keep a
+ *      tight push cadence and narrow bounds. (An atomic per-destination USD
+ *      snapshot would enforce it on-chain — deferred while the shipped
+ *      deployment uses core feeds.)
  */
 contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
