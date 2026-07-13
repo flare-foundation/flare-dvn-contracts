@@ -149,6 +149,16 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts a send-side quote/assignment when the requested
+     *         confirmations exceed what an FDC proof can encode (`uint16`), so
+     *         this DVN could never satisfy the commit for that OApp.
+     * @param confirmations The requested confirmations.
+     */
+    error ConfirmationsExceedFdcMax(
+        uint64 confirmations
+    );
+
+    /**
      * @notice Reverts when the requested log is missing or its index does not
      *         match the returned event.
      */

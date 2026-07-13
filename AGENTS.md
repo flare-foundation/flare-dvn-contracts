@@ -110,7 +110,11 @@ confirmations in the FDC proof (gating on
 that OApp's `commitVerification` stays at `LZ_ULN_Verifying`. The deploy
 script warns when the floor is below the chain's *default* ULN config, but
 OApps with custom configs cannot be enumerated on-chain — check this when
-onboarding each OApp.
+onboarding each OApp. The upper end is capped by FDC: its
+`requiredConfirmations` field is `uint16`, so an OApp requiring more than
+65,535 confirmations can never be proven — the send side rejects such a quote
+or job up front (`ConfirmationsExceedFdcMax`) rather than let the worker buy a
+doomed proof.
 
 ### Required Checks
 

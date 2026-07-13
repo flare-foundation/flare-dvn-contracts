@@ -310,6 +310,12 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         internal view
         returns (uint256 fee)
     {
+        // FDC's requested-confirmations field is uint16, so this DVN can never
+        // prove more than that. Reject an OApp whose receive-ULN asks for more
+        // at quote/assign time — otherwise the worker buys a proof that can
+        // never satisfy the commit.
+        require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
+
         IFdcDVNFeeLib lib = feeLib;
         if (address(lib) == address(0)) {
             return 0;

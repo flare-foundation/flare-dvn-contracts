@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - A source config's `requiredConfirmations` is a floor: stronger proofs
       are accepted and the proven value is forwarded to `ReceiveUln302`, so
       OApps whose receive-ULN needs more than the floor can still be served.
+      The send side rejects a quote/job requesting more than FDC can prove
+      (`uint16`, i.e. > 65,535 confirmations) with `ConfirmationsExceedFdcMax`.
     - Guards submissions on the DVN's live `ReceiveUln302` vote: a submission
       must create or strengthen the vote; a redundant or weaker one reverts
       (`AlreadyVerified`), refunding the Relay fee, and an active vote can

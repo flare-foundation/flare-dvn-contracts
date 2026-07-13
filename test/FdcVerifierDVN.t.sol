@@ -252,6 +252,39 @@ contract FdcVerifierDVNTest is Test {
         dvn.assignJob(_assignJobParam(), "");
     }
 
+    function testQuoteAcceptsMaxProvableConfirmations() public {
+        // uint16 max is the most an FDC proof can encode — quoting/assigning
+        // at exactly that is fine.
+        dvn.getFee(SRC_EID, uint64(type(uint16).max), address(0), "");
+
+        dvn.setMessageLib(SEND_LIB, true);
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.confirmations = uint64(type(uint16).max);
+        vm.prank(SEND_LIB);
+        dvn.assignJob(param, "");
+    }
+
+    function testQuoteRevertsAboveMaxProvableConfirmations() public {
+        // A requirement above uint16 could never be proven by FDC, so the send
+        // side rejects it up front instead of letting the worker buy a doomed
+        // proof.
+        uint64 tooMany = uint64(type(uint16).max) + 1;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ConfirmationsExceedFdcMax.selector, tooMany)
+        );
+        dvn.getFee(SRC_EID, tooMany, address(0), "");
+
+        dvn.setMessageLib(SEND_LIB, true);
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.confirmations = tooMany;
+        vm.prank(SEND_LIB);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ConfirmationsExceedFdcMax.selector, tooMany)
+        );
+        dvn.assignJob(param, "");
+    }
+
     function testSetMessageLibStoresAndEmits() public {
         vm.expectEmit(true, true, true, true);
         emit IFdcVerifierDVN.MessageLibSet(SEND_LIB, true);
