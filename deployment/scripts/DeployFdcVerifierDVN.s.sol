@@ -139,7 +139,7 @@ contract DeployFdcVerifierDVN is Script {
                         vm.toString(_requiredConfirmations),
                         " is below the default ULN config confirmations ",
                         vm.toString(defaultConfig.confirmations),
-                        " - OApps on the default config will never commit"
+                        " - the worker must request at least that many for default-config OApps to commit"
                     )
                 );
             }

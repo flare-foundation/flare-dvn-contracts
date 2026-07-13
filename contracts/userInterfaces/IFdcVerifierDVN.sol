@@ -68,8 +68,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when a source chain's verification config is removed;
-     *         packets from that source are no longer accepted.
+     * @notice Emitted when a source chain's verification config is removed; new
+     *         proofs from that source are no longer accepted (a vote already
+     *         stored in `ReceiveUln302` survives — see the incident runbook).
      * @param srcEid LayerZero endpoint id of the source chain.
      */
     event SourceConfigRemoved(

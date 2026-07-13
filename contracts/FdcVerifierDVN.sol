@@ -22,7 +22,9 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         from a configured source chain and its Endpoint, and hands it to
  *         LayerZero's `ReceiveUln302` so the message can be delivered.
  *         Verification trust reduces to the Flare validator set; the owner
- *         (governance) only manages the per-source configs. Adding a source is
+ *         (governance) manages the per-source configs and the send-side wiring
+ *         (fee lib, message-library allowlist, fee withdrawal, timelock).
+ *         Adding a source is
  *         timelocked (it can weaken verification); removing one is immediate,
  *         as it blocks new votes for that pathway. Removal is not a complete
  *         kill switch: a vote already stored in `ReceiveUln302` survives and
