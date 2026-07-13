@@ -8,15 +8,20 @@ pragma solidity >=0.8.4 <0.9;
  *         premium feeds may charge a fee via the FeeCalculator. A `view`
  *         caller cannot reference a payable declaration, so this interface
  *         re-declares the identical signature (same selector) as `view`.
- * @dev Runtime-sound for zero-fee (core) feeds: the production execution path
- *      (`FtsoV2.getFeedByIdInWei` -> `FastUpdater.fetchCurrentFeeds`) performs
- *      no state writes when `msg.value == 0` and the feed's fee is zero — the
- *      only state-affecting operation is the fee transfer, which is guarded
- *      by `msg.value > 0` and unreachable under staticcall (verified against
- *      flare-smart-contracts-v2). If a fee is ever set on a used feed, the
- *      staticcall reverts and quotes fail safe: `getFee`/`assignJob` (new
- *      sends through the DVN) revert on FTSO-priced pathways, while the
- *      receive side (`verifyPacket`, delivery) is unaffected.
+ * @dev Runtime-sound for zero-fee core (fast-update) feeds: the production
+ *      execution path (`FtsoV2.getFeedByIdInWei` ->
+ *      `FastUpdater.fetchCurrentFeeds`) performs no state writes when
+ *      `msg.value == 0` and no fee is due — the only state-affecting operation
+ *      is the fee transfer, which is guarded by `msg.value > 0` and
+ *      unreachable under staticcall (verified against
+ *      flare-smart-contracts-v2). If a positive fee ever becomes due on a used
+ *      feed (i.e. the feed is charged and FtsoV2 itself is not fee-exempt via
+ *      `FastUpdater.freeFetchAddresses`), the staticcall reverts and quotes
+ *      fail safe: `getFee`/`assignJob` (new sends through the DVN) revert on
+ *      FTSO-priced pathways, while the receive side (`verifyPacket`, delivery)
+ *      is unaffected. The zero-fee guarantee covers core fast-update feeds
+ *      only; a custom-feed implementation may write state and thus revert in
+ *      static context even at zero fee.
  * @dev This is an availability dependency on the current, upgradeable FtsoV2
  *      runtime, not a permanent ABI guarantee: the ContractRegistry target,
  *      the FtsoV2 implementation, and per-feed fees are all governance

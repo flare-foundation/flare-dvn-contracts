@@ -201,6 +201,10 @@ interface IFdcDVNFeeLib {
      * @notice Removes a destination's pricing config and pushed prices;
      *         quotes for it revert afterwards.
      * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @dev Deliberately retains the destination's sanity bounds
+     *      (`gasPriceBounds`/`dstNativeUsdBounds`): re-adding the EID requires
+     *      fresh pushes, which are then constrained by the retained bands
+     *      (fail-safe). Reset the bounds explicitly if new bands are wanted.
      */
     function removeDstConfig(
         uint32 _dstEid

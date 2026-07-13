@@ -307,6 +307,38 @@ enumerate outstanding queued calls from `CallTimelocked` events,
 remove. Note a failed execution attempt restores the deleted queue entry (EVM
 atomicity), so a stale entry stays live until it is explicitly cancelled.
 
+The same hygiene applies outside incidents:
+
+- **On every ownership rotation**, enumerate and cancel all outstanding queued
+  calls before (or immediately after) the transfer — queued calls carry no
+  proposer identity, so the new owner otherwise inherits executable proposals
+  it never approved.
+- **Cancel superseded `setTimelockDuration` queues** as soon as a replacement
+  is queued; matured duplicates can otherwise be executed later in an
+  arbitrary order by anyone.
+- **Keep an authoritative off-chain index of outstanding queued calls**,
+  reconstructed from `CallTimelocked`, `TimelockedCallCanceled`, and
+  `TimelockedCallExecuted` events, so enumeration during an incident is a
+  lookup rather than an archive scan.
+
+**Fee-lib price-source recovery (FTSO -> pushed).** Updaters can keep
+refreshing dormant pushed prices while a token is in FTSO mode, so a
+compromised updater can pre-position a malicious pushed value that activates
+the moment the feed id is switched to pushed mode; bounds only protect that
+switch if they are configured. Recover in this order, atomically where the
+multisig allows batching:
+
+1. revoke the compromised updater (`setUpdater(key, false)`);
+2. install (or verify) complete non-zero bounds for every pushed input and
+   read them back;
+3. push a fresh valid price with a trusted updater key;
+4. only then switch the feed id to pushed mode (`setSrcNativeFeedId(0)` or a
+   zero `dstNativeFeedId` in the destination config).
+
+Note `removeDstConfig` deletes a destination's config and pushed prices but
+deliberately **retains its bounds**, so a re-added EID is constrained by the
+old bands until they are explicitly reset.
+
 ### Trust model
 
 On a Flare destination, `relay` is Flare's native `Relay` and the FDC Merkle

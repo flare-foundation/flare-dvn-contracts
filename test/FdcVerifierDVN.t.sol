@@ -539,7 +539,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testRemoveSourceConfigInstantDespiteTimelock() public {
-        // The kill switch must act immediately even with the timelock active.
+        // The new-vote stop must act immediately even with the timelock active.
         dvn.setTimelockDuration(TIMELOCK);
         dvn.removeSourceConfig(SRC_EID);
 
