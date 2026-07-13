@@ -544,6 +544,39 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
+    function testFtsoToPushedRecoveryFullOrder() public {
+        address trusted = address(0x7405);
+
+        // FTSO mode with a compromised updater's dormant malicious src price.
+        _mockFtso(SRC_FEED_ID, SRC_USD, vm.getBlockTimestamp());
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+        vm.prank(UPDATER);
+        feeLib.setSrcNativeUsd(1, _tick());
+
+        // The documented recovery sequence, in order:
+        // 1. revoke the compromised updater.
+        feeLib.setUpdater(UPDATER, false);
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
+        feeLib.setSrcNativeUsd(SRC_USD, _now());
+
+        // 2. install bounds and read them back.
+        feeLib.setSrcNativeUsdBounds(0.001e18, 1e18);
+        (uint128 min, uint128 max) = feeLib.srcNativeUsdBounds();
+        assertEq(min, 0.001e18, "bounds min not installed");
+        assertEq(max, 1e18, "bounds max not installed");
+
+        // 3. push a fresh in-band price from a trusted updater.
+        feeLib.setUpdater(trusted, true);
+        vm.prank(trusted);
+        feeLib.setSrcNativeUsd(SRC_USD, _tick());
+
+        // 4. only now switch the feed to pushed mode; the quote is healthy.
+        feeLib.setSrcNativeFeedId(0);
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
     // ── getFee: pushed-price mode ─────────────────────────────────────────────
 
     function testGetFeeMatchesFormula() public view {

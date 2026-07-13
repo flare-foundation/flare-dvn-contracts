@@ -751,6 +751,29 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.callCount(), 1, "redundant submission reached ULN");
     }
 
+    function testRedundantSubmissionRefundsRelayFee() public {
+        // The AlreadyVerified revert rolls the whole tx back, so a non-zero
+        // Relay fee attached to a redundant submission is refunded, not spent.
+        relay.setFee(1 ether);
+        vm.deal(address(this), 2 ether);
+
+        // Build the proof before expectRevert: _validProof makes view calls
+        // that would otherwise be caught as the "expected" revert.
+        IEVMTransaction.Proof memory proof = _validProof();
+        dvn.verifyPacket{value: 1 ether}(proof);
+        assertEq(address(relay).balance, 1 ether, "first fee not forwarded");
+        assertEq(address(this).balance, 1 ether, "first fee not spent");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.AlreadyVerified.selector, uint64(REQ_CONFS))
+        );
+        dvn.verifyPacket{value: 1 ether}(proof);
+
+        // The redundant attempt's value came back; the Relay got no second fee.
+        assertEq(address(this).balance, 1 ether, "redundant fee not refunded");
+        assertEq(address(relay).balance, 1 ether, "Relay charged twice");
+    }
+
     function testVerifyPacketReverifyAfterVoteConsumed() public {
         // Re-verification must stay possible after commitVerification consumes
         // the vote (the nilify recovery flow re-verifies the same packet).

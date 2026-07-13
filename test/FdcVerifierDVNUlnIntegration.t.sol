@@ -120,6 +120,11 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         dvn.verifyPacket(_validProof());
         vm.expectRevert(Errors.LZ_PathNotVerifiable.selector);
         uln.commitVerification(_defaultHeader(), payloadHash);
+
+        // The failed commit rolled back atomically, so the freshly stored vote
+        // is still present (not half-consumed).
+        (submitted, ) = uln.hashLookup(headerHash, payloadHash, address(dvn));
+        assertTrue(submitted, "failed commit consumed the fresh vote");
     }
 
     // ── Lifecycle: confirmation strength against the real ULN ────────────────
