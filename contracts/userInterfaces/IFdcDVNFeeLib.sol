@@ -56,27 +56,37 @@ interface IFdcDVNFeeLib {
      * @param dstEid LayerZero endpoint id of the destination chain.
      * @param config The new configuration.
      */
-    event DstConfigSet(uint32 indexed dstEid, DstConfig config);
+    event DstConfigSet(
+        uint32 indexed dstEid,
+        DstConfig config
+    );
 
     /**
      * @notice Emitted when a destination's pricing config is removed; quotes
      *         for it revert afterwards.
      * @param dstEid LayerZero endpoint id of the destination chain.
      */
-    event DstConfigRemoved(uint32 indexed dstEid);
+    event DstConfigRemoved(
+        uint32 indexed dstEid
+    );
 
     /**
      * @notice Emitted when an updater is allowed or disallowed to push prices.
      * @param updater The updater address.
      * @param allowed Whether the updater may push prices.
      */
-    event UpdaterSet(address indexed updater, bool allowed);
+    event UpdaterSet(
+        address indexed updater,
+        bool allowed
+    );
 
     /**
      * @notice Emitted when the source native FTSO feed id is set or cleared.
      * @param feedId The feed id; zero switches to updater-pushed pricing.
      */
-    event SrcNativeFeedIdSet(bytes21 feedId);
+    event SrcNativeFeedIdSet(
+        bytes21 feedId
+    );
 
     /**
      * @notice Emitted when a destination gas price is pushed.
@@ -84,7 +94,11 @@ interface IFdcDVNFeeLib {
      * @param gasPriceWei Gas price in destination-chain wei.
      * @param observedAt When the updater observed the value (unix seconds).
      */
-    event GasPriceSet(uint32 indexed dstEid, uint128 gasPriceWei, uint64 observedAt);
+    event GasPriceSet(
+        uint32 indexed dstEid,
+        uint128 gasPriceWei,
+        uint64 observedAt
+    );
 
     /**
      * @notice Emitted when a destination native USD price is pushed.
@@ -92,14 +106,21 @@ interface IFdcDVNFeeLib {
      * @param usd USD price of one destination native token, 1e18-scaled.
      * @param observedAt When the updater observed the value (unix seconds).
      */
-    event DstNativeUsdSet(uint32 indexed dstEid, uint128 usd, uint64 observedAt);
+    event DstNativeUsdSet(
+        uint32 indexed dstEid,
+        uint128 usd,
+        uint64 observedAt
+    );
 
     /**
      * @notice Emitted when the source native USD price is pushed.
      * @param usd USD price of one source native token, 1e18-scaled.
      * @param observedAt When the updater observed the value (unix seconds).
      */
-    event SrcNativeUsdSet(uint128 usd, uint64 observedAt);
+    event SrcNativeUsdSet(
+        uint128 usd,
+        uint64 observedAt
+    );
 
     /**
      * @notice Emitted when the sanity bounds on a destination's pushed gas
@@ -108,7 +129,11 @@ interface IFdcDVNFeeLib {
      * @param min Lower bound, inclusive (zero disables).
      * @param max Upper bound, inclusive (zero disables).
      */
-    event GasPriceBoundsSet(uint32 indexed dstEid, uint128 min, uint128 max);
+    event GasPriceBoundsSet(
+        uint32 indexed dstEid,
+        uint128 min,
+        uint128 max
+    );
 
     /**
      * @notice Emitted when the sanity bounds on a destination's pushed native
@@ -117,7 +142,11 @@ interface IFdcDVNFeeLib {
      * @param min Lower bound, inclusive (zero disables).
      * @param max Upper bound, inclusive (zero disables).
      */
-    event DstNativeUsdBoundsSet(uint32 indexed dstEid, uint128 min, uint128 max);
+    event DstNativeUsdBoundsSet(
+        uint32 indexed dstEid,
+        uint128 min,
+        uint128 max
+    );
 
     /**
      * @notice Emitted when the sanity bounds on the pushed source native USD
@@ -125,20 +154,27 @@ interface IFdcDVNFeeLib {
      * @param min Lower bound, inclusive (zero disables).
      * @param max Upper bound, inclusive (zero disables).
      */
-    event SrcNativeUsdBoundsSet(uint128 min, uint128 max);
+    event SrcNativeUsdBoundsSet(
+        uint128 min,
+        uint128 max
+    );
 
     /**
      * @notice Reverts when quoting a destination with no pricing config.
      * @param dstEid The destination endpoint id.
      */
-    error UnknownDestination(uint32 dstEid);
+    error UnknownDestination(
+        uint32 dstEid
+    );
 
     /**
      * @notice Reverts when the destination gas price is unset or older than
      *         `maxPriceAge`.
      * @param dstEid The destination endpoint id.
      */
-    error StaleGasPrice(uint32 dstEid);
+    error StaleGasPrice(
+        uint32 dstEid
+    );
 
     /**
      * @notice Reverts when the source native USD price is unset or older than
@@ -151,7 +187,9 @@ interface IFdcDVNFeeLib {
      *         than `maxPriceAge`.
      * @param dstEid The destination endpoint id.
      */
-    error StaleDstUsdPrice(uint32 dstEid);
+    error StaleDstUsdPrice(
+        uint32 dstEid
+    );
 
     /**
      * @notice Reverts when a pushed price is zero.

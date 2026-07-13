@@ -62,14 +62,19 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param srcEid LayerZero endpoint id of the source chain.
      * @param config The added configuration.
      */
-    event SourceConfigAdded(uint32 indexed srcEid, SourceConfig config);
+    event SourceConfigAdded(
+        uint32 indexed srcEid,
+        SourceConfig config
+    );
 
     /**
      * @notice Emitted when a source chain's verification config is removed;
      *         packets from that source are no longer accepted.
      * @param srcEid LayerZero endpoint id of the source chain.
      */
-    event SourceConfigRemoved(uint32 indexed srcEid);
+    event SourceConfigRemoved(
+        uint32 indexed srcEid
+    );
 
     /**
      * @notice Emitted when a message library is allowed or disallowed to
@@ -77,7 +82,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param lib The message library address.
      * @param allowed Whether the library may call `assignJob`.
      */
-    event MessageLibSet(address indexed lib, bool allowed);
+    event MessageLibSet(
+        address indexed lib,
+        bool allowed
+    );
 
     /**
      * @notice Emitted when accrued fees are withdrawn from a message library.
@@ -85,14 +93,20 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param to Recipient of the withdrawn fees.
      * @param amount Amount withdrawn in wei.
      */
-    event FeeWithdrawn(address indexed lib, address indexed to, uint256 amount);
+    event FeeWithdrawn(
+        address indexed lib,
+        address indexed to,
+        uint256 amount
+    );
 
     /**
      * @notice Emitted when the pricing hook is set or cleared.
      * @param feeLib The new fee lib (zero address clears it; jobs are then
      *        quoted at zero).
      */
-    event FeeLibSet(address feeLib);
+    event FeeLibSet(
+        address feeLib
+    );
 
     /**
      * @notice Reverts when the FDC proof fails Merkle verification on the Relay.
@@ -116,7 +130,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param have The confirmations requested in the FDC proof.
      * @param minimum The source config's required minimum.
      */
-    error WrongConfirmations(uint16 have, uint16 minimum);
+    error WrongConfirmations(
+        uint16 have,
+        uint16 minimum
+    );
 
     /**
      * @notice Reverts when an active `ReceiveUln302` vote already covers the
@@ -126,7 +143,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         consumed by `commitVerification`.
      * @param storedConfirmations The active vote's confirmations.
      */
-    error AlreadyVerified(uint64 storedConfirmations);
+    error AlreadyVerified(
+        uint64 storedConfirmations
+    );
 
     /**
      * @notice Reverts when the requested log is missing or its index does not
@@ -138,13 +157,17 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when the requested or returned log count is not exactly one.
      * @param have The observed count.
      */
-    error UnexpectedRequestedLogCount(uint256 have);
+    error UnexpectedRequestedLogCount(
+        uint256 have
+    );
 
     /**
      * @notice Reverts when the attested transaction did not succeed.
      * @param status The observed transaction status.
      */
-    error TransactionFailed(uint8 status);
+    error TransactionFailed(
+        uint8 status
+    );
 
     /**
      * @notice Reverts when no `PacketSent` log is present.
@@ -161,31 +184,41 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         configured EndpointV2.
      * @param have The observed emitter address.
      */
-    error WrongEmitter(address have);
+    error WrongEmitter(
+        address have
+    );
 
     /**
      * @notice Reverts when the packet version is not the supported version.
      * @param have The observed packet version.
      */
-    error WrongPacketVersion(uint8 have);
+    error WrongPacketVersion(
+        uint8 have
+    );
 
     /**
      * @notice Reverts when a source chain has no configuration.
      * @param srcEid The source endpoint id.
      */
-    error SourceNotConfigured(uint32 srcEid);
+    error SourceNotConfigured(
+        uint32 srcEid
+    );
 
     /**
      * @notice Reverts when adding a config for an already-configured source.
      * @param srcEid The source endpoint id.
      */
-    error SourceAlreadyConfigured(uint32 srcEid);
+    error SourceAlreadyConfigured(
+        uint32 srcEid
+    );
 
     /**
      * @notice Reverts when the packet destination EID is not this chain's EID.
      * @param have The observed destination EID.
      */
-    error WrongPacketDestinationEid(uint32 have);
+    error WrongPacketDestinationEid(
+        uint32 have
+    );
 
     /**
      * @notice Reverts when a required address argument is the zero address.
@@ -196,7 +229,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when the encoded packet is shorter than the minimum length.
      * @param have The observed packet length.
      */
-    error PacketTooShort(uint256 have);
+    error PacketTooShort(
+        uint256 have
+    );
 
     /**
      * @notice Reverts when a source config's required confirmations is zero.
@@ -223,7 +258,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param required The Relay fee in wei.
      * @param provided The value supplied by the caller.
      */
-    error InsufficientRelayFee(uint256 required, uint256 provided);
+    error InsufficientRelayFee(
+        uint256 required,
+        uint256 provided
+    );
 
     /**
      * @notice Reverts on any `renounceOwnership` call; ownership is permanent.

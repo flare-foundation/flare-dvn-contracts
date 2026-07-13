@@ -112,6 +112,7 @@ No co-authored-by lines.
 | `feat` | Adding new features or functionality |
 | `fix` | Fixing a bug |
 | `refactor` | Restructuring code without changing behavior |
+| `style` | Formatting or whitespace only, no change in code meaning |
 | `test` | Adding or updating tests |
 | `docs` | Documentation changes |
 | `chore` | Maintenance tasks (dependencies, tooling, etc.) |

@@ -13,25 +13,35 @@ interface IOwnableWithTimelock {
      * @param encodedCallHash Hash of encoded call.
      * @param allowedAfterTimestamp Earliest timestamp when call is executable.
      */
-    event CallTimelocked(bytes encodedCall, bytes32 encodedCallHash, uint256 allowedAfterTimestamp);
+    event CallTimelocked(
+        bytes encodedCall,
+        bytes32 encodedCallHash,
+        uint256 allowedAfterTimestamp
+    );
 
     /**
      * @notice Emitted when a timelocked call is executed.
      * @param encodedCallHash Hash of encoded call.
      */
-    event TimelockedCallExecuted(bytes32 encodedCallHash);
+    event TimelockedCallExecuted(
+        bytes32 encodedCallHash
+    );
 
     /**
      * @notice Emitted when a timelocked call is canceled.
      * @param encodedCallHash Hash of encoded call.
      */
-    event TimelockedCallCanceled(bytes32 encodedCallHash);
+    event TimelockedCallCanceled(
+        bytes32 encodedCallHash
+    );
 
     /**
      * @notice Emitted when timelock duration is updated.
      * @param timelockDurationSeconds New timelock duration in seconds.
      */
-    event TimelockDurationSet(uint256 timelockDurationSeconds);
+    event TimelockDurationSet(
+        uint256 timelockDurationSeconds
+    );
 
     /**
      * @notice Reverts when timelocked call selector is invalid.
