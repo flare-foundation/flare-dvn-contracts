@@ -10,6 +10,11 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 contract DeployFdcVerifierDVN is Script {
     FdcVerifierDVN private dvn;
 
+    /// @notice Reverts when a parsed JSON value exceeds the target integer
+    ///         width, which would otherwise silently truncate (e.g. a
+    ///         `requiredConfirmations` of 65537 wrapping to 1).
+    error ConfigValueOutOfRange(uint256 value, uint8 bits);
+
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address deployer = vm.addr(deployerPrivateKey);
@@ -22,7 +27,7 @@ contract DeployFdcVerifierDVN is Script {
 
         address relay = vm.parseJsonAddress(config, ".relay");
         address receiveUln302 = vm.parseJsonAddress(config, ".receiveUln302");
-        uint32 localEid = uint32(vm.parseJsonUint(config, ".localEid"));
+        uint32 localEid = _toUint32(vm.parseJsonUint(config, ".localEid"));
         address owner = vm.parseJsonAddress(config, ".owner");
         uint256 timelockDurationSeconds = vm.parseJsonUint(config, ".timelockDurationSeconds");
 
@@ -39,12 +44,15 @@ contract DeployFdcVerifierDVN is Script {
         // 2. Add the source configs (inbound pathways).
         for (uint256 i = 0; _sourceExists(config, i); i++) {
             string memory path = string.concat(".sources[", vm.toString(i), "]");
+            uint16 requiredConfirmations = _toUint16(
+                vm.parseJsonUint(config, string.concat(path, ".requiredConfirmations"))
+            );
             IFdcVerifierDVN.SourceConfig memory sourceConfig = IFdcVerifierDVN.SourceConfig({
                 fdcSourceId: vm.parseJsonBytes32(config, string.concat(path, ".fdcSourceId")),
                 sourceEndpointV2: vm.parseJsonAddress(config, string.concat(path, ".sourceEndpointV2")),
-                requiredConfirmations: uint16(vm.parseJsonUint(config, string.concat(path, ".requiredConfirmations")))
+                requiredConfirmations: requiredConfirmations
             });
-            uint32 srcEid = uint32(vm.parseJsonUint(config, string.concat(path, ".srcEid")));
+            uint32 srcEid = _toUint32(vm.parseJsonUint(config, string.concat(path, ".srcEid")));
             console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEid), "..."));
             dvn.addSourceConfig(srcEid, sourceConfig);
             _checkDefaultUlnConfirmations(receiveUln302, srcEid, sourceConfig.requiredConfirmations);
@@ -155,5 +163,27 @@ contract DeployFdcVerifierDVN is Script {
                 vm.toString(address(dvn))
             )
         );
+    }
+
+    // Validate-then-cast: a JSON value wider than the target reverts loudly
+    // instead of silently wrapping into a valid-looking (but wrong) config.
+    function _toUint16(
+        uint256 _value
+    )
+        internal pure
+        returns (uint16)
+    {
+        require(_value <= type(uint16).max, ConfigValueOutOfRange(_value, 16));
+        return uint16(_value);
+    }
+
+    function _toUint32(
+        uint256 _value
+    )
+        internal pure
+        returns (uint32)
+    {
+        require(_value <= type(uint32).max, ConfigValueOutOfRange(_value, 32));
+        return uint32(_value);
     }
 }
