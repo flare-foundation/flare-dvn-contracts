@@ -31,11 +31,13 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  */
 contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
+    // Timestamps are the updater's OBSERVATION times (validated at push), not
+    // transaction inclusion times, so freshness survives mempool delays.
     struct DstPrices {
         uint128 gasPriceWei;
-        uint64 gasPriceAt;
+        uint64 gasPriceObservedAt;
         uint128 nativeUsd;
-        uint64 nativeUsdAt;
+        uint64 nativeUsdObservedAt;
     }
 
     uint256 public constant BPS_DENOMINATOR = 10000;
@@ -46,7 +48,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
 
     bytes21 public srcNativeFeedId;
     uint128 public srcNativeUsd;
-    uint64 public srcNativeUsdAt;
+    uint64 public srcNativeUsdObservedAt;
 
     // Optional sanity bounds on updater-pushed values (defence in depth against
     // a compromised or buggy updater key). Enforced at push time and rechecked
@@ -161,47 +163,57 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
 
     function setGasPrice(
         uint32 _dstEid,
-        uint128 _gasPriceWei
+        uint128 _gasPriceWei,
+        uint64 _observedAt
     )
         external
         onlyUpdater
     {
-        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
+        DstConfig storage config = dstConfigs[_dstEid];
+        require(config.gasUnits != 0, UnknownDestination(_dstEid));
         require(_gasPriceWei != 0, InvalidPrice());
         _checkBounds(_gasPriceWei, gasPriceBounds[_dstEid]);
         DstPrices storage prices = dstPrices[_dstEid];
+        _checkObservation(_observedAt, prices.gasPriceObservedAt, config.maxPriceAge);
         prices.gasPriceWei = _gasPriceWei;
-        prices.gasPriceAt = uint64(block.timestamp);
-        emit GasPriceSet(_dstEid, _gasPriceWei);
+        prices.gasPriceObservedAt = _observedAt;
+        emit GasPriceSet(_dstEid, _gasPriceWei, _observedAt);
     }
 
     function setDstNativeUsd(
         uint32 _dstEid,
-        uint128 _usd
+        uint128 _usd,
+        uint64 _observedAt
     )
         external
         onlyUpdater
     {
-        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
+        DstConfig storage config = dstConfigs[_dstEid];
+        require(config.gasUnits != 0, UnknownDestination(_dstEid));
         require(_usd != 0, InvalidPrice());
         _checkBounds(_usd, dstNativeUsdBounds[_dstEid]);
         DstPrices storage prices = dstPrices[_dstEid];
+        _checkObservation(_observedAt, prices.nativeUsdObservedAt, config.maxPriceAge);
         prices.nativeUsd = _usd;
-        prices.nativeUsdAt = uint64(block.timestamp);
-        emit DstNativeUsdSet(_dstEid, _usd);
+        prices.nativeUsdObservedAt = _observedAt;
+        emit DstNativeUsdSet(_dstEid, _usd, _observedAt);
     }
 
     function setSrcNativeUsd(
-        uint128 _usd
+        uint128 _usd,
+        uint64 _observedAt
     )
         external
         onlyUpdater
     {
         require(_usd != 0, InvalidPrice());
         _checkBounds(_usd, srcNativeUsdBounds);
+        // No stale-at-push bound: the source price is global while maxPriceAge
+        // is per destination, so staleness binds at quote time instead.
+        _checkObservation(_observedAt, srcNativeUsdObservedAt, type(uint32).max);
         srcNativeUsd = _usd;
-        srcNativeUsdAt = uint64(block.timestamp);
-        emit SrcNativeUsdSet(_usd);
+        srcNativeUsdObservedAt = _observedAt;
+        emit SrcNativeUsdSet(_usd, _observedAt);
     }
 
     function getFee(
@@ -218,7 +230,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
 
         DstPrices memory prices = dstPrices[_dstEid];
         require(
-            prices.gasPriceWei != 0 && _isFresh(prices.gasPriceAt, config.maxPriceAge),
+            prices.gasPriceWei != 0 && _isFresh(prices.gasPriceObservedAt, config.maxPriceAge),
             StaleGasPrice(_dstEid)
         );
 
@@ -267,7 +279,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         if (srcNativeFeedId != bytes21(0)) {
             (usd, updatedAt) = _ftsoPrice(srcNativeFeedId);
         } else {
-            (usd, updatedAt) = (srcNativeUsd, srcNativeUsdAt);
+            (usd, updatedAt) = (srcNativeUsd, srcNativeUsdObservedAt);
             _checkBounds(srcNativeUsd, srcNativeUsdBounds);
         }
         require(usd != 0 && _isFresh(updatedAt, _maxPriceAge), StaleSrcUsdPrice());
@@ -285,7 +297,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         if (_config.dstNativeFeedId != bytes21(0)) {
             (usd, updatedAt) = _ftsoPrice(_config.dstNativeFeedId);
         } else {
-            (usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdAt);
+            (usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdObservedAt);
             _checkBounds(_prices.nativeUsd, dstNativeUsdBounds[_dstEid]);
         }
         require(usd != 0 && _isFresh(updatedAt, _config.maxPriceAge), StaleDstUsdPrice(_dstEid));
@@ -313,6 +325,22 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         returns (bool)
     {
         return _updatedAt <= block.timestamp && block.timestamp - _updatedAt <= _maxPriceAge;
+    }
+
+    // Validates a push's observation timestamp: not in the future, not
+    // already older than _maxAge, and strictly newer than the stored
+    // observation (a delayed or reordered older observation can never
+    // overwrite a newer one).
+    function _checkObservation(
+        uint64 _observedAt,
+        uint64 _storedObservedAt,
+        uint32 _maxAge
+    )
+        internal view
+    {
+        require(_observedAt <= block.timestamp, FutureObservation());
+        require(block.timestamp - _observedAt <= _maxAge, StaleObservation());
+        require(_observedAt > _storedObservedAt, NonMonotonicObservation());
     }
 
     function _checkBounds(

@@ -82,21 +82,24 @@ interface IFdcDVNFeeLib {
      * @notice Emitted when a destination gas price is pushed.
      * @param dstEid LayerZero endpoint id of the destination chain.
      * @param gasPriceWei Gas price in destination-chain wei.
+     * @param observedAt When the updater observed the value (unix seconds).
      */
-    event GasPriceSet(uint32 indexed dstEid, uint128 gasPriceWei);
+    event GasPriceSet(uint32 indexed dstEid, uint128 gasPriceWei, uint64 observedAt);
 
     /**
      * @notice Emitted when a destination native USD price is pushed.
      * @param dstEid LayerZero endpoint id of the destination chain.
      * @param usd USD price of one destination native token, 1e18-scaled.
+     * @param observedAt When the updater observed the value (unix seconds).
      */
-    event DstNativeUsdSet(uint32 indexed dstEid, uint128 usd);
+    event DstNativeUsdSet(uint32 indexed dstEid, uint128 usd, uint64 observedAt);
 
     /**
      * @notice Emitted when the source native USD price is pushed.
      * @param usd USD price of one source native token, 1e18-scaled.
+     * @param observedAt When the updater observed the value (unix seconds).
      */
-    event SrcNativeUsdSet(uint128 usd);
+    event SrcNativeUsdSet(uint128 usd, uint64 observedAt);
 
     /**
      * @notice Emitted when the sanity bounds on a destination's pushed gas
@@ -188,6 +191,24 @@ interface IFdcDVNFeeLib {
     error RenounceDisabled();
 
     /**
+     * @notice Reverts when a push's `observedAt` lies in the future.
+     */
+    error FutureObservation();
+
+    /**
+     * @notice Reverts when a push's `observedAt` is already older than the
+     *         destination's `maxPriceAge` at inclusion time.
+     */
+    error StaleObservation();
+
+    /**
+     * @notice Reverts when a push's `observedAt` is not strictly newer than
+     *         the stored observation, so a delayed or reordered older
+     *         observation can never overwrite a newer one.
+     */
+    error NonMonotonicObservation();
+
+    /**
      * @notice Sets (or updates) the pricing config for a destination chain.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _config The configuration. `multiplierBps` must be >= 10000 (1x).
@@ -237,10 +258,16 @@ interface IFdcDVNFeeLib {
      * @notice Pushes a destination gas price.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _gasPriceWei Gas price in destination-chain wei.
+     * @param _observedAt When the updater observed the value (unix seconds).
+     *        Must not be in the future, not already older than the
+     *        destination's `maxPriceAge`, and strictly newer than the stored
+     *        observation. Quote freshness is measured from this timestamp,
+     *        not from transaction inclusion.
      */
     function setGasPrice(
         uint32 _dstEid,
-        uint128 _gasPriceWei
+        uint128 _gasPriceWei,
+        uint64 _observedAt
     )
         external;
 
@@ -249,10 +276,13 @@ interface IFdcDVNFeeLib {
      *         destination has no FTSO feed id configured).
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _usd USD price of one destination native token, 1e18-scaled.
+     * @param _observedAt When the updater observed the value (unix seconds);
+     *        same rules as `setGasPrice`.
      */
     function setDstNativeUsd(
         uint32 _dstEid,
-        uint128 _usd
+        uint128 _usd,
+        uint64 _observedAt
     )
         external;
 
@@ -260,9 +290,16 @@ interface IFdcDVNFeeLib {
      * @notice Pushes the source native USD price (used when no source FTSO
      *         feed id is configured).
      * @param _usd USD price of one source native token, 1e18-scaled.
+     * @param _observedAt When the updater observed the value (unix seconds).
+     *        Must not be in the future and must be strictly newer than the
+     *        stored observation. No staleness check at push time — the source
+     *        price is global while `maxPriceAge` is per destination, so
+     *        staleness binds at quote time against the quoted destination's
+     *        `maxPriceAge`.
      */
     function setSrcNativeUsd(
-        uint128 _usd
+        uint128 _usd,
+        uint64 _observedAt
     )
         external;
 
@@ -339,7 +376,9 @@ interface IFdcDVNFeeLib {
         );
 
     /**
-     * @notice Returns the pushed prices for a destination chain.
+     * @notice Returns the pushed prices for a destination chain; the
+     *         timestamps are the updater's observation times, which quote
+     *         freshness is measured from.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      */
     function dstPrices(
@@ -348,9 +387,9 @@ interface IFdcDVNFeeLib {
         external view
         returns (
             uint128 gasPriceWei,
-            uint64 gasPriceAt,
+            uint64 gasPriceObservedAt,
             uint128 nativeUsd,
-            uint64 nativeUsdAt
+            uint64 nativeUsdObservedAt
         );
 
     /**
@@ -411,7 +450,8 @@ interface IFdcDVNFeeLib {
     function srcNativeUsd() external view returns (uint128);
 
     /**
-     * @notice When the source native USD price was last pushed.
+     * @notice When the stored source native USD price was observed by the
+     *         updater (quote freshness is measured from this timestamp).
      */
-    function srcNativeUsdAt() external view returns (uint64);
+    function srcNativeUsdObservedAt() external view returns (uint64);
 }

@@ -65,7 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `IFtsoV2`, a view projection of the production payable interface,
     sound for zero-fee core feeds) or pushed by the updater role elsewhere;
     destination gas prices are always updater-pushed. Quotes revert on
-    stale inputs or unconfigured destinations (fail-safe). Optional owner-set
+    stale inputs or unconfigured destinations (fail-safe). Every push carries
+    an `observedAt` timestamp (when the updater read the market); pushes with
+    future, already-stale, or non-monotonic observations are rejected, and
+    quote freshness is measured from the observation — a mempool-delayed
+    transaction cannot masquerade as fresh, and a reordered older observation
+    can never overwrite a newer one. Optional owner-set
     `[min, max]` sanity bounds on each pushed value
     (`setGasPriceBounds`/`setDstNativeUsdBounds`/`setSrcNativeUsdBounds`),
     enforced at push time and re-checked inside `getFee` against the current

@@ -222,8 +222,16 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   updater-pushed values (chains without FTSO). Destination gas prices are
   always pushed by the updater role (`setUpdater`) — the off-chain price
   bot, which can only push prices.
-- Quotes revert on stale inputs (`maxPriceAge`) or unconfigured
-  destinations, so a dead updater fails safe instead of quoting mispriced
+- Every push carries an `observedAt` timestamp — when the bot actually read
+  the market, not when the transaction landed. A push is rejected when the
+  observation is in the future, already older than the destination's
+  `maxPriceAge` (gas/dst-USD; the global src-USD has no per-push age bound,
+  its staleness binds at quote time), or not strictly newer than the stored
+  observation — so a mempool-delayed or reordered older observation (e.g.
+  from a second updater key) can never overwrite a newer one.
+- Quotes revert on stale inputs (`maxPriceAge`, measured from `observedAt`,
+  so a long-pending push cannot masquerade as fresh) or unconfigured
+  destinations — a dead updater fails safe instead of quoting mispriced
   fees; a chain that is never an FDC source (Base) simply has no dst
   configs, so all its send-side quotes revert.
 - Optional owner-set sanity bounds (`setGasPriceBounds`,

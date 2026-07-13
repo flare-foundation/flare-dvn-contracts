@@ -48,9 +48,9 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setDstConfig(DST_EID, _config());
 
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, GAS_PRICE);
-        feeLib.setDstNativeUsd(DST_EID, DST_USD);
-        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE, _now());
+        feeLib.setDstNativeUsd(DST_EID, DST_USD, _now());
+        feeLib.setSrcNativeUsd(SRC_USD, _now());
         vm.stopPrank();
     }
 
@@ -197,20 +197,20 @@ contract FdcDVNFeeLibTest is Test {
     // ── Price pushes ──────────────────────────────────────────────────────────
 
     function testSetGasPriceStoresAndEmits() public {
-        vm.warp(block.timestamp + 100);
+        uint64 observedAt = _tick();
         vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.GasPriceSet(DST_EID, 7 gwei);
+        emit IFdcDVNFeeLib.GasPriceSet(DST_EID, 7 gwei, observedAt);
         vm.prank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 7 gwei);
+        feeLib.setGasPrice(DST_EID, 7 gwei, observedAt);
 
-        (uint128 gasPriceWei, uint64 gasPriceAt, , ) = feeLib.dstPrices(DST_EID);
+        (uint128 gasPriceWei, uint64 gasPriceObservedAt, , ) = feeLib.dstPrices(DST_EID);
         assertEq(gasPriceWei, 7 gwei);
-        assertEq(gasPriceAt, block.timestamp);
+        assertEq(gasPriceObservedAt, observedAt);
     }
 
     function testSetGasPriceRevertNotUpdater() public {
         vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
-        feeLib.setGasPrice(DST_EID, 7 gwei);
+        feeLib.setGasPrice(DST_EID, 7 gwei, _now());
     }
 
     function testSetGasPriceRevertUnknownDestination() public {
@@ -218,45 +218,118 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
         );
-        feeLib.setGasPrice(1, 7 gwei);
+        feeLib.setGasPrice(1, 7 gwei, _now());
     }
 
     function testSetGasPriceRevertZero() public {
         vm.prank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.InvalidPrice.selector);
-        feeLib.setGasPrice(DST_EID, 0);
+        feeLib.setGasPrice(DST_EID, 0, _now());
+    }
+
+    function testSetGasPriceRevertFutureObservation() public {
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.FutureObservation.selector);
+        feeLib.setGasPrice(DST_EID, 7 gwei, _now() + 1);
+    }
+
+    function testSetGasPriceRevertStaleObservation() public {
+        // Fail fast: an observation already older than maxPriceAge would only
+        // ever produce stale quotes, so the push itself is rejected.
+        vm.warp(vm.getBlockTimestamp() + 10 * MAX_PRICE_AGE);
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.StaleObservation.selector);
+        feeLib.setGasPrice(DST_EID, 7 gwei, _now() - MAX_PRICE_AGE - 1);
+    }
+
+    function testSetGasPriceRevertNonMonotonicObservation() public {
+        // A delayed or reordered push (e.g. a second updater key whose older
+        // observation lands after a newer one) can never overwrite forward
+        // progress: equal and older observations are both rejected.
+        uint64 observedAt = _tick();
+        vm.warp(vm.getBlockTimestamp() + 100);
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 7 gwei, observedAt);
+
+        vm.expectRevert(IFdcDVNFeeLib.NonMonotonicObservation.selector);
+        feeLib.setGasPrice(DST_EID, 8 gwei, observedAt); // equal
+        vm.expectRevert(IFdcDVNFeeLib.NonMonotonicObservation.selector);
+        feeLib.setGasPrice(DST_EID, 8 gwei, observedAt - 1); // older
+        vm.stopPrank();
+
+        (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, 7 gwei, "older observation overwrote a newer one");
     }
 
     function testSetDstNativeUsdStoresAndEmits() public {
+        uint64 observedAt = _tick();
         vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.DstNativeUsdSet(DST_EID, 2500e18);
+        emit IFdcDVNFeeLib.DstNativeUsdSet(DST_EID, 2500e18, observedAt);
         vm.prank(UPDATER);
-        feeLib.setDstNativeUsd(DST_EID, 2500e18);
+        feeLib.setDstNativeUsd(DST_EID, 2500e18, observedAt);
 
-        (, , uint128 nativeUsd, uint64 nativeUsdAt) = feeLib.dstPrices(DST_EID);
+        (, , uint128 nativeUsd, uint64 nativeUsdObservedAt) = feeLib.dstPrices(DST_EID);
         assertEq(nativeUsd, 2500e18);
-        assertEq(nativeUsdAt, block.timestamp);
+        assertEq(nativeUsdObservedAt, observedAt);
     }
 
     function testSetDstNativeUsdRevertNotUpdater() public {
         vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
-        feeLib.setDstNativeUsd(DST_EID, 2500e18);
+        feeLib.setDstNativeUsd(DST_EID, 2500e18, _now());
     }
 
     function testSetSrcNativeUsdStoresAndEmits() public {
+        uint64 observedAt = _tick();
         vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.SrcNativeUsdSet(0.02e18);
+        emit IFdcDVNFeeLib.SrcNativeUsdSet(0.02e18, observedAt);
         vm.prank(UPDATER);
-        feeLib.setSrcNativeUsd(0.02e18);
+        feeLib.setSrcNativeUsd(0.02e18, observedAt);
 
         assertEq(feeLib.srcNativeUsd(), 0.02e18);
-        assertEq(feeLib.srcNativeUsdAt(), block.timestamp);
+        assertEq(feeLib.srcNativeUsdObservedAt(), observedAt);
     }
 
     function testSetSrcNativeUsdRevertZero() public {
         vm.prank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.InvalidPrice.selector);
-        feeLib.setSrcNativeUsd(0);
+        feeLib.setSrcNativeUsd(0, _now());
+    }
+
+    function testSetSrcNativeUsdOldObservationStaleAtQuoteTime() public {
+        // The source price has no stale-at-push bound (maxPriceAge is per
+        // destination), so an old observation pushes fine — and then every
+        // quote rejects it as stale, measured from the OBSERVATION time.
+        vm.warp(vm.getBlockTimestamp() + 10 * MAX_PRICE_AGE);
+        uint64 old = _now() - MAX_PRICE_AGE - 1;
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE, _now());
+        feeLib.setDstNativeUsd(DST_EID, DST_USD, _now());
+        feeLib.setSrcNativeUsd(SRC_USD, old);
+        vm.stopPrank();
+
+        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testQuoteFreshnessMeasuredFromObservation() public {
+        // The mempool-delay scenario: a push whose observation is near the
+        // age limit goes stale maxPriceAge after OBSERVATION, not after the
+        // transaction landed.
+        vm.warp(vm.getBlockTimestamp() + 2 * MAX_PRICE_AGE);
+        uint64 observedAt = _now() - MAX_PRICE_AGE + 10;
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE, observedAt); // accepted: age < max
+        feeLib.setDstNativeUsd(DST_EID, DST_USD, _tick());
+        feeLib.setSrcNativeUsd(SRC_USD, _now());
+        vm.stopPrank();
+        feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // 11 seconds after inclusion the observation exceeds maxPriceAge.
+        vm.warp(vm.getBlockTimestamp() + 10);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.StaleGasPrice.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
     // ── Price sanity bounds ───────────────────────────────────────────────────
@@ -302,21 +375,21 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setGasPriceBounds(DST_EID, 0, 100 gwei);
         vm.prank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setGasPrice(DST_EID, 101 gwei);
+        feeLib.setGasPrice(DST_EID, 101 gwei, _tick());
     }
 
     function testGasPriceRejectedBelowMin() public {
         feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
         vm.prank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setGasPrice(DST_EID, 1 gwei - 1);
+        feeLib.setGasPrice(DST_EID, 1 gwei - 1, _tick());
     }
 
     function testGasPriceAcceptedWithinBounds() public {
         feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 1 gwei); // min edge
-        feeLib.setGasPrice(DST_EID, 100 gwei); // max edge
+        feeLib.setGasPrice(DST_EID, 1 gwei, _tick()); // min edge
+        feeLib.setGasPrice(DST_EID, 100 gwei, _tick()); // max edge
         vm.stopPrank();
         (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
         assertEq(gasPriceWei, 100 gwei);
@@ -326,10 +399,10 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setDstNativeUsdBounds(DST_EID, 100e18, 10_000e18);
         vm.startPrank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setDstNativeUsd(DST_EID, 99e18);
+        feeLib.setDstNativeUsd(DST_EID, 99e18, _tick());
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setDstNativeUsd(DST_EID, 10_001e18);
-        feeLib.setDstNativeUsd(DST_EID, 2000e18); // within
+        feeLib.setDstNativeUsd(DST_EID, 10_001e18, _tick());
+        feeLib.setDstNativeUsd(DST_EID, 2000e18, _tick()); // within
         vm.stopPrank();
     }
 
@@ -337,15 +410,15 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setSrcNativeUsdBounds(0.001e18, 1e18);
         vm.startPrank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setSrcNativeUsd(2e18);
-        feeLib.setSrcNativeUsd(0.02e18); // within
+        feeLib.setSrcNativeUsd(2e18, _tick());
+        feeLib.setSrcNativeUsd(0.02e18, _tick()); // within
         vm.stopPrank();
     }
 
     function testUnsetBoundsAllowAnyValue() public {
         // No bounds configured (setUp leaves them unset): extreme values push.
         vm.prank(UPDATER);
-        feeLib.setGasPrice(DST_EID, type(uint128).max);
+        feeLib.setGasPrice(DST_EID, type(uint128).max, _tick());
         (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
         assertEq(gasPriceWei, type(uint128).max);
     }
@@ -382,7 +455,7 @@ contract FdcDVNFeeLibTest is Test {
 
     function testSettingBoundsDoesNotRefreshPriceTimestamps() public {
         (, uint64 gasAtBefore, , uint64 usdAtBefore) = feeLib.dstPrices(DST_EID);
-        uint64 srcAtBefore = feeLib.srcNativeUsdAt();
+        uint64 srcAtBefore = feeLib.srcNativeUsdObservedAt();
 
         vm.warp(vm.getBlockTimestamp() + 100);
         feeLib.setGasPriceBounds(DST_EID, 1, type(uint128).max);
@@ -392,7 +465,7 @@ contract FdcDVNFeeLibTest is Test {
         (, uint64 gasAtAfter, , uint64 usdAtAfter) = feeLib.dstPrices(DST_EID);
         assertEq(gasAtAfter, gasAtBefore, "gas timestamp refreshed by bounds");
         assertEq(usdAtAfter, usdAtBefore, "dst usd timestamp refreshed by bounds");
-        assertEq(feeLib.srcNativeUsdAt(), srcAtBefore, "src usd timestamp refreshed by bounds");
+        assertEq(feeLib.srcNativeUsdObservedAt(), srcAtBefore, "src usd timestamp refreshed by bounds");
     }
 
     function testBoundsChangeDoesNotReviveStalePrice() public {
@@ -420,8 +493,8 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setDstConfig(DST_EID, _config());
         vm.startPrank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
-        feeLib.setGasPrice(DST_EID, 200 gwei);
-        feeLib.setGasPrice(DST_EID, 50 gwei); // within the retained band
+        feeLib.setGasPrice(DST_EID, 200 gwei, _tick());
+        feeLib.setGasPrice(DST_EID, 50 gwei, _tick()); // within the retained band
         vm.stopPrank();
     }
 
@@ -431,7 +504,7 @@ contract FdcDVNFeeLibTest is Test {
         _mockFtso(SRC_FEED_ID, SRC_USD, vm.getBlockTimestamp());
         feeLib.setSrcNativeFeedId(SRC_FEED_ID);
         vm.prank(UPDATER);
-        feeLib.setSrcNativeUsd(1); // dormant: absurd $1e-18 src native
+        feeLib.setSrcNativeUsd(1, _tick()); // dormant: absurd $1e-18 src native
         feeLib.getFee(DST_EID, 2, address(0), ""); // FTSO path unaffected
 
         // Recovery drill: install bounds BEFORE switching to pushed mode. The
@@ -443,7 +516,7 @@ contract FdcDVNFeeLibTest is Test {
 
         // A fresh in-band push completes the recovery.
         vm.prank(UPDATER);
-        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.setSrcNativeUsd(SRC_USD, _tick());
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
@@ -465,7 +538,7 @@ contract FdcDVNFeeLibTest is Test {
     function testGetFeeAppliesFloor() public {
         // A negligible gas price pushes the raw cost below the floor.
         vm.prank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 1);
+        feeLib.setGasPrice(DST_EID, 1, _tick());
 
         // floor = ceil(floorUsd * 1e18 / srcUsd), i.e. 0.1 / 0.015 src native.
         uint256 expectedFloor = Math.mulDiv(uint256(FLOOR_USD), 1e18, SRC_USD, Math.Rounding.Ceil);
@@ -483,8 +556,8 @@ contract FdcDVNFeeLibTest is Test {
         vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
         // Keep the USD prices fresh so only the gas price is stale.
         vm.startPrank(UPDATER);
-        feeLib.setDstNativeUsd(DST_EID, DST_USD);
-        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.setDstNativeUsd(DST_EID, DST_USD, _now());
+        feeLib.setSrcNativeUsd(SRC_USD, _now());
         vm.stopPrank();
 
         vm.expectRevert(
@@ -496,8 +569,8 @@ contract FdcDVNFeeLibTest is Test {
     function testGetFeeRevertStaleSrcUsdPrice() public {
         vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, GAS_PRICE);
-        feeLib.setDstNativeUsd(DST_EID, DST_USD);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE, _now());
+        feeLib.setDstNativeUsd(DST_EID, DST_USD, _now());
         vm.stopPrank();
 
         vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
@@ -507,8 +580,8 @@ contract FdcDVNFeeLibTest is Test {
     function testGetFeeRevertStaleDstUsdPrice() public {
         vm.warp(block.timestamp + MAX_PRICE_AGE + 1);
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, GAS_PRICE);
-        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.setGasPrice(DST_EID, GAS_PRICE, _now());
+        feeLib.setSrcNativeUsd(SRC_USD, _now());
         vm.stopPrank();
 
         vm.expectRevert(
@@ -536,10 +609,11 @@ contract FdcDVNFeeLibTest is Test {
         vm.assume(_dstUsd != 0);
         vm.assume(_srcUsd != 0);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, _gasPrice);
-        feeLib.setDstNativeUsd(DST_EID, _dstUsd);
-        feeLib.setSrcNativeUsd(_srcUsd);
+        feeLib.setGasPrice(DST_EID, _gasPrice, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, _dstUsd, observedAt);
+        feeLib.setSrcNativeUsd(_srcUsd, observedAt);
         vm.stopPrank();
 
         // Mirror the contract exactly: full-precision mulDiv, rounding up.
@@ -559,10 +633,11 @@ contract FdcDVNFeeLibTest is Test {
         config.multiplierBps = 10_000;
         feeLib.setDstConfig(DST_EID, config);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, uint128(1) << 127);
-        feeLib.setDstNativeUsd(DST_EID, uint128(1) << 127);
-        feeLib.setSrcNativeUsd(uint128(1) << 63);
+        feeLib.setGasPrice(DST_EID, uint128(1) << 127, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, uint128(1) << 127, observedAt);
+        feeLib.setSrcNativeUsd(uint128(1) << 63, observedAt);
         vm.stopPrank();
 
         // Both costDstWei * dstUsd and costSrcWei * multiplier overflow,
@@ -578,10 +653,11 @@ contract FdcDVNFeeLibTest is Test {
         config.gasUnits = type(uint64).max;
         feeLib.setDstConfig(DST_EID, config);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, type(uint128).max);
-        feeLib.setDstNativeUsd(DST_EID, type(uint128).max);
-        feeLib.setSrcNativeUsd(1);
+        feeLib.setGasPrice(DST_EID, type(uint128).max, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, type(uint128).max, observedAt);
+        feeLib.setSrcNativeUsd(1, observedAt);
         vm.stopPrank();
 
         vm.expectRevert(stdError.arithmeticError);
@@ -602,10 +678,11 @@ contract FdcDVNFeeLibTest is Test {
         config.floorUsd = 0;
         feeLib.setDstConfig(DST_EID, config);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 7);
-        feeLib.setDstNativeUsd(DST_EID, 5);
-        feeLib.setSrcNativeUsd(13);
+        feeLib.setGasPrice(DST_EID, 7, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, 5, observedAt);
+        feeLib.setSrcNativeUsd(13, observedAt);
         vm.stopPrank();
 
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 10);
@@ -621,10 +698,11 @@ contract FdcDVNFeeLibTest is Test {
         config.floorUsd = 1;
         feeLib.setDstConfig(DST_EID, config);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 1);
-        feeLib.setDstNativeUsd(DST_EID, 1);
-        feeLib.setSrcNativeUsd(3e18);
+        feeLib.setGasPrice(DST_EID, 1, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, 1, observedAt);
+        feeLib.setSrcNativeUsd(3e18, observedAt);
         vm.stopPrank();
 
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 2);
@@ -639,10 +717,11 @@ contract FdcDVNFeeLibTest is Test {
         config.floorUsd = 10;
         feeLib.setDstConfig(DST_EID, config);
 
+        uint64 observedAt = _tick();
         vm.startPrank(UPDATER);
-        feeLib.setGasPrice(DST_EID, 1);
-        feeLib.setDstNativeUsd(DST_EID, 1);
-        feeLib.setSrcNativeUsd(3e18);
+        feeLib.setGasPrice(DST_EID, 1, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, 1, observedAt);
+        feeLib.setSrcNativeUsd(3e18, observedAt);
         vm.stopPrank();
 
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 4);
@@ -705,7 +784,7 @@ contract FdcDVNFeeLibTest is Test {
         // Operator recovery: switch the token to pushed pricing.
         feeLib.setSrcNativeFeedId(0);
         vm.prank(UPDATER);
-        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.setSrcNativeUsd(SRC_USD, _tick());
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
     }
 
@@ -839,5 +918,16 @@ contract FdcDVNFeeLibTest is Test {
             abi.encodeWithSelector(IFtsoV2.getFeedByIdInWei.selector, _feedId),
             abi.encode(_valueWei, uint64(_timestamp))
         );
+    }
+
+    function _now() internal view returns (uint64) {
+        return uint64(vm.getBlockTimestamp());
+    }
+
+    // Advances time by one second and returns it: a re-push needs an
+    // observation strictly newer than the one stored in setUp.
+    function _tick() internal returns (uint64) {
+        vm.warp(vm.getBlockTimestamp() + 1);
+        return _now();
     }
 }
