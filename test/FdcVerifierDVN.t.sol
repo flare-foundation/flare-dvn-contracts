@@ -618,16 +618,110 @@ contract FdcVerifierDVNTest is Test {
         assertEq(address(dvn).balance, 0, "value stuck in verifier");
     }
 
-    function testVerifyPacketReverifySucceeds() public {
-        // Duplicates must not revert: ULN's verify is idempotent per DVN, and a
-        // packet must stay re-verifiable after EndpointV2 recovery (nilify)
-        // deletes the DVN votes on commitVerification.
+    function testVerifyPacketRedundantSubmissionReverts() public {
+        // A submission that neither creates nor strengthens the active vote
+        // reverts as a whole, refunding the Relay fee instead of paying for a
+        // no-op ULN overwrite.
         IEVMTransaction.Proof memory proof = _validProof();
         dvn.verifyPacket(proof);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.AlreadyVerified.selector, uint64(REQ_CONFS))
+        );
+        dvn.verifyPacket(proof);
+        assertEq(uln.callCount(), 1, "redundant submission reached ULN");
+    }
+
+    function testVerifyPacketReverifyAfterVoteConsumed() public {
+        // Re-verification must stay possible after commitVerification consumes
+        // the vote (the nilify recovery flow re-verifies the same packet).
+        IEVMTransaction.Proof memory proof = _validProof();
+        dvn.verifyPacket(proof);
+        uln.consume(keccak256(_defaultHeader()), _defaultPayloadHash(), address(dvn));
+
         dvn.verifyPacket(proof);
 
         assertEq(uln.callCount(), 2, "re-verify not forwarded to ULN");
         assertTrue(dvn.hasEverVerified(_defaultKey()));
+    }
+
+    function testVerifyPacketAcceptsStrongerProof() public {
+        // The config value is a floor; a proof requesting more confirmations
+        // is stronger evidence, and the PROVEN value is what ULN records.
+        IEVMTransaction.Proof memory proof = _proofFor(
+            _encodedPayload(_defaultHeader(), GUID, _message()),
+            SOURCE_ID,
+            SOURCE_ENDPOINT,
+            REQ_CONFS + 10
+        );
+
+        dvn.verifyPacket(proof);
+
+        assertEq(uln.lastConfirmations(), uint64(REQ_CONFS) + 10, "proven confirmations not forwarded");
+    }
+
+    function testVerifyPacketUpgradesActiveVote() public {
+        // A stronger proof may replace an active weaker vote...
+        dvn.verifyPacket(_validProof());
+        IEVMTransaction.Proof memory stronger = _proofFor(
+            _encodedPayload(_defaultHeader(), GUID, _message()),
+            SOURCE_ID,
+            SOURCE_ENDPOINT,
+            REQ_CONFS + 3
+        );
+        dvn.verifyPacket(stronger);
+        assertEq(uln.lastConfirmations(), uint64(REQ_CONFS) + 3, "vote not upgraded");
+
+        // ...but a weaker (or equal) one must never downgrade it back.
+        IEVMTransaction.Proof memory weaker = _validProof();
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.AlreadyVerified.selector, uint64(REQ_CONFS) + 3)
+        );
+        dvn.verifyPacket(weaker);
+    }
+
+    function testVerifyPacketStrongerPolicyAfterReAdd() public {
+        // Incident drill: a packet is verified under the old 2-conf policy, the
+        // source is removed and re-added at a stronger policy. The old active
+        // vote must not satisfy the new minimum, and a fresh stronger proof
+        // must be accepted as an upgrade.
+        dvn.verifyPacket(_validProof());
+
+        dvn.removeSourceConfig(SRC_EID);
+        dvn.addSourceConfig(
+            SRC_EID,
+            IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: SOURCE_ID,
+                sourceEndpointV2: SOURCE_ENDPOINT,
+                requiredConfirmations: REQ_CONFS + 3
+            })
+        );
+
+        bytes32 headerHash = keccak256(_defaultHeader());
+        assertTrue(
+            dvn.needsVerification(headerHash, _defaultPayloadHash(), uint64(REQ_CONFS) + 3),
+            "weak old vote reported as sufficient"
+        );
+
+        // The old exact-2-confs proof now falls below the floor.
+        IEVMTransaction.Proof memory weak = _validProof();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.WrongConfirmations.selector,
+                REQ_CONFS,
+                REQ_CONFS + 3
+            )
+        );
+        dvn.verifyPacket(weak);
+
+        IEVMTransaction.Proof memory strong = _proofFor(
+            _encodedPayload(_defaultHeader(), GUID, _message()),
+            SOURCE_ID,
+            SOURCE_ENDPOINT,
+            REQ_CONFS + 3
+        );
+        dvn.verifyPacket(strong);
+        assertEq(uln.lastConfirmations(), uint64(REQ_CONFS) + 3, "stronger re-proof not recorded");
     }
 
     function testNeedsVerificationTracksLiveVote() public {
@@ -635,17 +729,31 @@ contract FdcVerifierDVNTest is Test {
         bytes32 payloadHash = _defaultPayloadHash();
 
         // No vote yet: submission is needed.
-        assertTrue(dvn.needsVerification(headerHash, payloadHash), "should need verification initially");
+        assertTrue(
+            dvn.needsVerification(headerHash, payloadHash, uint64(REQ_CONFS)),
+            "should need verification initially"
+        );
 
         dvn.verifyPacket(_validProof());
 
-        // Active vote: no re-submission needed, but the permanent flag is set.
-        assertFalse(dvn.needsVerification(headerHash, payloadHash), "active vote still reported as needed");
+        // Active vote covers the minimum: no re-submission needed, but the
+        // permanent flag is set. A consumer needing more still reports true.
+        assertFalse(
+            dvn.needsVerification(headerHash, payloadHash, uint64(REQ_CONFS)),
+            "active vote still reported as needed"
+        );
+        assertTrue(
+            dvn.needsVerification(headerHash, payloadHash, uint64(REQ_CONFS) + 1),
+            "weak vote reported as sufficient for a stronger consumer"
+        );
         assertTrue(dvn.hasEverVerified(_defaultKey()), "permanent flag not set");
 
-        // commitVerification/nilify consumes the vote: needed again, flag stays.
+        // commitVerification consumes the vote: needed again, flag stays.
         uln.consume(headerHash, payloadHash, address(dvn));
-        assertTrue(dvn.needsVerification(headerHash, payloadHash), "consumed vote not reported as needed");
+        assertTrue(
+            dvn.needsVerification(headerHash, payloadHash, uint64(REQ_CONFS)),
+            "consumed vote not reported as needed"
+        );
         assertTrue(dvn.hasEverVerified(_defaultKey()), "permanent flag must persist");
     }
 
@@ -711,9 +819,16 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketRevertWrongConfirmations() public {
+        // Below the configured floor; stronger proofs are accepted instead.
         IEVMTransaction.Proof memory proof = _validProof();
-        proof.data.requestBody.requiredConfirmations = REQ_CONFS + 1;
-        vm.expectRevert(IFdcVerifierDVN.WrongConfirmations.selector);
+        proof.data.requestBody.requiredConfirmations = REQ_CONFS - 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.WrongConfirmations.selector,
+                REQ_CONFS - 1,
+                REQ_CONFS
+            )
+        );
         dvn.verifyPacket(proof);
     }
 

@@ -24,8 +24,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param fdcSourceId FDC source id attested for that chain (e.g. `testETH`).
      * @param sourceEndpointV2 LayerZero EndpointV2 address on the source chain
      *        (the expected `PacketSent` emitter).
-     * @param requiredConfirmations Source-chain confirmations required in the
-     *        FDC request and forwarded to `ReceiveUln302`.
+     * @param requiredConfirmations Minimum source-chain confirmations an FDC
+     *        proof must request; stronger proofs are accepted and their proven
+     *        value is forwarded to `ReceiveUln302`.
      */
     struct SourceConfig {
         bytes32 fdcSourceId;
@@ -110,10 +111,22 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error WrongSourceId();
 
     /**
-     * @notice Reverts when the requested confirmations differ from the packet
-     *         source chain's configured confirmations.
+     * @notice Reverts when the proof requests fewer confirmations than the
+     *         packet source chain's configured minimum.
+     * @param have The confirmations requested in the FDC proof.
+     * @param minimum The source config's required minimum.
      */
-    error WrongConfirmations();
+    error WrongConfirmations(uint16 have, uint16 minimum);
+
+    /**
+     * @notice Reverts when an active `ReceiveUln302` vote already covers the
+     *         packet at least as strongly as the submitted proof; the whole
+     *         transaction (including the Relay fee) reverts instead of paying
+     *         for a no-op. Re-verification stays possible once the vote is
+     *         consumed by `commitVerification`.
+     * @param storedConfirmations The active vote's confirmations.
+     */
+    error AlreadyVerified(uint64 storedConfirmations);
 
     /**
      * @notice Reverts when the requested log is missing or its index does not
@@ -229,11 +242,15 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param _proof FDC proof containing the attested transaction response.
      * @dev Payable: `msg.value` must cover the Relay verification fee
      *      (`protocolFeeInWei`) and is forwarded to the Relay.
-     * @dev Deliberately not guarded against duplicates: `ReceiveUln302.verify`
-     *      is idempotent per DVN, and a packet must remain re-verifiable after
-     *      EndpointV2 recovery flows (`nilify`). Callers avoid paying for
-     *      redundant submissions by checking `needsVerification` first (live
-     *      ULN state), not the permanent `hasEverVerified` flag.
+     * @dev The proof must request at least the source config's minimum
+     *      confirmations; the proven value is forwarded to `ReceiveUln302`.
+     *      A submission that would not create or strengthen this DVN's active
+     *      ULN vote reverts (`AlreadyVerified`), refunding the Relay fee.
+     *      Re-verification stays possible whenever it is needed: EndpointV2
+     *      recovery flows (`nilify`) require a fresh vote only after
+     *      `commitVerification` consumed the old one. Callers should gate
+     *      submissions on `needsVerification` (live ULN state), not the
+     *      permanent `hasEverVerified` flag.
      */
     function verifyPacket(
         IEVMTransaction.Proof calldata _proof
@@ -318,7 +335,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice Returns whether a packet key has ever been verified.
      * @param _packetKey Packet key, `keccak256(headerHash, payloadHash)`.
-     * @dev Permanent audit flag, never cleared. NOT a valid active-vote
+     * @dev Permanent historical record, never cleared. NOT a valid active-vote
      *      signal: a committed or nilified packet still reads `true` here while
      *      its ULN vote has been consumed. Use `needsVerification` to decide
      *      whether a (re-)submission is required.
@@ -331,16 +348,26 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
 
     /**
      * @notice Returns whether this DVN must (re-)submit a verification for a
-     *         packet, i.e. it has no currently active vote in `ReceiveUln302`.
+     *         packet: it has no active vote in `ReceiveUln302`, or the active
+     *         vote is weaker than `_minConfirmations`.
      * @param _headerHash keccak256 of the packet header.
      * @param _payloadHash The packet payload hash.
-     * @dev The off-chain worker's correct idempotency probe: reflects live ULN
-     *      state, so it flips back to `true` after `commitVerification` consumes
-     *      the vote (including the `nilify` recovery flow).
+     * @param _minConfirmations The confirmations the intended consumer needs
+     *        (typically the serviced OApp's receive-ULN `confirmations`).
+     * @dev The off-chain worker's ULN-side dedup probe; mirrors the
+     *      no-downgrade guard in `verifyPacket`, so `true` means a submission
+     *      at `>= _minConfirmations` would be accepted. Reflects live ULN
+     *      state and flips back to `true` after `commitVerification` consumes
+     *      the vote (the `nilify` recovery flow). It knows nothing of Endpoint
+     *      delivery state: an already-committed, not-nilified packet also
+     *      reads `true`, so the worker must additionally check the Endpoint
+     *      lifecycle and that the source is still configured before buying a
+     *      proof.
      */
     function needsVerification(
         bytes32 _headerHash,
-        bytes32 _payloadHash
+        bytes32 _payloadHash,
+        uint64 _minConfirmations
     )
         external view
         returns (bool);

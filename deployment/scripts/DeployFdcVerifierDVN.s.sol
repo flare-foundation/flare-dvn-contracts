@@ -99,10 +99,12 @@ contract DeployFdcVerifierDVN is Script {
         return vm.keyExistsJson(_config, string.concat(".sources[", vm.toString(_index), "].srcEid"));
     }
 
-    // Best-effort sanity check: an OApp only commits our verification when our
-    // confirmations are >= its receive-ULN config's confirmations. Per-OApp
-    // configs cannot be enumerated here, so warn against the chain's DEFAULT
-    // ULN config; custom-config OApps must be checked when onboarding.
+    // Best-effort sanity check: an OApp only commits our verification when the
+    // recorded confirmations are >= its receive-ULN config's confirmations.
+    // The config value is a floor (the worker may request stronger proofs),
+    // but a floor below the chain's DEFAULT ULN config likely signals a
+    // misconfiguration, so warn. Per-OApp custom configs cannot be enumerated
+    // here and must be checked when onboarding.
     function _checkDefaultUlnConfirmations(
         address _receiveUln302,
         uint32 _srcEid,

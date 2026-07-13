@@ -99,10 +99,14 @@ file with `<NETWORK>_RPC_URL` (dashes as underscores) and
 `DEPLOYER_PRIVATE_KEY` — see the tracked env template. The `local` network is
 an anvil dry-run target.
 
-Operational rule: a source config's `requiredConfirmations` must be >= the
-receive-ULN `confirmations` of every OApp served on that pathway, or those
-OApps' `commitVerification` reverts forever (`LZ_ULN_Verifying`). The deploy
-script warns when the value is below the chain's *default* ULN config, but
+Operational rule: a source config's `requiredConfirmations` is a security
+floor, not an exact value — a proof may request more, and the proven value is
+what `ReceiveUln302` records. To serve an OApp whose receive-ULN
+`confirmations` exceed the floor, the worker must request at least that many
+confirmations in the FDC proof (gating on
+`needsVerification(headerHash, payloadHash, minConfirmations)`); otherwise
+that OApp's `commitVerification` stays at `LZ_ULN_Verifying`. The deploy
+script warns when the floor is below the chain's *default* ULN config, but
 OApps with custom configs cannot be enumerated on-chain — check this when
 onboarding each OApp.
 
@@ -156,8 +160,8 @@ interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `FdcVerifierDVN` answers exactly one question: does this FDC proof prove that
 this exact LayerZero packet was emitted by a configured source chain's
-Endpoint, to this chain, with that source's required confirmations? If yes, it
-forwards to `ReceiveUln302`. The send side is pure job acceptance (and,
+Endpoint, to this chain, with at least that source's required confirmations?
+If yes, it forwards to `ReceiveUln302`. The send side is pure job acceptance (and,
 later, fee accounting); actual attestation work happens off-chain.
 
 ### Verification flow
@@ -177,10 +181,14 @@ later, fee accounting); actual attestation work happens off-chain.
 5. Decodes the LayerZero packet header (PacketV1Codec layout) and checks packet
    version and that the destination EID is this chain (`localEid`).
 6. Loads the `SourceConfig` for the header's source EID (must be configured) and
-   checks the attestation source id, the requested confirmations, and the
-   `PacketSent` emitter against it.
-7. Records the packet key in `hasEverVerified`, then calls
-   `ReceiveUln302.verify(packetHeader, payloadHash, config.requiredConfirmations)`.
+   checks the attestation source id, that the requested confirmations meet the
+   config's floor (stronger proofs are accepted), and the `PacketSent` emitter.
+7. Requires the submission to create or **strengthen** this DVN's live ULN
+   vote (no-downgrade guard; a redundant submission reverts with
+   `AlreadyVerified`, refunding the Relay fee), records the packet key in
+   `hasEverVerified`, then calls
+   `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
+   the proof's proven value, not the config floor.
 
 ### Send side
 
@@ -349,28 +357,34 @@ trusts data decoded off-chain — it re-derives the header and payload hash from
 the FDC-attested event, so a faulty off-chain decode can only cause a revert,
 never a false verification.
 
-### Duplicate handling (no on-chain lock; use `needsVerification` off-chain)
+### Duplicate handling (live-vote guard; probe with `needsVerification`)
+
+`verifyPacket` guards on the DVN's **live** `ReceiveUln302` vote
+(`hashLookup[headerHash][payloadHash][dvn]`): a submission must either create
+the vote or strengthen it (more proven confirmations). A redundant or weaker
+submission reverts with `AlreadyVerified`, which rolls back the whole
+transaction — including the Relay fee — instead of paying for a no-op, and
+guarantees an active vote can never be downgraded.
+
+Re-verification stays possible exactly when it is needed, because the guard
+reads live state: `commitVerification` deletes the DVN vote, so after a commit
+(and in the `nilify` recovery flow, which re-verifies the same packet)
+`submitted` is false and a fresh submission passes. A permanent on-chain lock
+would brick that path — which is why the guard is the live vote, not a flag.
 
 `hasEverVerified[keccak256(abi.encode(keccak256(packetHeader), payloadHash))]`
-is set on every successful verification, but `verifyPacket` deliberately does
-**not** revert on duplicates:
+is set on every successful verification and never cleared. It is a permanent
+historical record ("was this ever seen"), **not** a dedup signal — it stays
+`true` after the vote has been consumed.
 
-- Duplicates are harmless — `ReceiveUln302.verify` stores votes per DVN
-  (`hashLookup[headerHash][payloadHash][dvn]`), so a repeat call just
-  overwrites our own slot; delivery replay is prevented by the EndpointV2
-  nonce/payload lifecycle.
-- Re-verification must stay possible — `commitVerification` deletes the DVN
-  votes, and EndpointV2 recovery flows (`nilify`) require DVNs to verify the
-  same packet again. An on-chain guard would permanently brick that path.
-
-Duplicate-send protection lives off-chain, and the worker must use the right
-probe. `hasEverVerified` is a **permanent** flag: it stays `true` after a vote
-has been consumed by `commitVerification` (or after `nilify`), so using it as
-the skip condition would wrongly suppress a required re-verification. The
-worker instead calls `needsVerification(headerHash, payloadHash)` (a free
-`eth_call`), which reads the live `hashLookup` entry and returns `true`
-whenever no active vote is stored — including after commit/nilify. Reserve
-`hasEverVerified` for "was this ever seen" auditing, not dedup.
+The worker's probe is `needsVerification(headerHash, payloadHash,
+minConfirmations)` (a free `eth_call`): it mirrors the guard, returning `true`
+when no active vote exists **or** the active vote is weaker than what the
+serviced OApp's receive-ULN requires. Two caveats: it knows nothing of
+Endpoint delivery state (an already-committed, not-nilified packet also reads
+`true`), and nothing of source configs (a removed source reads `true` but
+`verifyPacket` would revert) — so before buying an FDC proof the worker must
+also check the Endpoint lifecycle and that the source is still configured.
 
 ## Code Conventions
 

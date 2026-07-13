@@ -35,7 +35,8 @@ contract MockReceiveUln302 {
         hashLookup[keccak256(_header)][_payloadHash][msg.sender] = Verification(true, _confirmations);
     }
 
-    // Simulates commitVerification/nilify consuming a stored vote.
+    // Simulates commitVerification consuming a stored vote. (nilify does not
+    // touch ULN votes; it only rewrites Endpoint payload-hash storage.)
     function consume(
         bytes32 _headerHash,
         bytes32 _payloadHash,

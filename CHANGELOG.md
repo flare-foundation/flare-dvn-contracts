@@ -21,14 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Forwards the `Relay` verification fee (`protocolFeeInWei`) via a
       `payable` `verifyPacket`, so a future non-zero fee cannot brick
       verification.
+    - A source config's `requiredConfirmations` is a floor: stronger proofs
+      are accepted and the proven value is forwarded to `ReceiveUln302`, so
+      OApps whose receive-ULN needs more than the floor can still be served.
+    - Guards submissions on the DVN's live `ReceiveUln302` vote: a submission
+      must create or strengthen the vote; a redundant or weaker one reverts
+      (`AlreadyVerified`), refunding the Relay fee, and an active vote can
+      never be downgraded. Re-verification stays possible after
+      `commitVerification` consumes the vote (the `nilify` recovery flow).
     - Records each verified packet key (`keccak256(headerHash, payloadHash)`)
-      in `hasEverVerified` as a permanent audit flag; duplicates are not
-      rejected on-chain so packets stay re-verifiable after EndpointV2
-      recovery flows (`nilify`). The off-chain worker's dedup probe is
-      `needsVerification(headerHash, payloadHash)`, which reads the live
-      `ReceiveUln302.hashLookup` vote (via the `IReceiveUlnLookup` projection)
-      so it correctly reports a re-verification as needed after a vote is
-      consumed — `hasEverVerified` must not be used as that signal.
+      in `hasEverVerified` as a permanent historical record. The off-chain worker's
+      dedup probe is
+      `needsVerification(headerHash, payloadHash, minConfirmations)`, which
+      reads the live `ReceiveUln302.hashLookup` vote (via the
+      `IReceiveUlnLookup` projection) and mirrors the on-chain guard —
+      `hasEverVerified` must not be used as that signal.
     - Governance: owner (governance multisig) is set via the constructor's
       `_initialOwner`; ownership transfer is two-step (`Ownable2Step`).
       `addSourceConfig` is timelocked via `OwnableWithTimelock` (ported from

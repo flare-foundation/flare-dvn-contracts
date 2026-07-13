@@ -111,22 +111,42 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         SourceConfig memory config = sourceConfigs[decodedHeader.srcEid];
         require(config.fdcSourceId != bytes32(0), SourceNotConfigured(decodedHeader.srcEid));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
-        require(_proof.data.requestBody.requiredConfirmations == config.requiredConfirmations, WrongConfirmations());
+        // The config value is a floor: the FDC attestation proves the source
+        // transaction had at least the requested confirmations, so a stronger
+        // proof is strictly better evidence and must not be rejected. The
+        // proven value is forwarded below, so an OApp whose receive-ULN
+        // requires more than the floor can still be served.
+        uint16 provenConfirmations = _proof.data.requestBody.requiredConfirmations;
+        require(
+            provenConfirmations >= config.requiredConfirmations,
+            WrongConfirmations(provenConfirmations, config.requiredConfirmations)
+        );
         require(packetSent.emitterAddress == config.sourceEndpointV2, WrongEmitter(packetSent.emitterAddress));
 
-        // Signal, not a lock: duplicates are harmless (ReceiveUln302.verify is
-        // idempotent per DVN) and re-verification must stay possible after
-        // EndpointV2 recovery flows (nilify), since ULN deletes DVN votes on
-        // commitVerification. This is a permanent "ever verified" flag, so it is
-        // NOT a valid active-vote signal; the worker skips submission via
-        // `needsVerification` (live ULN state), not this flag.
-        bytes32 key = keccak256(abi.encode(keccak256(packetHeader), payloadHash));
+        // No-downgrade guard on the LIVE ULN vote: ReceiveUln302.verify
+        // overwrites our slot, so a repeat submission may only create or
+        // strengthen the vote, never weaken it. Because commitVerification
+        // deletes the vote, `submitted` is false whenever re-verification is
+        // genuinely needed (e.g. the nilify recovery flow), and a redundant
+        // submission reverts as a whole — refunding the Relay fee — instead
+        // of paying for a no-op.
+        bytes32 headerHash = keccak256(packetHeader);
+        (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
+            headerHash,
+            payloadHash,
+            address(this)
+        );
+        require(!submitted || provenConfirmations > storedConfirmations, AlreadyVerified(storedConfirmations));
+
+        // Permanent historical record, never cleared; NOT an active-vote
+        // signal — the worker gates submissions on `needsVerification`.
+        bytes32 key = keccak256(abi.encode(headerHash, payloadHash));
         hasEverVerified[key] = true;
 
         IReceiveUlnE2(receiveUln302).verify(
             packetHeader,
             payloadHash,
-            uint64(config.requiredConfirmations)
+            uint64(provenConfirmations)
         );
 
         emit Verified(
@@ -242,7 +262,8 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     /// @inheritdoc IFdcVerifierDVN
     function needsVerification(
         bytes32 _headerHash,
-        bytes32 _payloadHash
+        bytes32 _payloadHash,
+        uint64 _minConfirmations
     )
         external view
         returns (bool)
@@ -250,12 +271,14 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         // Live ULN state: `submitted` is cleared when commitVerification
         // consumes the vote, so a re-verification (e.g. after nilify) reports
         // as needed again. Contrast `hasEverVerified`, which never clears.
-        (bool submitted, ) = IReceiveUlnLookup(receiveUln302).hashLookup(
+        // Mirrors the no-downgrade guard in `verifyPacket`: a vote weaker than
+        // `_minConfirmations` counts as needing a (stronger) submission.
+        (bool submitted, uint64 confirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             _headerHash,
             _payloadHash,
             address(this)
         );
-        return !submitted;
+        return !submitted || confirmations < _minConfirmations;
     }
 
     /**

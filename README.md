@@ -20,8 +20,8 @@ Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
 `FdcVerifierDVN` answers exactly one question: *does this FDC proof prove that
 this exact LayerZero packet was emitted by a configured source chain's
-Endpoint, to this chain, with that source's required confirmations?* If yes,
-it forwards to LayerZero's `ReceiveUln302`. Supported source chains are
+Endpoint, to this chain, with at least that source's required confirmations?*
+If yes, it forwards to LayerZero's `ReceiveUln302`. Supported source chains are
 configured per LayerZero endpoint id, so one contract per destination chain
 covers all inbound pathways. Everything else (source-side fee/job accounting,
 off-chain attestation and delivery) lives in other repositories.
