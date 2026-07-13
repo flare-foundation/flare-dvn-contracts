@@ -547,6 +547,92 @@ contract FdcVerifierDVNTest is Test {
         assertEq(sourceId, bytes32(0), "remove was delayed");
     }
 
+    function testStaleQueuedAddResurrectsRemovedSource() public {
+        // Executable documentation of an ACCEPTED risk (see the incident
+        // runbook in AGENTS.md): queue entries have no expiry or config
+        // generation, so a matured queued add survives a failed execution
+        // (EVM atomicity restores the deleted entry) and can resurrect a
+        // just-removed source with no fresh delay or approval. Operators must
+        // cancel queued calls for an EID before removing it.
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Queue an add for the ALREADY-configured EID; queueing skips the
+        // protected body, so no SourceAlreadyConfigured check runs here.
+        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
+            fdcSourceId: SOURCE_ID,
+            sourceEndpointV2: SOURCE_ENDPOINT,
+            requiredConfirmations: REQ_CONFS
+        });
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID, config));
+        dvn.addSourceConfig(SRC_EID, config);
+
+        // Matured execution fails while the EID exists — and the revert
+        // atomically restores the queue entry instead of consuming it.
+        vm.warp(start + TIMELOCK);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
+        );
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(
+            dvn.getExecuteTimelockedCallTimestamp(encodedCall),
+            start + TIMELOCK,
+            "failed execution consumed the queue entry"
+        );
+
+        // Incident: the owner removes the source. Anyone then replays the
+        // stale queued add and the source is back.
+        dvn.removeSourceConfig(SRC_EID);
+        vm.prank(address(0xBEEF));
+        dvn.executeTimelockedCall(encodedCall);
+
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        assertEq(sourceId, SOURCE_ID, "stale queued add did not resurrect the source");
+    }
+
+    function testQueuedAddSurvivesOwnershipRotation() public {
+        // Queue entries carry no proposer identity: a proposal queued by the
+        // previous owner remains executable by anyone after rotation, without
+        // the new owner's approval (runbook: cancel queued calls on rotation).
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
+        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+
+        address newOwner = address(0xA11CE);
+        dvn.transferOwnership(newOwner);
+        vm.prank(newOwner);
+        dvn.acceptOwnership();
+
+        vm.warp(start + TIMELOCK);
+        vm.prank(address(0xBEEF));
+        dvn.executeTimelockedCall(encodedCall);
+
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
+        assertEq(sourceId, SOURCE_ID, "inherited proposal not executable after rotation");
+    }
+
+    function testSupersededTimelockDurationCallsExecuteInAnyOrder() public {
+        // Two matured setTimelockDuration queues stay independently
+        // executable in arbitrary order — the superseded one can still be
+        // executed last (runbook: cancel superseded queues).
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory toTwoDays = abi.encodeCall(dvn.setTimelockDuration, (2 days));
+        bytes memory toThreeDays = abi.encodeCall(dvn.setTimelockDuration, (3 days));
+        dvn.setTimelockDuration(2 days); // queues
+        dvn.setTimelockDuration(3 days); // queues
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(toThreeDays);
+        assertEq(dvn.getTimelockDurationSeconds(), 3 days);
+
+        // The older, superseded intent still applies afterwards.
+        dvn.executeTimelockedCall(toTwoDays);
+        assertEq(dvn.getTimelockDurationSeconds(), 2 days, "superseded queue was not executable");
+    }
+
     // ── verifyPacket: happy path ──────────────────────────────────────────────
 
     function testVerifyPacketSuccess() public {
@@ -766,6 +852,57 @@ contract FdcVerifierDVNTest is Test {
 
         assertTrue(dvn.hasEverVerified(_keyOf(_defaultHeader(), payloadHash)));
         assertEq(uln.lastPayloadHash(), payloadHash);
+    }
+
+    function testVerifyPacketMessageLengthBoundaries() public {
+        // Word-boundary message lengths around the in-place tail hash: the
+        // hashed region must match keccak256(guid || message) exactly at each.
+        uint256[4] memory lengths = [uint256(1), 31, 32, 33];
+        for (uint256 i = 0; i < lengths.length; i++) {
+            bytes memory message = new bytes(lengths[i]);
+            for (uint256 j = 0; j < message.length; j++) {
+                message[j] = bytes1(uint8(0xA0 + j));
+            }
+            // Distinct nonce per iteration => distinct packet/vote slot.
+            bytes memory header = _header(1, NONCE + uint64(i) + 1, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
+            bytes32 payloadHash = _payloadHashOf(GUID, message);
+
+            dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, message)));
+
+            assertEq(uln.lastPayloadHash(), payloadHash, "payload hash mismatch at boundary");
+            assertEq(uln.lastHeader(), header, "header mismatch at boundary");
+        }
+    }
+
+    function testVerifyPacketLargeMessage() public {
+        // A representative large packet: the in-place hash must stay exact
+        // with no dependence on the tail's size or content pattern.
+        bytes memory message = new bytes(16_384);
+        for (uint256 i = 0; i < message.length; i++) {
+            message[i] = bytes1(uint8(i % 251));
+        }
+        bytes32 payloadHash = _payloadHashOf(GUID, message);
+
+        dvn.verifyPacket(_proofWithPayload(_encodedPayload(_defaultHeader(), GUID, message)));
+
+        assertEq(uln.lastPayloadHash(), payloadHash);
+        assertTrue(dvn.hasEverVerified(_keyOf(_defaultHeader(), payloadHash)));
+    }
+
+    function testFuzzVerifyPacketArbitraryTail(
+        bytes32 _guid,
+        bytes calldata _message
+    )
+        public
+    {
+        // Independent oracle: keccak256(guid || message) computed here, not
+        // via the contract's split.
+        bytes32 payloadHash = _payloadHashOf(_guid, _message);
+
+        dvn.verifyPacket(_proofWithPayload(_encodedPayload(_defaultHeader(), _guid, _message)));
+
+        assertEq(uln.lastPayloadHash(), payloadHash, "tail hash diverged from oracle");
+        assertEq(uln.lastHeader(), _defaultHeader(), "header bytes corrupted");
     }
 
     function testDistinctPacketsBothVerify() public {

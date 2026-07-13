@@ -179,7 +179,10 @@ coverage:
   before_script:
   - forge soldeer install
   script:
-  - forge coverage --report summary --report lcov
+  # The ULN integration suite compiles the real EndpointV2, which cannot build
+  # without via_ir; forge coverage disables via_ir, so skip that one file to
+  # keep accurate (non-IR) coverage instrumentation for the unit suites.
+  - forge coverage --skip FdcVerifierDVNUlnIntegration --report summary --report lcov
   # Captures the "% Lines" value from the forge summary "Total" row.
   coverage: '/^\| Total\s+\| (\d+\.\d+)%/'
   artifacts:

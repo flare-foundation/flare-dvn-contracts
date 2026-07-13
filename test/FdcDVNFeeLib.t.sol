@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, stdError} from "forge-std/Test.sol";
 
 import {FdcDVNFeeLib} from "../contracts/FdcDVNFeeLib.sol";
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
@@ -10,6 +10,7 @@ import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRe
 import {IFtsoV2} from "../contracts/userInterfaces/IFtsoV2.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {MockFtsoV2Payable} from "./utils/MockFtsoV2Payable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 
@@ -379,6 +380,73 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 0, address(0), "");
     }
 
+    function testSettingBoundsDoesNotRefreshPriceTimestamps() public {
+        (, uint64 gasAtBefore, , uint64 usdAtBefore) = feeLib.dstPrices(DST_EID);
+        uint64 srcAtBefore = feeLib.srcNativeUsdAt();
+
+        vm.warp(vm.getBlockTimestamp() + 100);
+        feeLib.setGasPriceBounds(DST_EID, 1, type(uint128).max);
+        feeLib.setDstNativeUsdBounds(DST_EID, 1, type(uint128).max);
+        feeLib.setSrcNativeUsdBounds(1, type(uint128).max);
+
+        (, uint64 gasAtAfter, , uint64 usdAtAfter) = feeLib.dstPrices(DST_EID);
+        assertEq(gasAtAfter, gasAtBefore, "gas timestamp refreshed by bounds");
+        assertEq(usdAtAfter, usdAtBefore, "dst usd timestamp refreshed by bounds");
+        assertEq(feeLib.srcNativeUsdAt(), srcAtBefore, "src usd timestamp refreshed by bounds");
+    }
+
+    function testBoundsChangeDoesNotReviveStalePrice() public {
+        // A stale price must stay stale even if bounds admitting it are set:
+        // staleness and bounds are independent gates.
+        vm.warp(vm.getBlockTimestamp() + MAX_PRICE_AGE + 1);
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei); // admits 5 gwei
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.StaleGasPrice.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testRemoveDstConfigRetainsBounds() public {
+        // Bounds deliberately survive removal, so a re-added EID's fresh
+        // pushes are constrained by the old bands until reset (fail-safe).
+        feeLib.setGasPriceBounds(DST_EID, 1 gwei, 100 gwei);
+        feeLib.removeDstConfig(DST_EID);
+
+        (uint128 min, uint128 max) = feeLib.gasPriceBounds(DST_EID);
+        assertEq(min, 1 gwei, "min band lost on remove");
+        assertEq(max, 100 gwei, "max band lost on remove");
+
+        feeLib.setDstConfig(DST_EID, _config());
+        vm.startPrank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.setGasPrice(DST_EID, 200 gwei);
+        feeLib.setGasPrice(DST_EID, 50 gwei); // within the retained band
+        vm.stopPrank();
+    }
+
+    function testDormantPushedPriceRejectedOnModeSwitch() public {
+        // FTSO mode is active for the source native; a compromised updater
+        // pre-positions a malicious dormant pushed value that FTSO reads mask.
+        _mockFtso(SRC_FEED_ID, SRC_USD, vm.getBlockTimestamp());
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+        vm.prank(UPDATER);
+        feeLib.setSrcNativeUsd(1); // dormant: absurd $1e-18 src native
+        feeLib.getFee(DST_EID, 2, address(0), ""); // FTSO path unaffected
+
+        // Recovery drill: install bounds BEFORE switching to pushed mode. The
+        // getFee recheck then rejects the dormant value immediately.
+        feeLib.setSrcNativeUsdBounds(0.001e18, 1e18);
+        feeLib.setSrcNativeFeedId(0);
+        vm.expectRevert(IFdcDVNFeeLib.PriceOutOfBounds.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // A fresh in-band push completes the recovery.
+        vm.prank(UPDATER);
+        feeLib.setSrcNativeUsd(SRC_USD);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
     // ── getFee: pushed-price mode ─────────────────────────────────────────────
 
     function testGetFeeMatchesFormula() public view {
@@ -502,6 +570,84 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), uint256(1) << 254);
     }
 
+    function testGetFeeRevertUnrepresentableQuotient() public {
+        // A compromised updater pushing extremes makes the mathematically
+        // correct quotient exceed uint256; Math.mulDiv reverts (fail-safe DoS,
+        // never a silent misprice) until sane prices or bounds are restored.
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = type(uint64).max;
+        feeLib.setDstConfig(DST_EID, config);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, type(uint128).max);
+        feeLib.setDstNativeUsd(DST_EID, type(uint128).max);
+        feeLib.setSrcNativeUsd(1);
+        vm.stopPrank();
+
+        vm.expectRevert(stdError.arithmeticError);
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    // Deterministic ceil-rounding vectors with hand-computed expectations, so a
+    // formula-ordering mistake cannot hide behind a test that mirrors the
+    // implementation's own staged math (unlike the fuzz oracle above).
+
+    function testGetFeeCeilVectorGasPath() public {
+        // costDst = 3 * 7 = 21; costSrc = ceil(21 * 5 / 13) = ceil(8.07) = 9;
+        // fee = ceil(9 * 10001 / 10000) = ceil(9.0009) = 10. Floor disabled.
+        // (Pure floor math would give 8 — the gap this vector guards.)
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 3;
+        config.multiplierBps = 10_001;
+        config.floorUsd = 0;
+        feeLib.setDstConfig(DST_EID, config);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 7);
+        feeLib.setDstNativeUsd(DST_EID, 5);
+        feeLib.setSrcNativeUsd(13);
+        vm.stopPrank();
+
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 10);
+    }
+
+    function testGetFeeCeilVectorDustCost() public {
+        // costDst = 1 * 1 = 1; costSrc = ceil(1 * 1 / 3e18) = 1 (dust rounds
+        // UP to one atomic unit, never to zero); fee = ceil(1 * 10001 / 10000)
+        // = 2; floor = ceil(1 * 1e18 / 3e18) = 1; max(2, 1) = 2.
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 1;
+        config.multiplierBps = 10_001;
+        config.floorUsd = 1;
+        feeLib.setDstConfig(DST_EID, config);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 1);
+        feeLib.setDstNativeUsd(DST_EID, 1);
+        feeLib.setSrcNativeUsd(3e18);
+        vm.stopPrank();
+
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 2);
+    }
+
+    function testGetFeeCeilVectorFloorPath() public {
+        // Same dust-cost gas path (fee = 2), but floorUsd = 10 dominates:
+        // floor = ceil(10 * 1e18 / 3e18) = ceil(3.33) = 4; max(2, 4) = 4.
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 1;
+        config.multiplierBps = 10_001;
+        config.floorUsd = 10;
+        feeLib.setDstConfig(DST_EID, config);
+
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 1);
+        feeLib.setDstNativeUsd(DST_EID, 1);
+        feeLib.setSrcNativeUsd(3e18);
+        vm.stopPrank();
+
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 4);
+    }
+
     // ── getFee: FTSO mode ─────────────────────────────────────────────────────
 
     function testGetFeeSrcPriceFromFtso() public {
@@ -522,6 +668,60 @@ contract FdcDVNFeeLibTest is Test {
 
         uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testGetFeeDstFtsoPriceNotBoundsChecked() public {
+        // Same exemption on the destination leg: an FTSO-fed dst native price
+        // bypasses dstNativeUsdBounds.
+        _mockFtso(DST_FEED_ID, DST_USD, block.timestamp);
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.dstNativeFeedId = DST_FEED_ID;
+        feeLib.setDstConfig(DST_EID, config);
+        feeLib.setDstNativeUsdBounds(DST_EID, 1e18, 2e18); // excludes DST_USD (2000e18)
+
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testFtsoViewProjectionStaticcallSemantics() public {
+        // A REAL contract with the production payable signature behind the
+        // registry — not a vm.mockCall stub — exercising the load-bearing
+        // assumption of the IFtsoV2 view projection: the zero-fee read path is
+        // state-free, so reading it via STATICCALL works.
+        MockFtsoV2Payable ftso = new MockFtsoV2Payable();
+        ftso.setFeed(SRC_USD, uint64(vm.getBlockTimestamp()));
+        _mockRegistryTo(address(ftso));
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        uint256 expected = uint256(GAS_UNITS) * GAS_PRICE * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+
+        // A positive fee becoming due makes the zero-value staticcall revert:
+        // quotes fail safe (availability loss), never a silent misprice.
+        ftso.setFeeWei(1);
+        vm.expectRevert(bytes("insufficient fee"));
+        feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // Operator recovery: switch the token to pushed pricing.
+        feeLib.setSrcNativeFeedId(0);
+        vm.prank(UPDATER);
+        feeLib.setSrcNativeUsd(SRC_USD);
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+    }
+
+    function testFtsoViewProjectionRevertsOnStateWritingFeed() public {
+        // The zero-fee guarantee covers state-free core feeds only: a feed
+        // implementation that writes state even at zero fee halts in static
+        // context, so quotes revert instead of committing the write.
+        MockFtsoV2Payable ftso = new MockFtsoV2Payable();
+        ftso.setFeed(SRC_USD, uint64(vm.getBlockTimestamp()));
+        ftso.setAlwaysWriteState(true);
+        _mockRegistryTo(address(ftso));
+        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
+
+        vm.expectRevert();
+        feeLib.getFee(DST_EID, 2, address(0), "");
+        assertEq(ftso.callCount(), 0, "state write survived a static read");
     }
 
     function testGetFeeBothPricesFromFtso() public {
@@ -599,6 +799,24 @@ contract FdcDVNFeeLibTest is Test {
 
     /// @dev Routes ContractRegistry's FtsoV2 lookup to a mock address and
     ///      mocks the feed read on it.
+    // Points the registry at a real deployed FTSO stand-in (only the registry
+    // lookup is mocked; the feed call itself executes real code).
+    function _mockRegistryTo(
+        address _ftso
+    )
+        internal
+    {
+        vm.etch(REGISTRY, hex"00");
+        vm.mockCall(
+            REGISTRY,
+            abi.encodeWithSelector(
+                IFlareContractRegistry.getContractAddressByHash.selector,
+                keccak256(abi.encode("FtsoV2"))
+            ),
+            abi.encode(_ftso)
+        );
+    }
+
     function _mockFtso(
         bytes21 _feedId,
         uint256 _valueWei,

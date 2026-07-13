@@ -62,9 +62,11 @@
     "killable",
     "LayerZero",
     "layerzerolabs",
+    "lifecycles",
     "lzReceive",
     "Merkle",
     "messagelib",
+    "misprice",
     "mispriced",
     "mispricing",
     "mload",
@@ -80,6 +82,7 @@
     "OFT",
     "onchain",
     "OpenZeppelin",
+    "parameterless",
     "payable",
     "payloadHash",
     "pnpm",
@@ -117,6 +120,7 @@
     "uint256",
     "Uln",
     "unconfigured",
+    "unrepresentable",
     "wei"
   ]
 }

@@ -36,8 +36,9 @@ forge test --mc <ContractName>
 # specific test function
 forge test --mt <testName>
 
-# coverage report (lcov)
-forge coverage --report lcov
+# coverage report (lcov); skips the ULN integration suite, whose real
+# EndpointV2 cannot compile without via_ir (coverage disables via_ir)
+pnpm coverage
 ```
 
 The default behavior for `forge test` is to only display a summary of passing

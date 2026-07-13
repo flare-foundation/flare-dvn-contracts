@@ -61,7 +61,9 @@ forge test
 forge test --match-contract <ContractName>     # e.g. FdcVerifierDVNTest
 forge test --match-test <testName>              # e.g. testVerifyPacketSuccess
 forge test -vvv --match-test <testName>
-forge coverage --report lcov
+pnpm coverage    # forge coverage; skips the ULN integration suite (its real
+                 # EndpointV2 cannot compile without via_ir, which coverage
+                 # disables)
 ```
 
 Verbosity can be increased with `-v`, `-vv`, `-vvv`, `-vvvv`, or `-vvvvv`.
@@ -140,6 +142,11 @@ contracts/
   utils/                   shared helpers (OwnableWithTimelock)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
 test/                      Foundry tests (<ContractName>.t.sol)
+  utils/                   mocks (Relay, ReceiveUln302, OApp, payable FTSO)
+  vendor/                  test-only vendored code (OpenZeppelin v4 Ownable,
+                           scope-remapped for the pinned LayerZero contracts
+                           so integration tests compile the real
+                           EndpointV2/ReceiveUln302)
 deployment/
   chain-config/            per-network deploy parameters (JSON)
   deploys/                 deployed contract addresses per network

@@ -87,7 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     records deployed addresses in `deployment/deploys/<network>.json`.
   - TypeScript toolchain for the deployment helpers (tsx, strict tsconfig,
     ESLint, Prettier — Prettier formats TypeScript only, not Solidity).
-  - Test suite (`test/FdcVerifierDVN.t.sol`, 100% line coverage) covering the
-    happy path, multi-source verification, source-config administration, fee
-    forwarding, idempotent re-verify, every validation revert, and fuzzed
-    header parsing.
+  - Test suite (100% line coverage) covering the happy path, multi-source
+    verification, source-config administration, fee forwarding, the
+    no-downgrade vote guard and re-verification lifecycle, every validation
+    revert, fuzzed header/tail parsing with an independent hash oracle,
+    hand-computed ceil-rounding vectors, bounds/staleness/mode-switch
+    lifecycles, and timelock queue lifecycles. An integration suite
+    (`test/FdcVerifierDVNUlnIntegration.t.sol`) runs verify -> commit ->
+    execute, nilify recovery, confirmation upgrades, and vote-survives-removal
+    against the real pinned `EndpointV2`/`ReceiveUln302` (via a test-only
+    scoped remapping of OpenZeppelin v4 `Ownable` for the LayerZero
+    dependencies), and the FTSO view projection is exercised against a real
+    payable-signature feed contract (staticcall semantics, fee fail-safe,
+    pushed-price recovery).

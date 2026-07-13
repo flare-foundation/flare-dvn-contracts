@@ -9,7 +9,7 @@
   "scripts": {
     "build": "forge build",
     "test": "forge test -vvv",
-    "coverage": "forge coverage --report lcov",
+    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --report lcov",
     "lint-sol": "pnpm lint-sol-contracts && pnpm lint-sol-test && pnpm lint-sol-deployment",
     "lint-sol-contracts": "solhint \"contracts/**/*.sol\"",
     "lint-sol-test": "solhint \"test/**/*.sol\"",
