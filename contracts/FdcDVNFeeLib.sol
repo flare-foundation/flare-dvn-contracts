@@ -74,8 +74,13 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         external
         onlyOwner
     {
+        // The multiplier is a margin, so it must be at least 1x (10000 bps);
+        // anything below that would quote a job under its modelled cost.
         require(
-            _dstEid != 0 && _config.gasUnits != 0 && _config.multiplierBps != 0 && _config.maxPriceAge != 0,
+            _dstEid != 0 &&
+            _config.gasUnits != 0 &&
+            _config.multiplierBps >= BPS_DENOMINATOR &&
+            _config.maxPriceAge != 0,
             InvalidConfig()
         );
         dstConfigs[_dstEid] = _config;

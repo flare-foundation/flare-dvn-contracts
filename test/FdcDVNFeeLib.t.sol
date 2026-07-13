@@ -115,10 +115,26 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
         feeLib.setDstConfig(DST_EID, config);
 
+        // A sub-1x multiplier (a discount) is also rejected.
+        config = _config();
+        config.multiplierBps = 9_999;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(DST_EID, config);
+
         config = _config();
         config.maxPriceAge = 0;
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
         feeLib.setDstConfig(DST_EID, config);
+    }
+
+    function testSetDstConfigAcceptsUnitMultiplier() public {
+        // Exactly 1x (10000 bps) is the minimum accepted margin.
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.multiplierBps = 10_000;
+        feeLib.setDstConfig(DST_EID, config);
+
+        (, , uint16 multiplierBps, , ) = feeLib.dstConfigs(DST_EID);
+        assertEq(multiplierBps, 10_000);
     }
 
     function testRemoveDstConfigDeletesConfigAndPrices() public {

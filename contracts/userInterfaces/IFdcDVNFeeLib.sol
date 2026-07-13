@@ -23,7 +23,8 @@ interface IFdcDVNFeeLib {
      *        fixed-cost coverage; converted to source native at quote time).
      * @param gasUnits Destination gas of one verification
      *        (`verifyPacket` + `commitVerification`).
-     * @param multiplierBps Margin multiplier in basis points (15000 = 1.5x).
+     * @param multiplierBps Margin multiplier in basis points (15000 = 1.5x);
+     *        must be >= 10000 (1x), i.e. a margin, never a discount.
      * @param maxPriceAge Maximum age of price inputs in seconds; older
      *        prices make quotes revert.
      * @param dstNativeFeedId FTSO feed id of the destination native token;
@@ -166,8 +167,8 @@ interface IFdcDVNFeeLib {
     error InvalidBounds();
 
     /**
-     * @notice Reverts when a destination config has a zero eid, gas units,
-     *         multiplier, or max price age.
+     * @notice Reverts when a destination config has a zero eid, gas units, or
+     *         max price age, or a multiplier below 10000 (1x).
      */
     error InvalidConfig();
 
@@ -189,7 +190,7 @@ interface IFdcDVNFeeLib {
     /**
      * @notice Sets (or updates) the pricing config for a destination chain.
      * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @param _config The configuration.
+     * @param _config The configuration. `multiplierBps` must be >= 10000 (1x).
      */
     function setDstConfig(
         uint32 _dstEid,

@@ -52,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       quoted at zero.
   - `FdcDVNFeeLib` — the pricing hook implementation (one instance per
     chain): `max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
-    floorUsd / srcUsd)` per destination, with native USD prices read live
+    floorUsd / srcUsd)` per destination (the multiplier is a margin and must
+    be >= 1x / 10000 bps), with native USD prices read live
     from FTSO where a feed id is configured (Flare chains; read through
     `IFtsoV2`, a view projection of the production payable interface,
     sound for zero-fee core feeds) or pushed by the updater role elsewhere;
