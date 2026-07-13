@@ -258,13 +258,17 @@ interface IFdcDVNFeeLib {
         external;
 
     /**
-     * @notice Removes a destination's pricing config and pushed prices;
-     *         quotes for it revert afterwards.
+     * @notice Removes a destination's pricing config and clears its pushed
+     *         price values; quotes for it revert afterwards.
      * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @dev Deliberately retains the destination's sanity bounds
-     *      (`gasPriceBounds`/`dstNativeUsdBounds`): re-adding the EID requires
-     *      fresh pushes, which are then constrained by the retained bands
-     *      (fail-safe). Reset the bounds explicitly if new bands are wanted.
+     * @dev Deliberately retains, across removal, both the destination's sanity
+     *      bounds (`gasPriceBounds`/`dstNativeUsdBounds`) and its price
+     *      observation high-water marks. Bounds retention means a re-added EID
+     *      is constrained by the old bands until reset. Watermark retention
+     *      means a delayed older observation in flight during the removal is
+     *      still rejected as non-monotonic after re-add, preserving the
+     *      "an older observation can never overwrite a newer one" guarantee.
+     *      Reset the bounds explicitly if new bands are wanted.
      */
     function removeDstConfig(
         uint32 _dstEid

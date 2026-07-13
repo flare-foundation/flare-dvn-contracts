@@ -370,9 +370,11 @@ multisig allows batching:
 4. only then switch the feed id to pushed mode (`setSrcNativeFeedId(0)` or a
    zero `dstNativeFeedId` in the destination config).
 
-Note `removeDstConfig` deletes a destination's config and pushed prices but
-deliberately **retains its bounds**, so a re-added EID is constrained by the
-old bands until they are explicitly reset.
+Note `removeDstConfig` deletes a destination's config and clears its pushed
+price values but deliberately **retains its bounds and its price observation
+high-water marks**: a re-added EID is constrained by the old bands until reset,
+and a delayed older observation in flight during the removal is still rejected
+as non-monotonic (removal cannot reopen the "older can't overwrite newer" door).
 
 ### Trust model
 

@@ -498,6 +498,30 @@ contract FdcDVNFeeLibTest is Test {
         vm.stopPrank();
     }
 
+    function testRemoveDstConfigRetainsObservationWatermark() public {
+        // Advance the gas-price observation past setUp's initial one.
+        uint64 high = _tick();
+        vm.prank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 6 gwei, high);
+
+        feeLib.removeDstConfig(DST_EID);
+        feeLib.setDstConfig(DST_EID, _config());
+
+        // A delayed observation older than the retained watermark is still
+        // rejected — removal must not reopen the monotonic door.
+        vm.prank(UPDATER);
+        vm.expectRevert(IFdcDVNFeeLib.NonMonotonicObservation.selector);
+        feeLib.setGasPrice(DST_EID, 1 gwei, high - 1);
+
+        // A genuinely newer observation is still accepted.
+        uint64 fresh = _tick();
+        vm.prank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 7 gwei, fresh);
+        (uint128 gasPriceWei, uint64 gasObservedAt, , ) = feeLib.dstPrices(DST_EID);
+        assertEq(gasPriceWei, 7 gwei);
+        assertEq(gasObservedAt, fresh);
+    }
+
     function testDormantPushedPriceRejectedOnModeSwitch() public {
         // FTSO mode is active for the source native; a compromised updater
         // pre-positions a malicious dormant pushed value that FTSO reads mask.
