@@ -229,6 +229,18 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   its staleness binds at quote time), or not strictly newer than the stored
   observation — so a mempool-delayed or reordered older observation (e.g.
   from a second updater key) can never overwrite a newer one.
+- **Ratio-coherence onboarding invariant:** the quote uses `dstUsd / srcUsd`,
+  which is only coherent when both USD legs are from the same market moment.
+  A production destination should price **both** the source and destination
+  native USD from FTSO (read live in the same block, coherent for free — the
+  shipped Flare deployment does this). If either leg is updater-pushed, the
+  two can briefly reflect different moments during a market move (one leg
+  updated, the other not yet), skewing the ratio until both catch up. Pushes
+  are individually fresh and monotonic (`observedAt`), but cross-leg
+  coherence is not enforced on-chain, so a pushed-USD destination accepts a
+  bounded skew and should run a tight push cadence with narrow bounds. An
+  atomic per-destination USD snapshot would enforce coherence on-chain; it is
+  deferred while the shipped deployment prices USD from FTSO.
 - Quotes revert on stale inputs (`maxPriceAge`, measured from `observedAt`,
   so a long-pending push cannot masquerade as fresh) or unconfigured
   destinations — a dead updater fails safe instead of quoting mispriced

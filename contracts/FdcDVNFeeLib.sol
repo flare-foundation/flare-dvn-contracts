@@ -28,6 +28,18 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *      would be mispriced and must not be added under the current model —
  *      it first requires generalising the conversion with explicit
  *      `10^srcDecimals / 10^dstDecimals` scaling.
+ * @dev Ratio-coherence invariant: the quote uses `dstUsd / srcUsd`, which is
+ *      only coherent when both USD legs describe the same market moment. Read
+ *      live from FTSO they are (same block), so a production destination
+ *      should price BOTH the source and destination native USD from FTSO.
+ *      When either leg is updater-pushed, the two legs can briefly reflect
+ *      different moments (one updated, the other not yet), skewing the ratio
+ *      within a market move until both catch up. Each push carries an
+ *      observation timestamp and is individually fresh/monotonic, but
+ *      cross-leg coherence is not enforced on-chain; a pushed-USD destination
+ *      accepts this bounded skew and should keep a tight push cadence and
+ *      narrow bounds. (An atomic per-destination USD snapshot would enforce
+ *      it on-chain — deferred while the shipped deployment uses FTSO.)
  */
 contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
