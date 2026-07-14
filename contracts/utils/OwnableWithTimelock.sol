@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {IOwnableWithTimelock} from "../userInterfaces/IOwnableWithTimelock.sol";
 
 /**
  * @title OwnableWithTimelock
- * @notice Ownable extension that timelocks selected owner calls using dedicated storage slot.
+ * @notice Ownable extension that timelocks selected owner calls using a dedicated storage slot.
+ * @dev Upgradeable: built on `Ownable2StepUpgradeable`; the concrete contract calls
+ *      `__Ownable_init` from its `initialize`. Its own state lives at a fixed ERC-7201 slot,
+ *      independent of the inherited namespaced storage.
  */
-abstract contract OwnableWithTimelock is Ownable2Step, IOwnableWithTimelock {
+abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTimelock {
 
     /// @custom:storage-location erc7201:utils.OwnableWithTimelock.State
     struct State {

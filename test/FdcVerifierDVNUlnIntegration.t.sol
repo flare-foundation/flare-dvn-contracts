@@ -4,6 +4,7 @@ pragma solidity ^0.8.27;
 import {Test} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {EndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/EndpointV2.sol";
@@ -57,7 +58,17 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         receiverB32 = bytes32(uint256(uint160(address(oapp))));
 
         relay = new MockRelay();
-        dvn = new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(this));
+        dvn = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    address(relay),
+                    address(uln),
+                    LOCAL_EID,
+                    address(this)
+                )
+            )
+        );
         dvn.addSourceConfig(
             SRC_EID,
             IFdcVerifierDVN.SourceConfig({

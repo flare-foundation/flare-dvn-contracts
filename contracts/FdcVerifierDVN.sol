@@ -6,7 +6,7 @@ import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {OwnableWithTimelock} from "./utils/OwnableWithTimelock.sol";
 import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
 import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
@@ -21,17 +21,21 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         a relayed mirror on a non-Flare chain), confirms the packet came
  *         from a configured source chain and its Endpoint, and hands it to
  *         LayerZero's `ReceiveUln302` so the message can be delivered.
- *         Verification trust reduces to the Flare validator set; the owner
- *         (governance) manages the per-source configs and the send-side wiring
- *         (fee lib, message-library allowlist, fee withdrawal, timelock).
- *         Adding a source is
- *         timelocked (it can weaken verification); removing one is immediate,
+ *         Verification trust reduces to the Flare validator set plus
+ *         governance's timelocked power to upgrade this verifier: it is a
+ *         UUPS implementation behind a proxy, so the owner (governance) can
+ *         replace the verification logic, but only through the same
+ *         `onlyOwnerWithTimelock` delay as config changes — never silently or
+ *         instantly. The owner also manages
+ *         the per-source configs and the send-side wiring (fee lib,
+ *         message-library allowlist, fee withdrawal, timelock). Adding a source
+ *         is timelocked (it can weaken verification); removing one is immediate,
  *         as it blocks new votes for that pathway. Removal is not a complete
  *         kill switch: a vote already stored in `ReceiveUln302` survives and
  *         can still be committed, so incident response must also rotate the
  *         affected OApps' receive-ULN config (see AGENTS.md).
  */
-contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
+contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock, UUPSUpgradeable {
     // Decoded LayerZero packet header; memory-only, so field order follows the
     // wire layout rather than storage packing.
     // solhint-disable-next-line gas-struct-packing
@@ -54,9 +58,14 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
-    IRelay public immutable relay;
-    address public immutable receiveUln302;
-    uint32 public immutable localEid;
+    // Upgradeable (UUPS): the values below are plain storage set in `initialize`,
+    // not immutables. Storage is append-only across upgrades — never reorder or
+    // remove these; add new state only at the end. The inherited bases
+    // (OwnableWithTimelock, UUPSUpgradeable) keep their own state at namespaced
+    // slots, so they do not collide with this sequential layout.
+    IRelay public relay;
+    address public receiveUln302;
+    uint32 public localEid;
 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
     mapping(bytes32 packetKey => bool everVerified) public hasEverVerified;
@@ -68,16 +77,23 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
         _;
     }
 
-    constructor(
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function initialize(
         address _relay,
         address _receiveUln302,
         uint32 _localEid,
         address _initialOwner
     )
-        Ownable(_initialOwner)
+        external
+        initializer
     {
         require(_relay != address(0) && _receiveUln302 != address(0), ZeroAddress());
         require(_localEid != 0, InvalidEid());
+        __Ownable_init(_initialOwner);
         relay = IRelay(_relay);
         receiveUln302 = _receiveUln302;
         localEid = _localEid;
@@ -284,6 +300,27 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     }
 
     /**
+     * @notice Upgrades the verifier implementation. Timelocked through the same
+     *         `onlyOwnerWithTimelock` path as source config: the owner queues
+     *         the call (publicly, via `CallTimelocked`) and anyone executes it
+     *         after the delay, or the owner cancels it. So the verification
+     *         logic can be changed only by governance, and only after a public
+     *         delay — never silently or instantly.
+     * @param _newImplementation The new implementation address.
+     * @param _data Optional post-upgrade initialization calldata.
+     */
+    function upgradeToAndCall(
+        address _newImplementation,
+        bytes memory _data
+    )
+        public payable
+        override
+        onlyOwnerWithTimelock
+    {
+        super.upgradeToAndCall(_newImplementation, _data);
+    }
+
+    /**
      * @notice Disabled: ownership can never be renounced.
      * @dev Governance is a permanent multisig, so an orphaned owner would
      *      brick source-config administration and the send-side fee lib wiring.
@@ -296,6 +333,15 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock {
     {
         revert RenounceDisabled();
     }
+
+    // UUPS authorization is enforced by `onlyOwnerWithTimelock` on
+    // `upgradeToAndCall` above; this hook is intentionally empty.
+    function _authorizeUpgrade(
+        address _newImplementation
+    )
+        internal
+        override
+    {}
 
     // Pricing is delegated to the owner-set fee lib so the model can evolve
     // (flat fee, pushed gas oracle, FTSO conversion) without redeploying the

@@ -38,17 +38,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       reads the live `ReceiveUln302.hashLookup` vote (via the
       `IReceiveUlnLookup` projection) and mirrors the on-chain guard —
       `hasEverVerified` must not be used as that signal.
-    - Governance: owner (governance multisig) is set via the constructor's
-      `_initialOwner`; ownership transfer is two-step (`Ownable2Step`).
-      `addSourceConfig` is timelocked via `OwnableWithTimelock` (ported from
-      flare-smart-accounts onto `Ownable2Step`; queue/execute/cancel, max
-      7 days, duration 0 disables); `removeSourceConfig` is deliberately
-      immediate and blocks new votes for a pathway (not a complete kill
-      switch — votes already stored in `ReceiveUln302` survive; see the
-      incident-response notes in AGENTS.md). Verification logic is
-      immutable. `renounceOwnership` reverts on both `FdcVerifierDVN` and
-      `FdcDVNFeeLib` — the permanent multisig can rotate via the two-step
-      transfer but can never orphan a contract.
+    - Upgradeable: `FdcVerifierDVN` is a UUPS implementation behind an
+      `ERC1967Proxy` (`FdcVerifierDVNProxy`), initialized via `initialize`
+      rather than a constructor. `upgradeToAndCall` is `onlyOwnerWithTimelock`,
+      so the verification logic can be replaced only by governance and only
+      after the public timelock delay — the address OApps configure stays
+      stable across fixes. Authenticity therefore trusts the Flare validator
+      set plus governance's timelocked upgrade authority. Storage is
+      append-only across upgrades.
+    - Governance: owner (governance multisig) is set via `initialize`'s
+      `_initialOwner`; ownership transfer is two-step
+      (`Ownable2StepUpgradeable`). `addSourceConfig` and `upgradeToAndCall` are
+      timelocked via `OwnableWithTimelock` (ported from flare-smart-accounts;
+      queue/execute/cancel, max 7 days, duration 0 disables);
+      `removeSourceConfig` is deliberately immediate and blocks new votes for a
+      pathway (not a complete kill switch — votes already stored in
+      `ReceiveUln302` survive; see the incident-response notes in AGENTS.md).
+      `renounceOwnership` reverts on both `FdcVerifierDVN` and `FdcDVNFeeLib` —
+      the permanent multisig can rotate via the two-step transfer but can never
+      orphan a contract.
     - Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the
       same address can be an OApp's send-config DVN; `assignJob` is
       restricted to allowlisted message libraries (`setMessageLib`), and

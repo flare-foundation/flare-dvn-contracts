@@ -4,6 +4,7 @@ pragma solidity ^0.8.27;
 import {Script, console2} from "forge-std/Script.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {FdcVerifierDVN} from "../../contracts/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../../contracts/FdcVerifierDVNProxy.sol";
 import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.sol";
 
 // solhint-disable no-console
@@ -33,12 +34,19 @@ contract DeployFdcVerifierDVN is Script {
 
         vm.startBroadcast();
 
-        // 1. Deploy with the deployer as owner to allow setup.
-        dvn = new FdcVerifierDVN(
-            relay,
-            receiveUln302,
-            localEid,
-            deployer
+        // 1. Deploy the implementation and a UUPS proxy that initializes it with
+        //    the deployer as owner to allow setup. The proxy is the DVN address.
+        address implementation = address(new FdcVerifierDVN());
+        dvn = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    implementation,
+                    relay,
+                    receiveUln302,
+                    localEid,
+                    deployer
+                )
+            )
         );
 
         // 2. Add the source configs (inbound pathways).

@@ -286,6 +286,22 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error NonZeroValue();
 
     /**
+     * @notice Initializes the proxy: sets the immutable-in-spirit deployment
+     *         parameters and the owner. Callable once (UUPS).
+     * @param _relay The Relay holding the FDC Merkle root on this chain.
+     * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
+     * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
+     * @param _initialOwner The initial owner (governance; deployer during setup).
+     */
+    function initialize(
+        address _relay,
+        address _receiveUln302,
+        uint32 _localEid,
+        address _initialOwner
+    )
+        external;
+
+    /**
      * @notice Verifies an FDC `EVMTransaction` proof of a source `PacketSent`
      *         log and forwards the packet to `ReceiveUln302`.
      * @param _proof FDC proof containing the attested transaction response.

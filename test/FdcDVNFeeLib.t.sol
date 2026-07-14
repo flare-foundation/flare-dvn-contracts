@@ -5,6 +5,7 @@ import {Test, stdError} from "forge-std/Test.sol";
 
 import {FdcDVNFeeLib} from "../contracts/FdcDVNFeeLib.sol";
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
 import {IFtsoV2} from "../contracts/userInterfaces/IFtsoV2.sol";
@@ -978,11 +979,16 @@ contract FdcDVNFeeLibTest is Test {
     // ── Integration with the DVN ──────────────────────────────────────────────
 
     function testDvnQuotesThroughFeeLib() public {
-        FdcVerifierDVN dvn = new FdcVerifierDVN(
-            address(new MockRelay()),
-            address(new MockReceiveUln302()),
-            40294,
-            address(this)
+        FdcVerifierDVN dvn = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    address(new MockRelay()),
+                    address(new MockReceiveUln302()),
+                    40294,
+                    address(this)
+                )
+            )
         );
         dvn.setFeeLib(address(feeLib));
 

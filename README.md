@@ -16,7 +16,8 @@ Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
 | Contract | Role |
 | --- | --- |
-| `FdcVerifierDVN.sol` | Deployed once per destination chain. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
+| `FdcVerifierDVN.sol` | Deployed once per destination chain, as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
+| `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's timelocked `upgradeToAndCall`. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per chain), set on the DVN via `setFeeLib`. |
 
 `FdcVerifierDVN`'s receive side answers exactly one question: *does this FDC

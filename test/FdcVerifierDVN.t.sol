@@ -4,11 +4,14 @@ pragma solidity ^0.8.27;
 import {Test} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
+import {FdcVerifierUpgradeMock} from "./utils/FdcVerifierUpgradeMock.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {MockSendLib} from "./utils/MockSendLib.sol";
@@ -43,6 +46,7 @@ contract FdcVerifierDVNTest is Test {
     uint256 private constant TIMELOCK = 1 days;
 
     FdcVerifierDVN private dvn;
+    FdcVerifierDVN private impl;
     MockRelay private relay;
     MockReceiveUln302 private uln;
     MockSendLib private sendLib;
@@ -63,39 +67,53 @@ contract FdcVerifierDVNTest is Test {
         relay = new MockRelay();
         uln = new MockReceiveUln302();
         sendLib = new MockSendLib();
-        dvn = new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(this));
+        impl = new FdcVerifierDVN();
+        dvn = FdcVerifierDVN(
+            address(new FdcVerifierDVNProxy(address(impl), address(relay), address(uln), LOCAL_EID, address(this)))
+        );
         dvn.addSourceConfig(SRC_EID, _sourceConfig());
     }
 
-    // ── Constructor ─────────────────────────────────────────────────────────
+    // ── Initialization (via proxy) ────────────────────────────────────────────
 
-    function testConstructorSetsState() public view {
+    function testInitializeSetsState() public view {
         assertEq(address(dvn.relay()), address(relay));
         assertEq(dvn.receiveUln302(), address(uln));
         assertEq(dvn.localEid(), LOCAL_EID);
         assertEq(dvn.owner(), address(this));
     }
 
-    function testConstructorRevertZeroRelay() public {
+    function testInitializeRevertZeroRelay() public {
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        new FdcVerifierDVN(address(0), address(uln), LOCAL_EID, address(this));
+        new FdcVerifierDVNProxy(address(impl), address(0), address(uln), LOCAL_EID, address(this));
     }
 
-    function testConstructorRevertZeroReceiveUln() public {
+    function testInitializeRevertZeroReceiveUln() public {
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        new FdcVerifierDVN(address(relay), address(0), LOCAL_EID, address(this));
+        new FdcVerifierDVNProxy(address(impl), address(relay), address(0), LOCAL_EID, address(this));
     }
 
-    function testConstructorRevertZeroLocalEid() public {
+    function testInitializeRevertZeroLocalEid() public {
         vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
-        new FdcVerifierDVN(address(relay), address(uln), 0, address(this));
+        new FdcVerifierDVNProxy(address(impl), address(relay), address(uln), 0, address(this));
     }
 
-    function testConstructorRevertZeroOwner() public {
+    function testInitializeRevertZeroOwner() public {
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0))
         );
-        new FdcVerifierDVN(address(relay), address(uln), LOCAL_EID, address(0));
+        new FdcVerifierDVNProxy(address(impl), address(relay), address(uln), LOCAL_EID, address(0));
+    }
+
+    function testImplementationCannotBeInitialized() public {
+        // The implementation disables initializers in its constructor.
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        impl.initialize(address(relay), address(uln), LOCAL_EID, address(this));
+    }
+
+    function testCannotReinitializeProxy() public {
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        dvn.initialize(address(relay), address(uln), LOCAL_EID, address(this));
     }
 
     function testOwnershipTransferTwoStep() public {
@@ -664,6 +682,46 @@ contract FdcVerifierDVNTest is Test {
         // The older, superseded intent still applies afterwards.
         dvn.executeTimelockedCall(toTwoDays);
         assertEq(dvn.getTimelockDurationSeconds(), 2 days, "superseded queue was not executable");
+    }
+
+    // ── Upgradeability (UUPS) ─────────────────────────────────────────────────
+
+    function testUpgradeImmediateWhenTimelockOff() public {
+        // Timelock duration is 0 by default, so the owner's upgrade applies at
+        // once. Storage (config, immutable-in-spirit params) must survive.
+        address v2 = address(new FdcVerifierUpgradeMock());
+        dvn.upgradeToAndCall(v2, "");
+
+        assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
+        assertEq(dvn.localEid(), LOCAL_EID, "localEid lost on upgrade");
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        assertEq(sourceId, SOURCE_ID, "source config lost on upgrade");
+    }
+
+    function testUpgradeIsTimelocked() public {
+        address v2 = address(new FdcVerifierUpgradeMock());
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Owner's call only queues; the implementation is unchanged.
+        bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, ""));
+        dvn.upgradeToAndCall(v2, "");
+        vm.expectRevert(); // version() doesn't exist on V1 yet
+        FdcVerifierUpgradeMock(address(dvn)).version();
+
+        // After the delay, anyone executes it and the upgrade lands.
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade not applied after delay");
+    }
+
+    function testUpgradeRevertNonOwner() public {
+        address v2 = address(new FdcVerifierUpgradeMock());
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.upgradeToAndCall(v2, "");
     }
 
     // ── verifyPacket: happy path ──────────────────────────────────────────────

@@ -27,12 +27,15 @@ it to LayerZero's `ReceiveUln302` for delivery.
 
 Supported source chains are configured per LayerZero endpoint id
 (`addSourceConfig`/`removeSourceConfig`), so one contract per destination
-chain covers all inbound
-pathways. The owner (governance multisig; `Ownable2Step` + timelock) only
-manages the per-source configs; verification logic is not upgradable or
-configurable.
+chain covers all inbound pathways. The owner (governance multisig, two-step +
+timelock) manages the per-source configs, the send-side wiring (fee lib,
+message-library allowlist, fee withdrawal), and the timelock. The verifier is
+a **UUPS-upgradeable** implementation behind a proxy: the verification logic
+can be replaced by governance, but only through the same timelocked path as
+config changes (see the trust model below).
 
-The off-chain worker and deployment live in other repositories.
+The off-chain worker lives in another repository; the deployment tooling is
+in this one (`deployment/`).
 
 ## Tech Stack
 
@@ -141,7 +144,8 @@ pnpm typecheck
 
 ```text
 contracts/
-  FdcVerifierDVN.sol       the DVN verifier implementation
+  FdcVerifierDVN.sol       the DVN verifier implementation (UUPS)
+  FdcVerifierDVNProxy.sol  the ERC1967/UUPS proxy (the address OApps configure)
   FdcDVNFeeLib.sol         the pricing hook implementation (push oracle + FTSO)
   utils/                   shared helpers (OwnableWithTimelock)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
@@ -297,16 +301,19 @@ following dvn-demo's `docs/gas-oracle-design.md`):
 
 ### Governance
 
-The owner is a governance multisig, set via the constructor's
-`_initialOwner`. Ownership transfer is two-step (`Ownable2Step`), and
-`OwnableWithTimelock` (ported from flare-smart-accounts; base swapped from
-`OwnableUpgradeable` to `Ownable2Step`) timelocks the security-sensitive
-admin call:
+The owner is a governance multisig, set via `initialize`'s `_initialOwner`.
+Ownership transfer is two-step (`Ownable2StepUpgradeable`), and
+`OwnableWithTimelock` (ported from flare-smart-accounts) timelocks the
+security-sensitive admin calls:
 
 - `addSourceConfig` is `onlyOwnerWithTimelock` — adding a source can weaken
   verification, so with a non-zero timelock duration the owner's call only
   queues (`CallTimelocked`), anyone executes it after the delay
   (`executeTimelockedCall`), and the owner can cancel.
+- `upgradeToAndCall` is `onlyOwnerWithTimelock` too — the verifier is a UUPS
+  proxy, and an implementation upgrade goes through the same queue/delay/execute
+  path, so the verification logic can only be replaced by governance after a
+  public delay.
 - `removeSourceConfig` is plain `onlyOwner` and deliberately immediate — it
   blocks **new** votes for a pathway and must act instantly in an incident.
   It is not a complete kill switch on its own (see Incident response below).
@@ -314,7 +321,10 @@ admin call:
   the timelock off (testnet mode). Deployments start at 0; governance sets a
   non-zero duration for mainnet.
 
-The verification logic itself is immutable.
+The verifier is upgradeable, so the verification logic is **not** immutable —
+but it is mutable only by governance and only after the timelock delay (see
+the trust model). Storage is append-only across upgrades: never reorder or
+remove existing state, add new state only at the end.
 
 ### Incident response
 
@@ -397,6 +407,19 @@ key are trusted in addition to the Flare validator set. The contract never
 trusts data decoded off-chain — it re-derives the header and payload hash from
 the FDC-attested event, so a faulty off-chain decode can only cause a revert,
 never a false verification.
+
+**Upgradeability is part of the trust model.** The verifier is a UUPS proxy,
+so verification authenticity trusts the Flare validator set (+ relayer/mirror)
+**and** governance's ability to replace the verifier logic — bounded to a
+governance-only, timelocked, publicly-visible upgrade (`upgradeToAndCall` is
+`onlyOwnerWithTimelock`), never a silent or instant change. This is a
+deliberate trade of "authenticity depends only on Flare consensus" for a
+stable, upgradeable address that OApps don't have to migrate off after a fix;
+it holds only under the permanent-trusted-governance model. The upgrade delay
+lives in the (mutable) implementation — an upgrade that already passed the
+timelock could in principle ship an implementation without it, but such an
+implementation could already forge, so the first malicious upgrade is the
+decisive event either way.
 
 ### Duplicate handling (live-vote guard; probe with `needsVerification`)
 
