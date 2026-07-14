@@ -27,6 +27,10 @@ interface IFdcDVNFeeLib {
      *        must be >= 10000 (1x), i.e. a margin, never a discount.
      * @param maxPriceAge Maximum age of price inputs in seconds; older
      *        prices make quotes revert.
+     * @param dstNativeDecimals Decimal places of the destination native token
+     *        (e.g. 18); used to scale the gas cost to source-native units, so
+     *        source and destination need not share the same decimals. Must be
+     *        1..36.
      * @param dstNativeFeedId FTSO feed id of the destination native token;
      *        zero means the price is updater-pushed instead.
      */
@@ -35,6 +39,7 @@ interface IFdcDVNFeeLib {
         uint64 gasUnits;
         uint16 multiplierBps;
         uint32 maxPriceAge;
+        uint8 dstNativeDecimals;
         bytes21 dstNativeFeedId;
     }
 
@@ -214,6 +219,13 @@ interface IFdcDVNFeeLib {
     error InvalidConfig();
 
     /**
+     * @notice Reverts when a native-decimals value is outside the supported
+     *         range (1..36) — for the source native at construction or a
+     *         destination native in `setDstConfig`.
+     */
+    error InvalidDecimals();
+
+    /**
      * @notice Reverts when the caller is not an allowed updater.
      */
     error OnlyUpdater();
@@ -248,6 +260,7 @@ interface IFdcDVNFeeLib {
 
     /**
      * @notice Sets (or updates) the pricing config for a destination chain.
+     *         `dstNativeDecimals` must be 1..36.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _config The configuration. `multiplierBps` must be >= 10000 (1x).
      */
@@ -414,6 +427,7 @@ interface IFdcDVNFeeLib {
             uint64 gasUnits,
             uint16 multiplierBps,
             uint32 maxPriceAge,
+            uint8 dstNativeDecimals,
             bytes21 dstNativeFeedId
         );
 
@@ -480,6 +494,13 @@ interface IFdcDVNFeeLib {
             uint128 min,
             uint128 max
         );
+
+    /**
+     * @notice Decimal places of the source (this chain's) native token, fixed
+     *         at construction and used to scale quotes into source-native
+     *         units.
+     */
+    function srcNativeDecimals() external view returns (uint8);
 
     /**
      * @notice The FTSO feed id of the source native token (zero when pushed).

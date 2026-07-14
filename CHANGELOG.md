@@ -78,7 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     enforced at push time and re-checked inside `getFee` against the current
     band (so tightening bounds during incident recovery rejects an already
     stored out-of-range value at once), cap the damage a compromised or buggy
-    updater key can do. FTSO-read prices are never bounds-checked.
+    updater key can do. FTSO-read prices are never bounds-checked. Native
+    token decimals are explicit — `srcNativeDecimals` fixed at construction,
+    `dstNativeDecimals` per destination (both 1..36) — so the quote scales by
+    `10^srcDecimals / 10^dstDecimals` and source/destination need not share
+    the same decimals (18/18 reduces to the plain USD ratio).
   - `IFdcVerifierDVN` public interface (extends `ILayerZeroDVN`; events,
     errors, getters) and the `IFdcDVNFeeLib` pricing interface under
     `contracts/userInterfaces`.

@@ -20,14 +20,14 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *         from FTSO via the ContractRegistry instead of being pushed. Quotes
  *         revert on stale inputs or unconfigured destinations, so a dead
  *         updater fails safe instead of quoting mispriced fees.
- * @dev Onboarding invariant: every source and destination native token must
- *      use 18-decimal accounting. The gas conversion treats destination wei
- *      as directly ratio-convertible to source wei, and the USD floor
- *      hardcodes `1e18`. All currently supported chains (Flare, Ethereum/
- *      Sepolia, Base) satisfy this. A native with a different decimal count
- *      would be mispriced and must not be added under the current model —
- *      it first requires generalising the conversion with explicit
- *      `10^srcDecimals / 10^dstDecimals` scaling.
+ * @dev Native decimals are explicit, so source and destination need not use
+ *      the same accounting: the source native's decimals are fixed at
+ *      construction (`srcNativeDecimals`) and each destination's are set in
+ *      its `DstConfig` (`dstNativeDecimals`). The conversion scales the gas
+ *      cost by `10^srcDecimals / 10^dstDecimals` and the USD floor by
+ *      `10^srcDecimals` (both 1..36). When both natives are 18-decimal — every
+ *      chain supported today (Flare, Ethereum/Sepolia, Base) — the factor is 1
+ *      and the math reduces to the plain USD-ratio conversion.
  * @dev Ratio-coherence invariant: the quote uses `dstUsd / srcUsd`, which is
  *      only coherent when both USD legs describe close to the same market
  *      moment. Two FTSO **core (block-latency) feeds** are: FTSOv2 maintains
@@ -60,6 +60,13 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
 
     uint256 public constant BPS_DENOMINATOR = 10000;
 
+    // Upper bound on native-token decimals, so 10**decimals stays bounded and
+    // typo'd config values are rejected. Covers every realistic native.
+    uint8 public constant MAX_NATIVE_DECIMALS = 36;
+
+    // Decimals of this (source) chain's native token, fixed at construction.
+    uint8 public immutable srcNativeDecimals;
+
     mapping(uint32 dstEid => DstConfig) public dstConfigs;
     mapping(uint32 dstEid => DstPrices) public dstPrices;
     mapping(address updater => bool allowed) public updaters;
@@ -82,10 +89,14 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     }
 
     constructor(
-        address _initialOwner
+        address _initialOwner,
+        uint8 _srcNativeDecimals
     )
         Ownable(_initialOwner)
-    {}
+    {
+        require(_srcNativeDecimals >= 1 && _srcNativeDecimals <= MAX_NATIVE_DECIMALS, InvalidDecimals());
+        srcNativeDecimals = _srcNativeDecimals;
+    }
 
     function setDstConfig(
         uint32 _dstEid,
@@ -102,6 +113,12 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
             _config.multiplierBps >= BPS_DENOMINATOR &&
             _config.maxPriceAge != 0,
             InvalidConfig()
+        );
+        // Nonzero so an unset (zero) field is caught rather than silently
+        // meaning "0 decimals".
+        require(
+            _config.dstNativeDecimals >= 1 && _config.dstNativeDecimals <= MAX_NATIVE_DECIMALS,
+            InvalidDecimals()
         );
         dstConfigs[_dstEid] = _config;
         emit DstConfigSet(_dstEid, _config);
@@ -270,12 +287,18 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         uint256 dstUsd = _dstUsdPrice(_dstEid, config, prices);
 
         // Round every division up so the quoted fee never dips below the
-        // modelled cost through repeated flooring.
+        // modelled cost through repeated flooring. Source and destination
+        // native tokens may use different decimals, so scale by
+        // 10^srcDecimals / 10^dstDecimals; when both are 18 the factor is 1
+        // and this reduces to the plain USD-ratio conversion.
+        uint256 srcScale = 10 ** srcNativeDecimals;
+        uint256 dstScale = 10 ** config.dstNativeDecimals;
         uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei;
         uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd, Math.Rounding.Ceil);
+        costSrcWei = Math.mulDiv(costSrcWei, srcScale, dstScale, Math.Rounding.Ceil);
         fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR, Math.Rounding.Ceil);
 
-        uint256 floorSrcWei = Math.mulDiv(config.floorUsd, 1e18, srcUsd, Math.Rounding.Ceil);
+        uint256 floorSrcWei = Math.mulDiv(config.floorUsd, srcScale, srcUsd, Math.Rounding.Ceil);
         if (fee < floorSrcWei) {
             fee = floorSrcWei;
         }

@@ -286,13 +286,14 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   size, and the DVN must not be advertised to OApps whose configured
   `maxMessageSize` exceeds the ceiling. Enforcement lives in the off-chain
   worker, not these contracts.
-- **18-decimal onboarding invariant**: the conversion assumes every source
-  and destination native token uses 18-decimal accounting — destination wei
-  convert directly to source wei and the USD floor hardcodes `1e18`. All
-  supported chains (Flare, Ethereum/Sepolia, Base) satisfy this. Onboarding a
-  chain whose native has a different decimal count would be mispriced; it must
-  not be added under the current model without first generalising the math
-  with explicit `10^srcDecimals / 10^dstDecimals` scaling.
+- **Native decimals are explicit** (source and destination need not match):
+  the source native's decimals are fixed at construction (`srcNativeDecimals`)
+  and each destination's in its config (`dstNativeDecimals`), both 1..36. The
+  gas cost scales by `10^srcDecimals / 10^dstDecimals` and the USD floor by
+  `10^srcDecimals`. All chains supported today (Flare, Ethereum/Sepolia, Base)
+  are 18-decimal, where the factor is 1 and the math is the plain USD ratio;
+  a different-decimal native is handled correctly rather than mispriced. Set
+  the decimals honestly per chain at onboarding.
 
 ### Governance
 

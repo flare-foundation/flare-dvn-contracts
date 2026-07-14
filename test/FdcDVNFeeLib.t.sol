@@ -43,7 +43,7 @@ contract FdcDVNFeeLibTest is Test {
         // Start at a realistic timestamp so age arithmetic behaves.
         vm.warp(1_000_000);
 
-        feeLib = new FdcDVNFeeLib(address(this));
+        feeLib = new FdcDVNFeeLib(address(this), 18);
         feeLib.setUpdater(UPDATER, true);
         feeLib.setDstConfig(DST_EID, _config());
 
@@ -64,7 +64,20 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0))
         );
-        new FdcDVNFeeLib(address(0));
+        new FdcDVNFeeLib(address(0), 18);
+    }
+
+    function testConstructorSetsSrcNativeDecimals() public {
+        FdcDVNFeeLib lib = new FdcDVNFeeLib(address(this), 8);
+        assertEq(lib.srcNativeDecimals(), 8);
+    }
+
+    function testConstructorRevertBadSrcDecimals() public {
+        vm.expectRevert(IFdcDVNFeeLib.InvalidDecimals.selector);
+        new FdcDVNFeeLib(address(this), 0);
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidDecimals.selector);
+        new FdcDVNFeeLib(address(this), 37);
     }
 
     function testRenounceOwnershipDisabled() public {
@@ -89,7 +102,7 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
         feeLib.setDstConfig(DST_EID, config);
 
-        (, uint64 gasUnits, , , ) = feeLib.dstConfigs(DST_EID);
+        (, uint64 gasUnits, , , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(gasUnits, 500_000);
     }
 
@@ -134,7 +147,7 @@ contract FdcDVNFeeLibTest is Test {
         config.multiplierBps = 10_000;
         feeLib.setDstConfig(DST_EID, config);
 
-        (, , uint16 multiplierBps, , ) = feeLib.dstConfigs(DST_EID);
+        (, , uint16 multiplierBps, , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(multiplierBps, 10_000);
     }
 
@@ -143,7 +156,7 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
         feeLib.removeDstConfig(DST_EID);
 
-        (, uint64 gasUnits, , , ) = feeLib.dstConfigs(DST_EID);
+        (, uint64 gasUnits, , , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(gasUnits, 0, "config not deleted");
         (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
         assertEq(gasPriceWei, 0, "prices not deleted");
@@ -784,6 +797,64 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 4);
     }
 
+    // ── getFee: differing native decimals ─────────────────────────────────────
+
+    function testSetDstConfigRevertBadDecimals() public {
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+
+        config.dstNativeDecimals = 0;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidDecimals.selector);
+        feeLib.setDstConfig(DST_EID, config);
+
+        config.dstNativeDecimals = 37;
+        vm.expectRevert(IFdcDVNFeeLib.InvalidDecimals.selector);
+        feeLib.setDstConfig(DST_EID, config);
+    }
+
+    function testGetFeeScalesForDstDecimals() public {
+        // src=18 (setUp lib), dst native has 8 decimals. costDst=1 (dst atomic),
+        // ratio dstUsd/srcUsd=1, then scale 10^18/10^8 = 10^10. floor 0.
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 1;
+        config.multiplierBps = 10_000;
+        config.floorUsd = 0;
+        config.dstNativeDecimals = 8;
+        feeLib.setDstConfig(DST_EID, config);
+
+        uint64 observedAt = _tick();
+        vm.startPrank(UPDATER);
+        feeLib.setGasPrice(DST_EID, 1, observedAt);
+        feeLib.setDstNativeUsd(DST_EID, 1, observedAt);
+        feeLib.setSrcNativeUsd(1, observedAt);
+        vm.stopPrank();
+
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), 1e10);
+    }
+
+    function testGetFeeScalesForSrcDecimals() public {
+        // A separate lib whose source native has 6 decimals; dst also 6, so the
+        // gas ratio factor is 1, but the USD floor scales by 10^6: floorUsd=1
+        // (1e-18 USD) at srcUsd=1 (1e-18 USD/token) is one src token = 1e6.
+        FdcDVNFeeLib lib6 = new FdcDVNFeeLib(address(this), 6);
+        lib6.setUpdater(UPDATER, true);
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.gasUnits = 1;
+        config.multiplierBps = 10_000;
+        config.floorUsd = 1;
+        config.dstNativeDecimals = 6;
+        lib6.setDstConfig(DST_EID, config);
+
+        uint64 observedAt = _now();
+        vm.startPrank(UPDATER);
+        lib6.setGasPrice(DST_EID, 1, observedAt);
+        lib6.setDstNativeUsd(DST_EID, 1, observedAt);
+        lib6.setSrcNativeUsd(1, observedAt);
+        vm.stopPrank();
+
+        // gas path: mulDiv(1,1,1)=1, scale 10^6/10^6=1 -> 1; floor 10^6 dominates.
+        assertEq(lib6.getFee(DST_EID, 2, address(0), ""), 1e6);
+    }
+
     // ── getFee: FTSO mode ─────────────────────────────────────────────────────
 
     function testGetFeeSrcPriceFromFtso() public {
@@ -929,6 +1000,7 @@ contract FdcDVNFeeLibTest is Test {
                 gasUnits: GAS_UNITS,
                 multiplierBps: MULTIPLIER_BPS,
                 maxPriceAge: MAX_PRICE_AGE,
+                dstNativeDecimals: 18,
                 dstNativeFeedId: bytes21(0)
             });
     }
