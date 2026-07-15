@@ -163,7 +163,7 @@ foundry.toml               Foundry + Soldeer config
 remappings.txt             dependency import remappings
 soldeer.lock               pinned Solidity dependencies
 .solhint.json              Solidity linter config
-.gitlab-ci.yml             CI pipeline (lint, typecheck, test, coverage)
+.gitlab-ci.yml             CI pipeline (lint, typecheck, test, coverage, upgrade-safety)
 ```
 
 Public interfaces live in `contracts/userInterfaces/` with an `I` prefix and
@@ -324,7 +324,15 @@ security-sensitive admin calls:
 The verifier is upgradeable, so the verification logic is **not** immutable —
 but it is mutable only by governance and only after the timelock delay (see
 the trust model). Storage is append-only across upgrades: never reorder or
-remove existing state, add new state only at the end.
+remove existing state, add new state only at the end. A CI job
+(`validate-upgrade`) runs the OpenZeppelin upgrade-safety validator over the
+compiled implementation and blocks on failure. Pre-deployment it checks the
+present-version properties (constructor/initializer hazards, unsafe operations,
+UUPS shape); once the first implementation is deployed it also gains a
+`--requireReference` storage-layout diff against the frozen deployed build-info. The ERC-7201 namespaced slots (the timelock, and any
+future module) are invisible to storage-layout tooling, so
+`test/StorageNamespaces.t.sol` separately asserts each slot derives from its
+documented id and does not collide with another namespace or the proxy slots.
 
 ### Incident response
 

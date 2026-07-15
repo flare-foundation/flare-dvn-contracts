@@ -1,6 +1,8 @@
 # Foundry
 artifacts/
+artifacts-upgrades/
 cache/
+cache-upgrades/
 broadcast/
 dependencies/
 forge-deploy-output.txt

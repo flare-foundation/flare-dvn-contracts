@@ -1,2 +1,15 @@
+# pnpm install/build-script (lifecycle) policy: no dependency install scripts.
+# This denies each package's INSTALL script; it does NOT prevent packaged native
+# binaries from loading at runtime.
+#   - esbuild: its platform executable is delivered as an optional dependency, so
+#     the postinstall is unnecessary; the build-node-modules CI job runs a tsx
+#     smoke test so this assumption fails closed if it ever stops holding.
+#   - keccak/secp256k1 (transitive via @openzeppelin/upgrades-core): a compatible
+#     prebuild may still load, and the bundled JS fallback is used otherwise, so
+#     the upgrade-safety validator needs no native build or C++ toolchain.
+# Scoped to the resolved versions so a bump re-triggers this review; omitting an
+# entry makes a pnpm 11 install fail (unapproved build script).
 allowBuilds:
-  esbuild: true
+  "esbuild@0.28.1": false
+  "keccak@3.0.4": false
+  "secp256k1@4.0.4": false

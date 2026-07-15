@@ -90,6 +90,7 @@
     "pragma",
     "Reentrancy",
     "reentrancy",
+    "reinitializer",
     "relayer",
     "remappings",
     "rematerialize",

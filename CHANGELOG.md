@@ -98,7 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `cancun`).
   - `solhint` configuration and lint scripts.
   - GitLab CI pipeline (lint, typecheck, format check, test, coverage,
-    security scanners).
+    security scanners, upgrade-safety validation).
+  - Upgrade-safety tooling: a dedicated `upgrade_validation` Foundry profile
+    emits build-info consumed by the OpenZeppelin `upgrades-core` validator
+    (`pnpm validate-upgrade`), and `test/StorageNamespaces.t.sol` pins each
+    ERC-7201 namespace slot to its documented id. The validator job blocks on
+    failure; once the first implementation is deployed it also gains a
+    storage-layout diff against the frozen deployed build-info.
   - Deployment tooling in the flare-smart-accounts style: per-network
     chain-config JSONs, a forge deploy script that deploys and wires the DVN
     (source configs, send-lib allowlist, timelock, governance handover), a

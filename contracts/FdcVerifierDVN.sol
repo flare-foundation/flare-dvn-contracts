@@ -77,6 +77,11 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock, UUPSUpgradeable
         _;
     }
 
+    /// @dev The implementation is never initialized directly; the constructor only
+    ///      disables initializers so the logic contract cannot be taken over. The
+    ///      upgrade-safety validator flags any constructor, so the intent is waived
+    ///      here (`testImplementationCannotBeInitialized` proves the disable holds).
+    /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }

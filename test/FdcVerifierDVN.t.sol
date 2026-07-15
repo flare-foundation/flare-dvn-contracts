@@ -6,6 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
 import {FdcVerifierUpgradeMock} from "./utils/FdcVerifierUpgradeMock.sol";
+import {FdcVerifierDVNHarness} from "./utils/FdcVerifierDVNHarness.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
@@ -109,6 +110,15 @@ contract FdcVerifierDVNTest is Test {
         // The implementation disables initializers in its constructor.
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         impl.initialize(address(relay), address(uln), LOCAL_EID, address(this));
+    }
+
+    function testImplementationInitializerLockedAtMax() public {
+        // _disableInitializers() locks the version at the maximum, which blocks
+        // every initializer and reinitializer — stronger than only proving that
+        // initialize() reverts. The validator waives the constructor, so this is
+        // the check that the lock actually holds.
+        FdcVerifierDVNHarness harness = new FdcVerifierDVNHarness();
+        assertEq(harness.initializedVersion(), type(uint64).max, "implementation not locked at max version");
     }
 
     function testCannotReinitializeProxy() public {
@@ -722,6 +732,36 @@ contract FdcVerifierDVNTest is Test {
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
         dvn.upgradeToAndCall(v2, "");
+    }
+
+    function testUpgradeExecuteRevertsBeforeDelay() public {
+        address v2 = address(new FdcVerifierUpgradeMock());
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Owner queues the upgrade; executing it before the delay elapses reverts.
+        bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, ""));
+        dvn.upgradeToAndCall(v2, "");
+        vm.expectRevert(IOwnableWithTimelock.TimelockNotAllowedYet.selector);
+        dvn.executeTimelockedCall(encodedCall);
+    }
+
+    function testUpgradeExecutesOnlyQueuedImplementation() public {
+        address queued = address(new FdcVerifierUpgradeMock());
+        address other = address(new FdcVerifierUpgradeMock());
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Queue an upgrade to `queued`, then after the delay try to execute a
+        // different implementation. Only the exact queued calldata was recorded,
+        // so the substitute reverts and the queued one still applies.
+        dvn.upgradeToAndCall(queued, "");
+        vm.warp(start + TIMELOCK);
+
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.executeTimelockedCall(abi.encodeCall(dvn.upgradeToAndCall, (other, "")));
+
+        dvn.executeTimelockedCall(abi.encodeCall(dvn.upgradeToAndCall, (queued, "")));
+        assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "queued upgrade did not apply");
     }
 
     // ── verifyPacket: happy path ──────────────────────────────────────────────

@@ -58,6 +58,11 @@ and failing tests. To show more information change the verbosity level with the
   ESLint and formatted with Prettier, and type-checked with `tsc`.
 - **Spelling** across contracts, tests, deployment scripts, and docs is
   checked with `cspell`.
+- **Upgrade safety** — the verifier is a UUPS proxy, so its storage layout must
+  stay append-only. The OpenZeppelin `upgrades-core` validator checks the
+  compiled implementation and blocks on failure. Once the first implementation
+  is deployed it also gains a storage-layout diff against the frozen deployed
+  build-info.
 
 ```bash
 # Solidity (solhint)
@@ -73,6 +78,10 @@ pnpm typecheck            # tsc --noEmit
 
 # Spelling
 pnpm spellcheck           # cspell; add legit new words to .vscode/cspell.json
+
+# Upgrade safety
+pnpm build:upgrade-info   # emit build-info for the validator
+pnpm validate-upgrade     # OpenZeppelin upgrade-safety check
 ```
 
 Warnings are acceptable; lint **errors** must be resolved before a merge

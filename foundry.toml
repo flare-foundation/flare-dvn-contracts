@@ -16,6 +16,15 @@ fs_permissions = [
 ]
 via_ir = true
 
+# Isolated build for the upgrade-safety validator: emits full build-info and
+# per-contract storage layout into dedicated dirs so it never disturbs the main
+# artifacts/cache. Inherits solc/optimizer/evm settings from the default profile.
+[profile.upgrade_validation]
+out = "artifacts-upgrades"
+cache_path = "cache-upgrades"
+build_info = true
+extra_output = ["storageLayout"]
+
 [dependencies]
 forge-std = "1.16.2"
 flare-periphery = "0.1.52"

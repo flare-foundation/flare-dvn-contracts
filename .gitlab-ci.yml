@@ -20,7 +20,9 @@ stages:
 .partials:
   cache-nodejs:
     key:
-      files: [ pnpm-lock.yaml ]
+      # pnpm-workspace.yaml governs build-script permissions, so a change to it
+      # must not reuse node_modules prepared under the previous policy.
+      files: [ pnpm-lock.yaml, pnpm-workspace.yaml ]
     paths:
     - node_modules/
     policy: pull
@@ -57,9 +59,15 @@ build-node-modules:
   script:
   - corepack enable pnpm
   - pnpm install --frozen-lockfile
+  # Fail closed: install scripts are denied (pnpm-workspace.yaml), so prove
+  # tsx/esbuild still transpiles via its optional platform dependency rather than
+  # its postinstall. Breaks the build if that assumption ever stops holding.
+  - 'pnpm exec tsx --eval "const value: number = 1"'
   cache:
+  # Key must match the pull-only .partials.cache-nodejs used by the other jobs,
+  # including pnpm-workspace.yaml so a build-permission change invalidates it.
   - key:
-      files: [ pnpm-lock.yaml ]
+      files: [ pnpm-lock.yaml, pnpm-workspace.yaml ]
     paths:
     - node_modules/
     policy: pull-push
@@ -147,6 +155,51 @@ spellcheck:
   script:
   - corepack enable pnpm
   - pnpm spellcheck
+
+
+##
+## UPGRADE SAFETY
+##
+
+# Builds the isolated upgrade-validation profile (full build-info + storage
+# layout) and hands it to the validator job as an artifact. A clean build (not
+# just --force) is required: the validator needs a full compilation and rejects
+# a directory that also holds stale build-info from earlier runs.
+upgrade-build-info:
+  stage: lint
+  image: flarefoundation/foundry-custom:latest
+  tags: [ flarenetwork-md ]
+  timeout: 10 minutes
+  needs: []
+  variables:
+    FOUNDRY_PROFILE: upgrade_validation
+  before_script:
+  - forge soldeer install
+  script:
+  - forge clean
+  - forge build
+  artifacts:
+    expire_in: 1 day
+    paths:
+    - artifacts-upgrades/build-info/
+
+# Blocking: runs the referenceless upgrade-safety checks
+# (constructor/initializer/unsafe ops, UUPS shape, annotated namespace schemas),
+# which are deterministic and meaningful pre-deployment. Once the first
+# implementation is live, add --requireReference against the frozen deployed
+# build-info to also gate storage-layout compatibility.
+validate-upgrade:
+  stage: lint
+  image: node:24
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  - job: upgrade-build-info
+    artifacts: true
+  cache: [ !reference [.partials, cache-nodejs] ]
+  script:
+  - corepack enable pnpm
+  - pnpm validate-upgrade
 
 
 ##
