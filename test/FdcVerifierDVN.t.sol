@@ -9,6 +9,7 @@ import {FdcVerifierUpgradeMock} from "./utils/FdcVerifierUpgradeMock.sol";
 import {FdcVerifierDVNHarness} from "./utils/FdcVerifierDVNHarness.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
+import {IPausableWithRoles} from "../contracts/userInterfaces/IPausableWithRoles.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -762,6 +763,97 @@ contract FdcVerifierDVNTest is Test {
 
         dvn.executeTimelockedCall(abi.encodeCall(dvn.upgradeToAndCall, (queued, "")));
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "queued upgrade did not apply");
+    }
+
+    // ── Pausing ───────────────────────────────────────────────────────────────
+
+    function testPauseBlocksVerifyPacket() public {
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+        assertTrue(dvn.isPaused(), "not paused");
+
+        // Reverts on the pause guard, before any Relay interaction.
+        IEVMTransaction.Proof memory proof = _validProof();
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.verifyPacket(proof);
+    }
+
+    function testUnpauseRestoresVerifyPacket() public {
+        dvn.addPausers(_one(address(this)));
+        dvn.addUnpausers(_one(address(this)));
+        dvn.pause();
+        dvn.unpause();
+        assertFalse(dvn.isPaused(), "still paused");
+
+        dvn.verifyPacket(_validProof());
+        assertTrue(dvn.hasEverVerified(_defaultKey()), "verify did not resume after unpause");
+    }
+
+    function testPauseRevertNonPauser() public {
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotPauser.selector, address(this)));
+        dvn.pause();
+    }
+
+    function testUnpauseRevertNonUnpauser() public {
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotUnpauser.selector, address(this)));
+        dvn.unpause();
+    }
+
+    function testAddRemovePausers() public {
+        address pauser = makeAddr("pauser");
+        dvn.addPausers(_one(pauser));
+        assertTrue(dvn.isPauser(pauser), "pauser not added");
+        assertEq(dvn.getPausers().length, 1, "getPausers wrong length");
+
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.PauserAlreadyAdded.selector, pauser));
+        dvn.addPausers(_one(pauser));
+
+        dvn.removePausers(_one(pauser));
+        assertFalse(dvn.isPauser(pauser), "pauser not removed");
+
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotPauser.selector, pauser));
+        dvn.removePausers(_one(pauser));
+    }
+
+    function testAddPausersRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF)));
+        dvn.addPausers(_one(address(0xBEEF)));
+    }
+
+    function testPauseUnpauseImmediateEvenWithTimelock() public {
+        // Role management is timelocked, but pause/unpause themselves are not:
+        // an incident responder must act without waiting for the delay.
+        dvn.addPausers(_one(address(this)));
+        dvn.addUnpausers(_one(address(this)));
+        dvn.setTimelockDuration(TIMELOCK);
+
+        dvn.pause();
+        assertTrue(dvn.isPaused(), "pause was delayed by the timelock");
+        dvn.unpause();
+        assertFalse(dvn.isPaused(), "unpause was delayed by the timelock");
+    }
+
+    function testAddPausersIsTimelocked() public {
+        address pauser = makeAddr("pauser");
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Owner's call only queues; the role is not granted yet.
+        bytes memory encodedCall = abi.encodeCall(dvn.addPausers, (_one(pauser)));
+        dvn.addPausers(_one(pauser));
+        assertFalse(dvn.isPauser(pauser), "pauser granted before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertTrue(dvn.isPauser(pauser), "pauser not granted after the delay");
+    }
+
+    function _one(address _account) private pure returns (address[] memory arr) {
+        arr = new address[](1);
+        arr[0] = _account;
     }
 
     // ── verifyPacket: happy path ──────────────────────────────────────────────

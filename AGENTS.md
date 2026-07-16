@@ -147,7 +147,7 @@ contracts/
   FdcVerifierDVN.sol       the DVN verifier implementation (UUPS)
   FdcVerifierDVNProxy.sol  the ERC1967/UUPS proxy (the address OApps configure)
   FdcDVNFeeLib.sol         the pricing hook implementation (push oracle + FTSO)
-  utils/                   shared helpers (OwnableWithTimelock)
+  utils/                   shared helpers (OwnableWithTimelock, PausableWithRoles)
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
 test/                      Foundry tests (<ContractName>.t.sol)
   utils/                   mocks (Relay, ReceiveUln302, OApp, payable FTSO)
@@ -303,7 +303,7 @@ following dvn-demo's `docs/gas-oracle-design.md`):
 
 The owner is a governance multisig, set via `initialize`'s `_initialOwner`.
 Ownership transfer is two-step (`Ownable2StepUpgradeable`), and
-`OwnableWithTimelock` (ported from flare-smart-accounts) timelocks the
+`OwnableWithTimelock` (adapted from flare-smart-accounts) timelocks the
 security-sensitive admin calls:
 
 - `addSourceConfig` is `onlyOwnerWithTimelock` — adding a source can weaken
@@ -320,6 +320,13 @@ security-sensitive admin calls:
 - `setTimelockDuration` (max 7 days) is itself timelocked; duration 0 turns
   the timelock off (testnet mode). Deployments start at 0; governance sets a
   non-zero duration for mainnet.
+- The pause switch (`PausableWithRoles`, also adapted from flare-smart-accounts)
+  is the fast circuit breaker for the receive side: `pause`/`unpause` are
+  **immediate** and role-gated — a pauser halts `verifyPacket` at once, an
+  unpauser lifts it — while managing the pauser/unpauser sets
+  (`addPausers`/`removePausers`/`addUnpausers`/`removeUnpausers`) is
+  `onlyOwnerWithTimelock`. Pausing blocks `verifyPacket` before the Relay fee is
+  spent; the send side is unaffected (stop it granularly via `setMessageLib`).
 
 The verifier is upgradeable, so the verification logic is **not** immutable —
 but it is mutable only by governance and only after the timelock delay (see
@@ -329,12 +336,21 @@ remove existing state, add new state only at the end. A CI job
 compiled implementation and blocks on failure. Pre-deployment it checks the
 present-version properties (constructor/initializer hazards, unsafe operations,
 UUPS shape); once the first implementation is deployed it also gains a
-`--requireReference` storage-layout diff against the frozen deployed build-info. The ERC-7201 namespaced slots (the timelock, and any
-future module) are invisible to storage-layout tooling, so
-`test/StorageNamespaces.t.sol` separately asserts each slot derives from its
-documented id and does not collide with another namespace or the proxy slots.
+`--requireReference` storage-layout diff against the frozen deployed build-info.
+The ERC-7201 namespaced slots (the timelock and the pause state) are invisible
+to storage-layout tooling, so `test/StorageNamespaces.t.sol` separately asserts
+each accessor slot derives from its documented id, is pairwise distinct, and
+does not collide with the proxy slots.
 
 ### Incident response
+
+The fastest, broadest halt is the **pause switch**: any pauser can `pause()` to
+block all new `verifyPacket` calls at once — before any Relay fee is spent and
+without waiting for the timelock — to stop the bleeding while a fix or a
+targeted `removeSourceConfig` is prepared; an unpauser lifts it. Pause only
+stops **new** votes; it does not revoke a vote already written to
+`ReceiveUln302`, so it complements the rotation steps below rather than
+replacing them.
 
 `removeSourceConfig` stops the DVN from casting **new** votes for a source, but
 it does not revoke a vote already written to `ReceiveUln302`. Votes live in

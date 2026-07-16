@@ -7,7 +7,7 @@ import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/i
 import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
-import {OwnableWithTimelock} from "./utils/OwnableWithTimelock.sol";
+import {PausableWithRoles} from "./utils/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
 import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
 
@@ -30,12 +30,14 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         the per-source configs and the send-side wiring (fee lib,
  *         message-library allowlist, fee withdrawal, timelock). Adding a source
  *         is timelocked (it can weaken verification); removing one is immediate,
- *         as it blocks new votes for that pathway. Removal is not a complete
+ *         as it blocks new votes for that pathway. A pauser can additionally
+ *         halt `verifyPacket` at once via the pause switch (the fast,
+ *         chain-wide circuit breaker). Removal is not a complete
  *         kill switch: a vote already stored in `ReceiveUln302` survives and
  *         can still be committed, so incident response must also rotate the
  *         affected OApps' receive-ULN config (see AGENTS.md).
  */
-contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock, UUPSUpgradeable {
+contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     // Decoded LayerZero packet header; memory-only, so field order follows the
     // wire layout rather than storage packing.
     // solhint-disable-next-line gas-struct-packing
@@ -108,6 +110,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, OwnableWithTimelock, UUPSUpgradeable
         IEVMTransaction.Proof calldata _proof
     )
         external payable
+        whenNotPaused
     {
         uint256 relayFee = relay.protocolFeeInWei(FDC_PROTOCOL_ID);
         require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));

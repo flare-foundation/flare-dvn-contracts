@@ -2,38 +2,53 @@
 pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
-import {OwnableWithTimelockHarness} from "./utils/OwnableWithTimelockHarness.sol";
+import {PausableWithRolesHarness} from "./utils/PausableWithRolesHarness.sol";
 
 /**
  * @title StorageNamespacesTest
  * @notice Guards the ERC-7201 namespaced storage slots this project owns. Each
- *         must equal the derivation from its documented id and differ from the
- *         ERC-1967 proxy slots. Assembly-backed namespaces do not appear in
- *         `forge inspect storage-layout` and the upgrade-safety validator checks
- *         only the annotated struct, not that the accessor uses the derived slot,
- *         so this is the only mechanical check that a hand-written slot constant
- *         is correct. New modules (e.g. a pause namespace) add their case here.
+ *         accessor must resolve to the derivation from its documented id, the
+ *         project namespaces must be pairwise distinct, and none may collide
+ *         with the ERC-1967 proxy slots. Assembly-backed namespaces do not
+ *         appear in `forge inspect storage-layout`, and the upgrade-safety
+ *         validator checks only the annotated struct, not that the accessor uses
+ *         the derived slot — so this is the only mechanical check that a
+ *         hand-written slot constant is correct. New modules add their case here.
  */
 contract StorageNamespacesTest is Test {
-    OwnableWithTimelockHarness internal timelock;
+    PausableWithRolesHarness internal ns;
 
     function setUp() public {
-        timelock = new OwnableWithTimelockHarness();
+        ns = new PausableWithRolesHarness();
     }
 
-    function testTimelockNamespaceMatchesDerivation() public view {
+    function testNamespacesMatchDerivation() public view {
         assertEq(
-            timelock.stateSlot(),
+            ns.timelockStateSlot(),
             _erc7201("utils.OwnableWithTimelock.State"),
             "timelock accessor slot must equal its ERC-7201 derivation"
         );
+        assertEq(
+            ns.pauseStateSlot(),
+            _erc7201("utils.PausableWithRoles.State"),
+            "pause accessor slot must equal its ERC-7201 derivation"
+        );
+    }
+
+    function testProjectNamespacesArePairwiseDistinct() public view {
+        assertTrue(ns.timelockStateSlot() != ns.pauseStateSlot(), "timelock and pause namespaces collide");
     }
 
     function testProjectNamespacesDifferFromErc1967Slots() public view {
-        bytes32 slot = timelock.stateSlot();
-        assertTrue(slot != _erc1967("eip1967.proxy.implementation"), "collides with ERC-1967 implementation");
-        assertTrue(slot != _erc1967("eip1967.proxy.admin"), "collides with ERC-1967 admin");
-        assertTrue(slot != _erc1967("eip1967.proxy.beacon"), "collides with ERC-1967 beacon");
+        bytes32 impl = _erc1967("eip1967.proxy.implementation");
+        bytes32 admin = _erc1967("eip1967.proxy.admin");
+        bytes32 beacon = _erc1967("eip1967.proxy.beacon");
+        bytes32[2] memory slots = [ns.timelockStateSlot(), ns.pauseStateSlot()];
+        for (uint256 i = 0; i < slots.length; i++) {
+            assertTrue(slots[i] != impl, "collides with ERC-1967 implementation");
+            assertTrue(slots[i] != admin, "collides with ERC-1967 admin");
+            assertTrue(slots[i] != beacon, "collides with ERC-1967 beacon");
+        }
     }
 
     /// @dev ERC-7201: keccak256(abi.encode(uint256(keccak256(id)) - 1)) & ~0xff.

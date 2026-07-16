@@ -73,13 +73,31 @@ contract DeployFdcVerifierDVN is Script {
             dvn.setMessageLib(sendLibs[i], true);
         }
 
-        // 4. Add the timelock (0 keeps it off; testnet default).
+        // 4. Grant the pause roles while the timelock is still off and the
+        //    deployer still owns the DVN, so the grants apply immediately rather
+        //    than queueing. Absent or empty arrays are fine.
+        if (vm.keyExistsJson(config, ".pausers")) {
+            address[] memory pausers = vm.parseJsonAddressArray(config, ".pausers");
+            if (pausers.length > 0) {
+                console2.log("Adding pausers...");
+                dvn.addPausers(pausers);
+            }
+        }
+        if (vm.keyExistsJson(config, ".unpausers")) {
+            address[] memory unpausers = vm.parseJsonAddressArray(config, ".unpausers");
+            if (unpausers.length > 0) {
+                console2.log("Adding unpausers...");
+                dvn.addUnpausers(unpausers);
+            }
+        }
+
+        // 5. Add the timelock (0 keeps it off; testnet default).
         if (timelockDurationSeconds > 0) {
             console2.log("Setting timelock duration...");
             dvn.setTimelockDuration(timelockDurationSeconds);
         }
 
-        // 5. Hand ownership to governance. Ownable2Step: this only nominates;
+        // 6. Hand ownership to governance. Ownable2Step: this only nominates;
         //    governance must call acceptOwnership() to take over.
         if (owner != address(0) && owner != deployer) {
             console2.log("Transferring ownership to governance (pending acceptOwnership)...");

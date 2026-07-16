@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Governance: owner (governance multisig) is set via `initialize`'s
       `_initialOwner`; ownership transfer is two-step
       (`Ownable2StepUpgradeable`). `addSourceConfig` and `upgradeToAndCall` are
-      timelocked via `OwnableWithTimelock` (ported from flare-smart-accounts;
+      timelocked via `OwnableWithTimelock` (adapted from flare-smart-accounts;
       queue/execute/cancel, max 7 days, duration 0 disables);
       `removeSourceConfig` is deliberately immediate and blocks new votes for a
       pathway (not a complete kill switch — votes already stored in
@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       `renounceOwnership` reverts on both `FdcVerifierDVN` and `FdcDVNFeeLib` —
       the permanent multisig can rotate via the two-step transfer but can never
       orphan a contract.
+    - Pause: a role-gated circuit breaker (`PausableWithRoles`, adapted from
+      flare-smart-accounts) guards `verifyPacket`. Pausers `pause` and unpausers
+      `unpause` immediately (fast incident response, before the Relay fee is
+      spent); managing the pauser/unpauser sets
+      (`addPausers`/`removePausers`/`addUnpausers`/`removeUnpausers`) is
+      `onlyOwnerWithTimelock`. Pause state lives at a dedicated ERC-7201 slot.
+      The send side is not paused (stop it granularly via `setMessageLib`).
     - Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the
       same address can be an OApp's send-config DVN; `assignJob` is
       restricted to allowlisted message libraries (`setMessageLib`), and
@@ -105,9 +112,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ERC-7201 namespace slot to its documented id. The validator job blocks on
     failure; once the first implementation is deployed it also gains a
     storage-layout diff against the frozen deployed build-info.
-  - Deployment tooling in the flare-smart-accounts style: per-network
+  - Deployment tooling: per-network
     chain-config JSONs, a forge deploy script that deploys and wires the DVN
-    (source configs, send-lib allowlist, timelock, governance handover), a
+    (source configs, send-lib allowlist, pause roles, timelock, governance
+    handover), a
     bash wrapper (`pnpm deploy_dvn <network>`), and a TypeScript helper that
     records deployed addresses in `deployment/deploys/<network>.json`.
   - TypeScript toolchain for the deployment helpers (tsx, strict tsconfig,

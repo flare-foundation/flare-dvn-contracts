@@ -122,6 +122,8 @@
     "uint256",
     "Uln",
     "unconfigured",
+    "unpauser",
+    "unpausers",
     "unrepresentable",
     "UUPS",
     "wei"

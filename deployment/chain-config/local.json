@@ -4,6 +4,8 @@
   "localEid": 40294,
   "owner": "0x0000000000000000000000000000000000000000",
   "timelockDurationSeconds": 0,
+  "pausers": [],
+  "unpausers": [],
   "sendLibs": [
     "0x00000000000000000000000000000000000005ED"
   ],
