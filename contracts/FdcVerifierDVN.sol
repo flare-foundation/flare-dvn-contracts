@@ -51,10 +51,8 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     }
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
-    bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE =
-        0x45564d5472616e73616374696f6e000000000000000000000000000000000000;
-    bytes32 public constant PACKET_SENT_SIG =
-        0x1ab700d4ced0c005b164c0f789fd09fcbb0156d4c2041b8a3bfbcd961cd1567f;
+    bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
+    bytes32 public constant PACKET_SENT_SIG = keccak256("PacketSent(bytes,bytes,address)");
     uint256 public constant PACKET_HEADER_LENGTH = 81;
     uint256 public constant PACKET_MIN_LENGTH = 113;
     uint8 public constant PACKET_VERSION = 1;
@@ -193,7 +191,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     )
         external payable
         onlyMessageLib
-        returns (uint256 fee)
+        returns (uint256 _fee)
     {
         // Payable only to satisfy ILayerZeroDVN; the DVN charges via getFee and
         // has no native-recovery path, so reject any value to avoid trapping it.
@@ -280,7 +278,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         bytes calldata _options
     )
         external view
-        returns (uint256 fee)
+        returns (uint256 _fee)
     {
         return _quote(_dstEid, _confirmations, _sender, _options);
     }
@@ -360,7 +358,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         bytes calldata _options
     )
         internal view
-        returns (uint256 fee)
+        returns (uint256 _fee)
     {
         // FDC's requested-confirmations field is uint16, so this DVN can never
         // prove more than that. Reject an OApp whose receive-ULN asks for more
@@ -379,18 +377,18 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         bytes memory _packetHeader
     )
         internal view
-        returns (PacketHeader memory decoded)
+        returns (PacketHeader memory _decoded)
     {
         require(_packetHeader.length == PACKET_HEADER_LENGTH, PacketTooShort(_packetHeader.length));
-        decoded.version = uint8(_packetHeader[0]);
-        decoded.nonce = _readUint64(_packetHeader, 1);
-        decoded.srcEid = _readUint32(_packetHeader, 9);
-        decoded.sender = _readBytes32(_packetHeader, 13);
-        decoded.dstEid = _readUint32(_packetHeader, 45);
-        decoded.receiver = _readBytes32(_packetHeader, 49);
+        _decoded.version = uint8(_packetHeader[0]);
+        _decoded.nonce = _readUint64(_packetHeader, 1);
+        _decoded.srcEid = _readUint32(_packetHeader, 9);
+        _decoded.sender = _readBytes32(_packetHeader, 13);
+        _decoded.dstEid = _readUint32(_packetHeader, 45);
+        _decoded.receiver = _readBytes32(_packetHeader, 49);
 
-        require(decoded.version == PACKET_VERSION, WrongPacketVersion(decoded.version));
-        require(decoded.dstEid == localEid, WrongPacketDestinationEid(decoded.dstEid));
+        require(_decoded.version == PACKET_VERSION, WrongPacketVersion(_decoded.version));
+        require(_decoded.dstEid == localEid, WrongPacketDestinationEid(_decoded.dstEid));
     }
 
     function _validateResponseShape(
@@ -435,26 +433,30 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         bytes memory _encodedPayload
     )
         internal pure
-        returns (bytes memory header, bytes32 payloadHash)
+        returns (bytes memory _header, bytes32 _payloadHash)
     {
         require(_encodedPayload.length >= PACKET_MIN_LENGTH, PacketTooShort(_encodedPayload.length));
-        header = new bytes(PACKET_HEADER_LENGTH);
-        for (uint256 i = 0; i < PACKET_HEADER_LENGTH; i++) {
-            header[i] = _encodedPayload[i];
+        _header = new bytes(PACKET_HEADER_LENGTH);
+        // Copy the header in one MCOPY (Cancun) rather than byte-by-byte. Both
+        // data regions start 0x20 past their length word, and the length is
+        // exact (PACKET_HEADER_LENGTH), so there is no over-copy.
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            mcopy(add(_header, 0x20), add(_encodedPayload, 0x20), PACKET_HEADER_LENGTH)
         }
 
-        // Hash the payload tail in place instead of copying it into a new
-        // bytes array first: that copy scaled with packet size while the hash
-        // does not need it. The tail starts PACKET_HEADER_LENGTH bytes past
-        // the length word; its length is non-negative by the PACKET_MIN_LENGTH
-        // check above.
-        uint256 headerLength = PACKET_HEADER_LENGTH;
+        // Hash the payload tail directly in memory instead of first copying it
+        // into a new bytes array. keccak256 takes a (pointer, length), so it can
+        // hash the tail where it already sits — avoiding an allocation and copy
+        // whose cost would grow with the payload size. The tail starts
+        // PACKET_HEADER_LENGTH bytes past the length word; the PACKET_MIN_LENGTH
+        // check above guarantees a non-negative length.
         // solhint-disable-next-line no-inline-assembly
         assembly {
             let payloadLength := mload(_encodedPayload)
-            payloadHash := keccak256(
-                add(_encodedPayload, add(0x20, headerLength)),
-                sub(payloadLength, headerLength)
+            _payloadHash := keccak256(
+                add(_encodedPayload, add(0x20, PACKET_HEADER_LENGTH)),
+                sub(payloadLength, PACKET_HEADER_LENGTH)
             )
         }
     }
@@ -464,10 +466,10 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         uint256 _offset
     )
         internal pure
-        returns (uint64 value)
+        returns (uint64 _value)
     {
         for (uint256 i = 0; i < 8; i++) {
-            value = (value << 8) | uint64(uint8(_data[_offset + i]));
+            _value = (_value << 8) | uint64(uint8(_data[_offset + i]));
         }
     }
 
@@ -476,10 +478,10 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         uint256 _offset
     )
         internal pure
-        returns (uint32 value)
+        returns (uint32 _value)
     {
         for (uint256 i = 0; i < 4; i++) {
-            value = (value << 8) | uint32(uint8(_data[_offset + i]));
+            _value = (_value << 8) | uint32(uint8(_data[_offset + i]));
         }
     }
 
@@ -488,11 +490,11 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         uint256 _offset
     )
         internal pure
-        returns (bytes32 value)
+        returns (bytes32 _value)
     {
         // solhint-disable-next-line no-inline-assembly
         assembly {
-            value := mload(add(add(_data, 0x20), _offset))
+            _value := mload(add(add(_data, 0x20), _offset))
         }
     }
 

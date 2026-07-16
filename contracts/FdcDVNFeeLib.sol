@@ -263,7 +263,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         bytes calldata /* _options */
     )
         external view
-        returns (uint256 fee)
+        returns (uint256 _fee)
     {
         DstConfig memory config = dstConfigs[_dstEid];
         require(config.gasUnits != 0, UnknownDestination(_dstEid));
@@ -293,11 +293,11 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei;
         uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd, Math.Rounding.Ceil);
         costSrcWei = Math.mulDiv(costSrcWei, srcScale, dstScale, Math.Rounding.Ceil);
-        fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR, Math.Rounding.Ceil);
+        _fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR, Math.Rounding.Ceil);
 
         uint256 floorSrcWei = Math.mulDiv(config.floorUsd, srcScale, srcUsd, Math.Rounding.Ceil);
-        if (fee < floorSrcWei) {
-            fee = floorSrcWei;
+        if (_fee < floorSrcWei) {
+            _fee = floorSrcWei;
         }
     }
 
@@ -319,16 +319,16 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         uint32 _maxPriceAge
     )
         internal view
-        returns (uint256 usd)
+        returns (uint256 _usd)
     {
         uint256 updatedAt;
         if (srcNativeFeedId != bytes21(0)) {
-            (usd, updatedAt) = _ftsoPrice(srcNativeFeedId);
+            (_usd, updatedAt) = _ftsoPrice(srcNativeFeedId);
         } else {
-            (usd, updatedAt) = (srcNativeUsd, srcNativeUsdObservedAt);
+            (_usd, updatedAt) = (srcNativeUsd, srcNativeUsdObservedAt);
             _checkBounds(srcNativeUsd, srcNativeUsdBounds);
         }
-        require(usd != 0 && _isFresh(updatedAt, _maxPriceAge), StaleSrcUsdPrice());
+        require(_usd != 0 && _isFresh(updatedAt, _maxPriceAge), StaleSrcUsdPrice());
     }
 
     function _dstUsdPrice(
@@ -337,23 +337,23 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         DstPrices memory _prices
     )
         internal view
-        returns (uint256 usd)
+        returns (uint256 _usd)
     {
         uint256 updatedAt;
         if (_config.dstNativeFeedId != bytes21(0)) {
-            (usd, updatedAt) = _ftsoPrice(_config.dstNativeFeedId);
+            (_usd, updatedAt) = _ftsoPrice(_config.dstNativeFeedId);
         } else {
-            (usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdObservedAt);
+            (_usd, updatedAt) = (_prices.nativeUsd, _prices.nativeUsdObservedAt);
             _checkBounds(_prices.nativeUsd, dstNativeUsdBounds[_dstEid]);
         }
-        require(usd != 0 && _isFresh(updatedAt, _config.maxPriceAge), StaleDstUsdPrice(_dstEid));
+        require(_usd != 0 && _isFresh(updatedAt, _config.maxPriceAge), StaleDstUsdPrice(_dstEid));
     }
 
     function _ftsoPrice(
         bytes21 _feedId
     )
         internal view
-        returns (uint256 value, uint256 timestamp)
+        returns (uint256 _value, uint256 _timestamp)
     {
         // Resolved through the ContractRegistry and read through IFtsoV2, a
         // view projection of the production payable interface (see IFtsoV2

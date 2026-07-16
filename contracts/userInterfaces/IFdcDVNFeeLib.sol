@@ -403,7 +403,7 @@ interface IFdcDVNFeeLib {
      *        (unused by the current pricing model).
      * @param _sender The source OApp requesting the job (unused).
      * @param _options DVN options (unused).
-     * @return fee Fee in source-chain native wei.
+     * @return _fee Fee in source-chain native wei.
      */
     function getFee(
         uint32 _dstEid,
@@ -412,7 +412,7 @@ interface IFdcDVNFeeLib {
         bytes calldata _options
     )
         external view
-        returns (uint256 fee);
+        returns (uint256 _fee);
 
     /**
      * @notice Returns the pricing config for a destination chain.
