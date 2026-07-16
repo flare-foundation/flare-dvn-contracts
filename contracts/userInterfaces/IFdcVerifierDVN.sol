@@ -286,8 +286,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error NonZeroValue();
 
     /**
-     * @notice Initializes the proxy: sets the immutable-in-spirit deployment
-     *         parameters and the owner. Callable once (UUPS).
+     * @notice Initializes the proxy's deployment parameters and owner. Callable
+     *         once (UUPS).
      * @param _relay The Relay holding the FDC Merkle root on this chain.
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
@@ -419,15 +419,12 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param _payloadHash The packet payload hash.
      * @param _minConfirmations The confirmations the intended consumer needs
      *        (typically the serviced OApp's receive-ULN `confirmations`).
-     * @dev The off-chain worker's ULN-side dedup probe; mirrors the
-     *      no-downgrade guard in `verifyPacket`, so `true` means a submission
-     *      at `>= _minConfirmations` would be accepted. Reflects live ULN
-     *      state and flips back to `true` after `commitVerification` consumes
-     *      the vote (the `nilify` recovery flow). It knows nothing of Endpoint
-     *      delivery state: an already-committed, not-nilified packet also
-     *      reads `true`, so the worker must additionally check the Endpoint
-     *      lifecycle and that the source is still configured before buying a
-     *      proof.
+     * @dev Reflects only the live `ReceiveUln302` vote and mirrors
+     *      `verifyPacket`'s no-downgrade guard. A `true` result means a proof at
+     *      `>= _minConfirmations` would pass that guard; it does not assess proof
+     *      validity, pause state, source configuration, or whether Endpoint
+     *      lifecycle makes another vote useful. Callers must check those
+     *      conditions separately before buying a proof.
      */
     function needsVerification(
         bytes32 _headerHash,

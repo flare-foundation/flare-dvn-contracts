@@ -699,7 +699,7 @@ contract FdcVerifierDVNTest is Test {
 
     function testUpgradeImmediateWhenTimelockOff() public {
         // Timelock duration is 0 by default, so the owner's upgrade applies at
-        // once. Storage (config, immutable-in-spirit params) must survive.
+        // once. Proxy storage — config and initialized deployment params — must survive.
         address v2 = address(new FdcVerifierUpgradeMock());
         dvn.upgradeToAndCall(v2, "");
 

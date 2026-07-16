@@ -3,13 +3,11 @@ pragma solidity ^0.8.27;
 
 /**
  * @title MockFtsoV2Payable
- * @notice A REAL deployed contract (not a `vm.mockCall` stub) with the
- *         production `payable` `getFeedByIdInWei` signature, mirroring the
- *         FtsoV2 -> FastUpdater behavior the `IFtsoV2` view projection relies
- *         on: reads are state-free when no fee is due, the fee path both
- *         requires payment and writes state (unreachable under staticcall),
- *         and an optional always-write mode mimics a custom feed that is
- *         unsafe to read in static context even at zero fee.
+ * @notice A real deployed contract (not a `vm.mockCall` stub) with the
+ *         production `payable` `getFeedByIdInWei` signature, for STATICCALL tests.
+ * @dev Models the staticcall-relevant outcomes: a state-free zero-fee read, a
+ *      fee-due path that writes state (unreachable under staticcall), and an
+ *      optional always-write mode.
  */
 contract MockFtsoV2Payable {
     uint256 public feeWei;

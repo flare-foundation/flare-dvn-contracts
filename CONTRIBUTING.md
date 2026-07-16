@@ -60,9 +60,11 @@ and failing tests. To show more information change the verbosity level with the
   checked with `cspell`.
 - **Upgrade safety** — the verifier is a UUPS proxy, so its storage layout must
   stay append-only. The OpenZeppelin `upgrades-core` validator checks the
-  compiled implementation and blocks on failure. Once the first implementation
-  is deployed it also gains a storage-layout diff against the frozen deployed
-  build-info.
+  compiled implementation and blocks on failure. After the first implementation
+  is deployed, wire it to also diff storage against that frozen build-info
+  (`--referenceBuildInfoDirs`/`--reference`/`--requireReference`); after later
+  upgrades, validate against every distinct implementation still live on any
+  chain.
 
 ```bash
 # Solidity (solhint)

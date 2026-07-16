@@ -44,7 +44,7 @@ interface IOwnableWithTimelock {
     );
 
     /**
-     * @notice Reverts when timelocked call selector is invalid.
+     * @notice Reverts when the encoded call has no queued timelock entry.
      */
     error TimelockInvalidSelector();
 
@@ -59,9 +59,10 @@ interface IOwnableWithTimelock {
     error TimelockDurationTooLong();
 
     /**
-     * @notice Executes a previously timelocked call after delay has passed.
+     * @notice Executes a queued call once its recorded ETA has passed.
      * @param _encodedCall ABI encoded call data.
-     * @dev Can be executed by anyone after the timelock duration has passed.
+     * @dev Permissionless after the ETA recorded when the call was queued (not
+     *      the current timelock duration).
      */
     function executeTimelockedCall(
         bytes calldata _encodedCall
@@ -78,7 +79,8 @@ interface IOwnableWithTimelock {
         external;
 
     /**
-     * @notice Sets timelock duration for owner-controlled calls.
+     * @notice Sets the timelock duration for owner-controlled calls, through the
+     *         current owner-timelock path (this call is itself protected).
      * @param _timelockDurationSeconds Timelock duration in seconds.
      */
     function setTimelockDuration(

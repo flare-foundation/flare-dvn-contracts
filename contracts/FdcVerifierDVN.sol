@@ -25,8 +25,8 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         governance's timelocked power to upgrade this verifier: it is a
  *         UUPS implementation behind a proxy, so the owner (governance) can
  *         replace the verification logic, but only through the same
- *         `onlyOwnerWithTimelock` delay as config changes — never silently or
- *         instantly. The owner also manages
+ *         `onlyOwnerWithTimelock` path as config changes — with a non-zero
+ *         timelock duration set, only after a public delay. The owner also manages
  *         the per-source configs and the send-side wiring (fee lib,
  *         message-library allowlist, fee withdrawal, timelock). Adding a source
  *         is timelocked (it can weaken verification); removing one is immediate,
@@ -60,11 +60,11 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
-    // Upgradeable (UUPS): the values below are plain storage set in `initialize`,
-    // not immutables. Storage is append-only across upgrades — never reorder or
-    // remove these; add new state only at the end. The inherited bases
-    // (OwnableWithTimelock, UUPSUpgradeable) keep their own state at namespaced
-    // slots, so they do not collide with this sequential layout.
+    // Sequential storage, set in `initialize` (not immutables). Append-only
+    // across upgrades: never reorder or remove these; add new state only at the
+    // end. The bases keep their state outside this layout — ownership,
+    // initialization, timelock, and pause in ERC-7201 namespaces; the proxy's
+    // implementation pointer in an ERC-1967 slot — so they never collide with it.
     IRelay public relay;
     address public receiveUln302;
     uint32 public localEid;
@@ -308,12 +308,10 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     }
 
     /**
-     * @notice Upgrades the verifier implementation. Timelocked through the same
-     *         `onlyOwnerWithTimelock` path as source config: the owner queues
-     *         the call (publicly, via `CallTimelocked`) and anyone executes it
-     *         after the delay, or the owner cancels it. So the verification
-     *         logic can be changed only by governance, and only after a public
-     *         delay — never silently or instantly.
+     * @notice Upgrades the UUPS implementation through the owner-timelock path.
+     * @dev With a non-zero timelock duration, the exact call is queued for
+     *      permissionless execution after its ETA. With duration zero, the
+     *      owner's call executes immediately.
      * @param _newImplementation The new implementation address.
      * @param _data Optional post-upgrade initialization calldata.
      */

@@ -17,16 +17,14 @@ Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 | Contract | Role |
 | --- | --- |
 | `FdcVerifierDVN.sol` | Deployed once per destination chain, as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
-| `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's timelocked `upgradeToAndCall`. |
+| `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's owner-timelock `upgradeToAndCall` path. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per chain), set on the DVN via `setFeeLib`. |
 
-`FdcVerifierDVN`'s receive side answers exactly one question: *does this FDC
-proof prove that this exact LayerZero packet was emitted by a configured source
-chain's Endpoint, to this chain, with at least that source's required
-confirmations?* If yes, it forwards to LayerZero's `ReceiveUln302`. Supported
-source chains are configured per LayerZero endpoint id, so one contract per
-destination chain covers all inbound pathways. It also acts as the send-side
-DVN, priced by `FdcDVNFeeLib` in this repo; the off-chain attestation, the
+`FdcVerifierDVN`'s receive side answers one question: *does this FDC proof prove
+that this exact LayerZero packet was emitted by a configured source chain's
+Endpoint, to this chain, with at least that source's required confirmations?*
+Source chains are configured per LayerZero endpoint id, so one contract per
+destination chain covers all inbound pathways. The off-chain attestation, the
 relayer, and message delivery live in other repositories.
 
 ## Development and contribution

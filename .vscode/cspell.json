@@ -86,6 +86,7 @@
     "parameterless",
     "payable",
     "payloadHash",
+    "permissionless",
     "pnpm",
     "pragma",
     "Reentrancy",

@@ -132,12 +132,9 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     {
         require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
         delete dstConfigs[_dstEid];
-        // Clear the price VALUES but keep the observation high-water marks: a
-        // delayed older observation that was in flight during the removal must
-        // still be rejected as non-monotonic if the EID is re-added, otherwise
-        // removal would reopen the door to a stale price overwriting a newer
-        // one. Zeroed values keep quotes reverting (StaleGasPrice) until fresh
-        // pushes arrive; bounds are likewise retained (see interface).
+        // Clear the price values but keep the observation high-water marks and
+        // sanity bounds (see `removeDstConfig` in the interface for why). Zeroed
+        // values keep quotes reverting until fresh pushes arrive.
         DstPrices storage prices = dstPrices[_dstEid];
         prices.gasPriceWei = 0;
         prices.nativeUsd = 0;

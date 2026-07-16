@@ -1011,10 +1011,8 @@ contract FdcDVNFeeLibTest is Test {
             });
     }
 
-    /// @dev Routes ContractRegistry's FtsoV2 lookup to a mock address and
-    ///      mocks the feed read on it.
-    // Points the registry at a real deployed FTSO stand-in (only the registry
-    // lookup is mocked; the feed call itself executes real code).
+    /// @dev Mocks only the ContractRegistry FtsoV2 lookup (routing it to a real
+    ///      deployed stand-in); calls to `_ftso` itself execute normally.
     function _mockRegistryTo(
         address _ftso
     )

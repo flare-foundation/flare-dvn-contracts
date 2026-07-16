@@ -8,7 +8,7 @@ import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
  * @title FdcVerifierDVNProxy
  * @notice ERC1967 (UUPS) proxy that initializes `FdcVerifierDVN` on deployment.
  *         This is the stable address OApps configure; the implementation behind
- *         it is upgradeable through the verifier's timelocked `upgradeToAndCall`.
+ *         it is upgradeable through the verifier's owner-timelock `upgradeToAndCall` path.
  */
 contract FdcVerifierDVNProxy is ERC1967Proxy {
     /**

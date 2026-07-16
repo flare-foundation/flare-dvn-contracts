@@ -186,8 +186,9 @@ upgrade-build-info:
 # Blocking: runs the referenceless upgrade-safety checks
 # (constructor/initializer/unsafe ops, UUPS shape, annotated namespace schemas),
 # which are deterministic and meaningful pre-deployment. Once the first
-# implementation is live, add --requireReference against the frozen deployed
-# build-info to also gate storage-layout compatibility.
+# implementation is live, supply the frozen build-info as a reference
+# (--referenceBuildInfoDirs + --reference or @custom:oz-upgrades-from, with
+# --requireReference) to also gate storage-layout compatibility.
 validate-upgrade:
   stage: lint
   image: node:24

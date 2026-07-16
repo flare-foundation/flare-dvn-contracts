@@ -22,8 +22,6 @@ scope, rules, and submission guidelines.
 
 ### Out of scope
 
-- `test/**/*`
-
 ### Previous audits
 
-No audits have been performed on this repository yet.
+No independent third-party audit has been completed for this repository.

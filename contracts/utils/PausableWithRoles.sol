@@ -7,12 +7,11 @@ import {IPausableWithRoles} from "../userInterfaces/IPausableWithRoles.sol";
 
 /**
  * @title PausableWithRoles
- * @notice Adds a role-gated pause switch on top of `OwnableWithTimelock`.
- * @dev Adapted from flare-smart-accounts. Pausers pause and unpausers unpause
- *      immediately for fast incident response; the owner manages both role sets
- *      through the timelock. State lives at a dedicated ERC-7201 slot, distinct
- *      from the inherited timelock slot, so the names are prefixed to avoid
- *      collision with `OwnableWithTimelock`'s own storage accessor.
+ * @notice Adds a role-gated pause switch on top of `OwnableWithTimelock`:
+ *         pausers pause and unpausers unpause immediately, while the owner
+ *         manages both role sets through the timelock.
+ * @dev Adapted from flare-smart-accounts. Uses its own ERC-7201 storage and does
+ *      not inherit OpenZeppelin's `Pausable`.
  */
 abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
     using EnumerableSet for EnumerableSet.AddressSet;

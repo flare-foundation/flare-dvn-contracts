@@ -6,6 +6,8 @@ pragma solidity >=0.8.4 <0.9;
  * @notice Role-gated pause switch: pausers can pause and unpausers can unpause
  *         immediately (incident response), while the owner manages both role
  *         sets through the timelock.
+ * @dev Only entry points the implementation guards with the pause modifier are
+ *      disabled while paused; other functions keep working.
  */
 interface IPausableWithRoles {
 
@@ -95,12 +97,12 @@ interface IPausableWithRoles {
     );
 
     /**
-     * @notice Pauses the contract. Only callable by a pauser; takes effect at once.
+     * @notice Sets the pause flag immediately. Only callable by a pauser.
      */
     function pause() external;
 
     /**
-     * @notice Unpauses the contract. Only callable by an unpauser; takes effect at once.
+     * @notice Clears the pause flag immediately. Only callable by an unpauser.
      */
     function unpause() external;
 
