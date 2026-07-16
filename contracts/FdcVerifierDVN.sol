@@ -441,7 +441,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         // data regions start 0x20 past their length word, and the length is
         // exact (PACKET_HEADER_LENGTH), so there is no over-copy.
         // solhint-disable-next-line no-inline-assembly
-        assembly {
+        assembly ("memory-safe") {
             mcopy(add(_header, 0x20), add(_encodedPayload, 0x20), PACKET_HEADER_LENGTH)
         }
 
@@ -452,7 +452,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         // PACKET_HEADER_LENGTH bytes past the length word; the PACKET_MIN_LENGTH
         // check above guarantees a non-negative length.
         // solhint-disable-next-line no-inline-assembly
-        assembly {
+        assembly ("memory-safe") {
             let payloadLength := mload(_encodedPayload)
             _payloadHash := keccak256(
                 add(_encodedPayload, add(0x20, PACKET_HEADER_LENGTH)),
@@ -461,39 +461,44 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         }
     }
 
+    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
     function _readUint64(
         bytes memory _data,
         uint256 _offset
     )
-        internal pure
+        private pure
         returns (uint64 _value)
     {
-        for (uint256 i = 0; i < 8; i++) {
-            _value = (_value << 8) | uint64(uint8(_data[_offset + i]));
+        // solhint-disable-next-line no-inline-assembly
+        assembly ("memory-safe") {
+            _value := shr(192, mload(add(add(_data, 0x20), _offset)))
         }
     }
 
+    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
     function _readUint32(
         bytes memory _data,
         uint256 _offset
     )
-        internal pure
+        private pure
         returns (uint32 _value)
     {
-        for (uint256 i = 0; i < 4; i++) {
-            _value = (_value << 8) | uint32(uint8(_data[_offset + i]));
+        // solhint-disable-next-line no-inline-assembly
+        assembly ("memory-safe") {
+            _value := shr(224, mload(add(add(_data, 0x20), _offset)))
         }
     }
 
+    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
     function _readBytes32(
         bytes memory _data,
         uint256 _offset
     )
-        internal pure
+        private pure
         returns (bytes32 _value)
     {
         // solhint-disable-next-line no-inline-assembly
-        assembly {
+        assembly ("memory-safe") {
             _value := mload(add(add(_data, 0x20), _offset))
         }
     }

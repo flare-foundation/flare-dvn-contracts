@@ -156,7 +156,7 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
         virtual
     {
         //solhint-disable-next-line no-inline-assembly
-        assembly {
+        assembly ("memory-safe") {
             let size := returndatasize()
             let ptr := mload(0x40)
             mstore(0x40, add(ptr, size))

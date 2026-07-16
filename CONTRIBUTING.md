@@ -123,6 +123,7 @@ No co-authored-by lines.
 | `feat` | Adding new features or functionality |
 | `fix` | Fixing a bug |
 | `refactor` | Changing code structure, names, or logic without changing behavior |
+| `perf` | Improving performance (e.g. gas) without changing behavior |
 | `style` | Formatting or whitespace only; the code tokens are unchanged |
 | `test` | Adding or updating tests |
 | `docs` | Documentation changes |
