@@ -68,9 +68,9 @@ contract DeployFdcVerifierDVN is Script {
 
         // 3. Allowlist the message libraries (send side).
         address[] memory sendLibs = vm.parseJsonAddressArray(config, ".sendLibs");
-        for (uint256 i = 0; i < sendLibs.length; i++) {
-            console2.log(string.concat("Allowlisting message lib ", vm.toString(sendLibs[i]), "..."));
-            dvn.setMessageLib(sendLibs[i], true);
+        if (sendLibs.length > 0) {
+            console2.log("Allowlisting message libraries...");
+            dvn.addMessageLibs(sendLibs);
         }
 
         // 4. Grant the pause roles while the timelock is still off and the

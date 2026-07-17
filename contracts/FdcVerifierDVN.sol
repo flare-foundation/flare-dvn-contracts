@@ -7,6 +7,7 @@ import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/i
 import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {PausableWithRoles} from "./utils/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
 import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
@@ -38,6 +39,8 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         affected OApps' receive-ULN config (see AGENTS.md).
  */
 contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
+    using EnumerableSet for EnumerableSet.AddressSet;
+
     // Decoded LayerZero packet header; memory-only, so field order follows the
     // wire layout rather than storage packing.
     // solhint-disable-next-line gas-struct-packing
@@ -69,11 +72,11 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
     mapping(bytes32 packetKey => bool everVerified) public hasEverVerified;
-    mapping(address lib => bool allowed) public messageLibs;
+    EnumerableSet.AddressSet private messageLibs;
     IFdcDVNFeeLib public feeLib;
 
     modifier onlyMessageLib() {
-        require(messageLibs[msg.sender], OnlyMessageLib());
+        require(messageLibs.contains(msg.sender), OnlyMessageLib());
         _;
     }
 
@@ -226,16 +229,31 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit SourceConfigRemoved(_srcEid);
     }
 
-    function setMessageLib(
-        address _lib,
-        bool _allowed
+    /// @inheritdoc IFdcVerifierDVN
+    function addMessageLibs(
+        address[] calldata _libs
     )
         external
         onlyOwner
     {
-        require(_lib != address(0), ZeroAddress());
-        messageLibs[_lib] = _allowed;
-        emit MessageLibSet(_lib, _allowed);
+        for (uint256 i = 0; i < _libs.length; i++) {
+            require(_libs[i] != address(0), ZeroAddress());
+            require(messageLibs.add(_libs[i]), MessageLibAlreadyAdded(_libs[i]));
+            emit MessageLibAdded(_libs[i]);
+        }
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function removeMessageLibs(
+        address[] calldata _libs
+    )
+        external
+        onlyOwner
+    {
+        for (uint256 i = 0; i < _libs.length; i++) {
+            require(messageLibs.remove(_libs[i]), NotMessageLib(_libs[i]));
+            emit MessageLibRemoved(_libs[i]);
+        }
     }
 
     function setFeeLib(
@@ -256,10 +274,28 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         external
         onlyOwner
     {
-        require(messageLibs[_lib], OnlyMessageLib());
+        require(messageLibs.contains(_lib), OnlyMessageLib());
         require(_to != address(0), ZeroAddress());
         ISendLib(_lib).withdrawFee(_to, _amount);
         emit FeeWithdrawn(_lib, _to, _amount);
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function isMessageLib(
+        address _lib
+    )
+        external view
+        returns (bool)
+    {
+        return messageLibs.contains(_lib);
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function getMessageLibs()
+        external view
+        returns (address[] memory)
+    {
+        return messageLibs.values();
     }
 
     function rootAvailable(

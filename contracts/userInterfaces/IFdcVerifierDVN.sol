@@ -78,14 +78,19 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when a message library is allowed or disallowed to
-     *         assign jobs.
+     * @notice Emitted when a message library is allowed to assign jobs.
      * @param lib The message library address.
-     * @param allowed Whether the library may call `assignJob`.
      */
-    event MessageLibSet(
-        address indexed lib,
-        bool allowed
+    event MessageLibAdded(
+        address indexed lib
+    );
+
+    /**
+     * @notice Emitted when a message library is disallowed from assigning jobs.
+     * @param lib The message library address.
+     */
+    event MessageLibRemoved(
+        address indexed lib
     );
 
     /**
@@ -265,6 +270,22 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error OnlyMessageLib();
 
     /**
+     * @notice Reverts when adding a message library that is already allowed.
+     * @param lib The message library address.
+     */
+    error MessageLibAlreadyAdded(
+        address lib
+    );
+
+    /**
+     * @notice Reverts when removing a message library that is not allowed.
+     * @param lib The message library address.
+     */
+    error NotMessageLib(
+        address lib
+    );
+
+    /**
      * @notice Reverts when `msg.value` does not cover the Relay verification fee.
      * @param required The Relay fee in wei.
      * @param provided The value supplied by the caller.
@@ -353,13 +374,24 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         external;
 
     /**
-     * @notice Allows or disallows a message library to assign jobs.
-     * @param _lib The message library address (e.g. `SendUln302`).
-     * @param _allowed Whether the library may call `assignJob`.
+     * @notice Allows one or more message libraries to assign jobs.
+     * @param _libs The message library addresses (e.g. `SendUln302`).
      */
-    function setMessageLib(
-        address _lib,
-        bool _allowed
+    function addMessageLibs(
+        address[] calldata _libs
+    )
+        external;
+
+    /**
+     * @notice Disallows one or more message libraries from assigning jobs.
+     * @param _libs The message library addresses.
+     * @dev Withdraw any accrued fees (`withdrawFee`) from a library BEFORE
+     *      removing it: `withdrawFee` requires the library to be currently
+     *      allowlisted, so a removed library must be temporarily re-added to
+     *      collect its balance.
+     */
+    function removeMessageLibs(
+        address[] calldata _libs
     )
         external;
 
@@ -452,11 +484,18 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Returns whether a message library may assign jobs.
      * @param _lib The message library address.
      */
-    function messageLibs(
+    function isMessageLib(
         address _lib
     )
         external view
         returns (bool);
+
+    /**
+     * @notice Returns all message libraries currently allowed to assign jobs.
+     * @dev Order is not stable across removals (swap-and-pop).
+     * @return The allowlisted message library addresses.
+     */
+    function getMessageLibs() external view returns (address[] memory);
 
     /**
      * @notice The pricing hook jobs are quoted with (zero address when unset).

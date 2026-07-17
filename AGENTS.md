@@ -16,7 +16,7 @@ Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 and serves both DVN roles. On the send side it implements `ILayerZeroDVN`:
 the send library (`SendUln302`) calls `getFee`/`assignJob` when an OApp
 quotes/sends; `assignJob` is restricted to allowlisted message libraries
-(`setMessageLib`), and pricing is delegated to an owner-set fee lib
+(`addMessageLibs`/`removeMessageLibs`), and pricing is delegated to an owner-set fee lib
 (`setFeeLib`, `IFdcDVNFeeLib`); while none is configured, jobs are accepted
 and quoted at zero. On the receive side the off-chain worker proves a source
 `PacketSent` log with FDC, then calls `verifyPacket`. The contract checks
@@ -209,7 +209,7 @@ later, fee accounting); actual attestation work happens off-chain.
 
 `SendUln302` calls `getFee`/`assignJob` on every DVN in an OApp's send config
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
-libraries (`setMessageLib`, owner-set). Pricing is delegated to an owner-set
+libraries (`addMessageLibs`/`removeMessageLibs`, owner-set). Pricing is delegated to an owner-set
 fee lib (`setFeeLib`) implementing `IFdcDVNFeeLib.getFee`, so the pricing
 model can evolve without redeploying the DVN; while no fee lib is configured,
 jobs are accepted and quoted at zero. Fees that a message library accrues to
@@ -326,7 +326,7 @@ security-sensitive admin calls:
   unpauser lifts it — while managing the pauser/unpauser sets
   (`addPausers`/`removePausers`/`addUnpausers`/`removeUnpausers`) is
   `onlyOwnerWithTimelock`. Pausing blocks `verifyPacket` before the Relay fee is
-  spent; the send side is unaffected (stop it granularly via `setMessageLib`).
+  spent; the send side is unaffected (stop it granularly via `removeMessageLibs`).
 
 The verifier is upgradeable, so the verification logic is **not** immutable —
 but it is mutable only by governance and only after the timelock delay (see

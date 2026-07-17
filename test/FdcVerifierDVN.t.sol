@@ -249,7 +249,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAssignJobReturnsZeroFee() public {
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
 
         vm.prank(SEND_LIB);
         uint256 fee = dvn.assignJob(_assignJobParam(), "");
@@ -262,7 +262,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAssignJobRevertNonZeroValue() public {
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
         vm.deal(SEND_LIB, 1 ether);
 
         vm.prank(SEND_LIB);
@@ -273,8 +273,8 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAssignJobRevertAfterDisallow() public {
-        dvn.setMessageLib(SEND_LIB, true);
-        dvn.setMessageLib(SEND_LIB, false);
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.removeMessageLibs(_one(SEND_LIB));
 
         vm.prank(SEND_LIB);
         vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
@@ -286,7 +286,7 @@ contract FdcVerifierDVNTest is Test {
         // at exactly that is fine.
         dvn.getFee(SRC_EID, uint64(type(uint16).max), address(0), "");
 
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
         param.confirmations = uint64(type(uint16).max);
         vm.prank(SEND_LIB);
@@ -304,7 +304,7 @@ contract FdcVerifierDVNTest is Test {
         );
         dvn.getFee(SRC_EID, tooMany, address(0), "");
 
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
         param.confirmations = tooMany;
         vm.prank(SEND_LIB);
@@ -314,31 +314,90 @@ contract FdcVerifierDVNTest is Test {
         dvn.assignJob(param, "");
     }
 
-    function testSetMessageLibStoresAndEmits() public {
+    function testAddRemoveMessageLibs() public {
         vm.expectEmit(true, true, true, true);
-        emit IFdcVerifierDVN.MessageLibSet(SEND_LIB, true);
-        dvn.setMessageLib(SEND_LIB, true);
-        assertTrue(dvn.messageLibs(SEND_LIB));
+        emit IFdcVerifierDVN.MessageLibAdded(SEND_LIB);
+        dvn.addMessageLibs(_one(SEND_LIB));
+        assertTrue(dvn.isMessageLib(SEND_LIB), "not allowlisted");
+        assertEq(dvn.getMessageLibs().length, 1, "getMessageLibs wrong length");
+        assertEq(dvn.getMessageLibs()[0], SEND_LIB, "getMessageLibs wrong entry");
 
-        dvn.setMessageLib(SEND_LIB, false);
-        assertFalse(dvn.messageLibs(SEND_LIB));
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.MessageLibAlreadyAdded.selector, SEND_LIB));
+        dvn.addMessageLibs(_one(SEND_LIB));
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.MessageLibRemoved(SEND_LIB);
+        dvn.removeMessageLibs(_one(SEND_LIB));
+        assertFalse(dvn.isMessageLib(SEND_LIB), "still allowlisted");
+        assertEq(dvn.getMessageLibs().length, 0, "getMessageLibs not empty after remove");
+
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.NotMessageLib.selector, SEND_LIB));
+        dvn.removeMessageLibs(_one(SEND_LIB));
     }
 
-    function testSetMessageLibRevertNonOwner() public {
+    function testAddMessageLibsRevertZeroAddress() public {
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        dvn.addMessageLibs(_one(address(0)));
+    }
+
+    function testMessageLibsSetAddRemoveMiddle() public {
+        address libA = makeAddr("libA");
+        address libB = makeAddr("libB");
+        address libC = makeAddr("libC");
+        address[] memory three = new address[](3);
+        three[0] = libA;
+        three[1] = libB;
+        three[2] = libC;
+        dvn.addMessageLibs(three);
+        assertEq(dvn.getMessageLibs().length, 3, "expected 3 libs");
+
+        // Remove the middle one (swap-and-pop); the others remain and enumeration
+        // stays correct regardless of order.
+        dvn.removeMessageLibs(_one(libB));
+        assertTrue(dvn.isMessageLib(libA), "libA dropped");
+        assertFalse(dvn.isMessageLib(libB), "libB not removed");
+        assertTrue(dvn.isMessageLib(libC), "libC dropped");
+
+        address[] memory remaining = dvn.getMessageLibs();
+        assertEq(remaining.length, 2, "expected 2 after removal");
+        bool hasA = remaining[0] == libA || remaining[1] == libA;
+        bool hasC = remaining[0] == libC || remaining[1] == libC;
+        assertTrue(hasA && hasC, "remaining set should be {libA, libC}");
+    }
+
+    function testAddMessageLibsRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
     }
 
-    function testSetMessageLibRevertZeroAddress() public {
-        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        dvn.setMessageLib(address(0), true);
+    function testRemoveMessageLibsRevertNonOwner() public {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.removeMessageLibs(_one(SEND_LIB));
+    }
+
+    function testAddMessageLibsBatchIsAtomic() public {
+        address libA = makeAddr("libA");
+        address[] memory dup = new address[](2);
+        dup[0] = libA;
+        dup[1] = libA; // duplicate: the second entry reverts the whole batch
+
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.MessageLibAlreadyAdded.selector, libA));
+        dvn.addMessageLibs(dup);
+
+        // Atomic: the first (valid) entry is rolled back with the revert.
+        assertFalse(dvn.isMessageLib(libA), "batch was not atomic");
+        assertEq(dvn.getMessageLibs().length, 0, "set not empty after reverted batch");
     }
 
     function testWithdrawFeePassthrough() public {
-        dvn.setMessageLib(address(sendLib), true);
+        dvn.addMessageLibs(_one(address(sendLib)));
 
         vm.expectEmit(true, true, true, true);
         emit IFdcVerifierDVN.FeeWithdrawn(address(sendLib), address(0xFEE), 123);
@@ -355,13 +414,13 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testWithdrawFeeRevertZeroRecipient() public {
-        dvn.setMessageLib(address(sendLib), true);
+        dvn.addMessageLibs(_one(address(sendLib)));
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         dvn.withdrawFee(address(sendLib), address(0), 123);
     }
 
     function testWithdrawFeeRevertNonOwner() public {
-        dvn.setMessageLib(address(sendLib), true);
+        dvn.addMessageLibs(_one(address(sendLib)));
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
@@ -407,7 +466,7 @@ contract FdcVerifierDVNTest is Test {
 
     function testAssignJobDelegatesToFeeLib() public {
         dvn.setFeeLib(address(new MockFeeLib()));
-        dvn.setMessageLib(SEND_LIB, true);
+        dvn.addMessageLibs(_one(SEND_LIB));
 
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
         uint256 expected = uint256(
@@ -699,7 +758,12 @@ contract FdcVerifierDVNTest is Test {
 
     function testUpgradeImmediateWhenTimelockOff() public {
         // Timelock duration is 0 by default, so the owner's upgrade applies at
-        // once. Proxy storage — config and initialized deployment params — must survive.
+        // once. Proxy storage — config, initialized deployment params, the
+        // message-lib set, and the fee lib — must survive.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        MockFeeLib mockFeeLib = new MockFeeLib();
+        dvn.setFeeLib(address(mockFeeLib));
+
         address v2 = address(new FdcVerifierUpgradeMock());
         dvn.upgradeToAndCall(v2, "");
 
@@ -707,6 +771,9 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.localEid(), LOCAL_EID, "localEid lost on upgrade");
         (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
         assertEq(sourceId, SOURCE_ID, "source config lost on upgrade");
+        assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost on upgrade");
+        assertEq(dvn.getMessageLibs().length, 1, "message-lib set lost on upgrade");
+        assertEq(address(dvn.feeLib()), address(mockFeeLib), "fee lib lost on upgrade");
     }
 
     function testUpgradeIsTimelocked() public {
