@@ -2,7 +2,7 @@
 pragma solidity ^0.8.27;
 
 import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
-import {IOwnableWithTimelock} from "../userInterfaces/IOwnableWithTimelock.sol";
+import {IOwnableWithTimelock} from "../../userInterfaces/IOwnableWithTimelock.sol";
 
 /**
  * @title OwnableWithTimelock

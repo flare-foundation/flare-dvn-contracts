@@ -5,13 +5,14 @@ import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
-import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
+import {IReceiveUlnLookup} from "../userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
-import {PausableWithRoles} from "./utils/PausableWithRoles.sol";
-import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
-import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
+import {PausableWithRoles} from "../utils/implementation/PausableWithRoles.sol";
+import {IFdcVerifierDVN} from "../userInterfaces/IFdcVerifierDVN.sol";
+import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
+import {IFdcDVNFeeLib} from "../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
  * @title FdcVerifierDVN
@@ -39,7 +40,7 @@ import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
  *         can still be committed, so incident response must also rotate the
  *         affected OApps' receive-ULN config (see AGENTS.md).
  */
-contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
+contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
 
     // Decoded LayerZero packet header; memory-only, so field order follows the
@@ -90,7 +91,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         _disableInitializers();
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function initialize(
         address _relay,
         address _receiveUln302,
@@ -205,7 +206,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function addSourceConfig(
         uint32 _srcEid,
         SourceConfig calldata _config
@@ -222,7 +223,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit SourceConfigAdded(_srcEid, _config);
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function removeSourceConfig(
         uint32 _srcEid
     )
@@ -234,7 +235,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit SourceConfigRemoved(_srcEid);
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function addMessageLibs(
         address[] calldata _libs
     )
@@ -248,7 +249,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         }
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function removeMessageLibs(
         address[] calldata _libs
     )
@@ -261,7 +262,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         }
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function setFeeLib(
         address _feeLib
     )
@@ -272,7 +273,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit FeeLibSet(_feeLib);
     }
 
-    /// @inheritdoc IFdcVerifierDVN
+    /// @inheritdoc IIFdcVerifierDVN
     function withdrawFee(
         address _lib,
         address _to,

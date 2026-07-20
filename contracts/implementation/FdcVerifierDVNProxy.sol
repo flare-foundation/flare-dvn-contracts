@@ -2,7 +2,7 @@
 pragma solidity ^0.8.27;
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {IFdcVerifierDVN} from "./userInterfaces/IFdcVerifierDVN.sol";
+import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
 
 /**
  * @title FdcVerifierDVNProxy
@@ -29,7 +29,7 @@ contract FdcVerifierDVNProxy is ERC1967Proxy {
         ERC1967Proxy(
             _implementation,
             abi.encodeCall(
-                IFdcVerifierDVN.initialize,
+                IIFdcVerifierDVN.initialize,
                 (
                     _relay,
                     _receiveUln302,

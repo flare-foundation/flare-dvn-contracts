@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.35;
 
-import {PausableWithRoles} from "contracts/utils/PausableWithRoles.sol";
+import {PausableWithRoles} from "contracts/utils/implementation/PausableWithRoles.sol";
 
 /**
  * @title PausableWithRolesHarness

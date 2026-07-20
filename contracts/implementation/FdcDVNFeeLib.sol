@@ -6,8 +6,9 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
-import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
-import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
+import {IFdcDVNFeeLib} from "../userInterfaces/IFdcDVNFeeLib.sol";
+import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
+import {IFtsoV2} from "../userInterfaces/IFtsoV2.sol";
 
 /**
  * @title FdcDVNFeeLib
@@ -44,7 +45,7 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *      on-chain; a pushed-USD destination accepts this bounded skew and should
  *      keep a tight push cadence and narrow bounds.
  */
-contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
+contract FdcDVNFeeLib is IIFdcDVNFeeLib, Ownable2Step {
     using EnumerableSet for EnumerableSet.AddressSet;
 
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
@@ -97,7 +98,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         srcNativeDecimals = _srcNativeDecimals;
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function setDstConfig(
         uint32 _dstEid,
         DstConfig calldata _config
@@ -124,7 +125,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstConfigSet(_dstEid, _config);
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function removeDstConfig(
         uint32 _dstEid
     )
@@ -142,7 +143,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstConfigRemoved(_dstEid);
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function addUpdaters(
         address[] calldata _updaters
     )
@@ -156,7 +157,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         }
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function removeUpdaters(
         address[] calldata _updaters
     )
@@ -169,7 +170,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         }
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function setSrcNativeFeedId(
         bytes21 _feedId
     )
@@ -180,7 +181,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit SrcNativeFeedIdSet(_feedId);
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function setGasPriceBounds(
         uint32 _dstEid,
         uint128 _min,
@@ -194,7 +195,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit GasPriceBoundsSet(_dstEid, _min, _max);
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function setDstNativeUsdBounds(
         uint32 _dstEid,
         uint128 _min,
@@ -208,7 +209,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstNativeUsdBoundsSet(_dstEid, _min, _max);
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
+    /// @inheritdoc IIFdcDVNFeeLib
     function setSrcNativeUsdBounds(
         uint128 _min,
         uint128 _max

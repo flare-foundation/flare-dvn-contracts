@@ -3,8 +3,8 @@ pragma solidity ^0.8.27;
 
 import {Test} from "forge-std/Test.sol";
 
-import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
-import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
+import {FdcVerifierDVN} from "../contracts/implementation/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/implementation/FdcVerifierDVNProxy.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {EndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/EndpointV2.sol";

@@ -3,8 +3,8 @@ pragma solidity ^0.8.27;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
-import {FdcVerifierDVN} from "../../contracts/FdcVerifierDVN.sol";
-import {FdcVerifierDVNProxy} from "../../contracts/FdcVerifierDVNProxy.sol";
+import {FdcVerifierDVN} from "../../contracts/implementation/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../../contracts/implementation/FdcVerifierDVNProxy.sol";
 import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.sol";
 
 // solhint-disable no-console

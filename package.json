@@ -16,7 +16,7 @@
     "lint-sol-deployment": "solhint \"deployment/**/*.sol\"",
     "deploy_dvn": "bash deployment/scripts/deploy-dvn.sh",
     "build:upgrade-info": "FOUNDRY_PROFILE=upgrade_validation forge clean && FOUNDRY_PROFILE=upgrade_validation forge build",
-    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/FdcVerifierDVN.sol:FdcVerifierDVN",
+    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/implementation/FdcVerifierDVN.sol:FdcVerifierDVN",
     "typecheck": "tsc --noEmit",
     "lint:check": "eslint \"deployment/**/*.ts\"",
     "lint:fix": "eslint \"deployment/**/*.ts\" --fix",

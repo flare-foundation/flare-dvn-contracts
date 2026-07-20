@@ -3,7 +3,8 @@ pragma solidity ^0.8.27;
 
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {OwnableWithTimelock} from "./OwnableWithTimelock.sol";
-import {IPausableWithRoles} from "../userInterfaces/IPausableWithRoles.sol";
+import {IPausableWithRoles} from "../../userInterfaces/IPausableWithRoles.sol";
+import {IIPausableWithRoles} from "../interface/IIPausableWithRoles.sol";
 
 /**
  * @title PausableWithRoles
@@ -13,7 +14,7 @@ import {IPausableWithRoles} from "../userInterfaces/IPausableWithRoles.sol";
  * @dev Adapted from flare-smart-accounts. Uses its own ERC-7201 storage and does
  *      not inherit OpenZeppelin's `Pausable`.
  */
-abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
+abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles {
     using EnumerableSet for EnumerableSet.AddressSet;
 
     /// @custom:storage-location erc7201:utils.PausableWithRoles.State
@@ -52,7 +53,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
         emit Unpaused(msg.sender);
     }
 
-    /// @inheritdoc IPausableWithRoles
+    /// @inheritdoc IIPausableWithRoles
     function addPausers(
         address[] calldata _pausers
     )
@@ -67,7 +68,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
         }
     }
 
-    /// @inheritdoc IPausableWithRoles
+    /// @inheritdoc IIPausableWithRoles
     function removePausers(
         address[] calldata _pausers
     )
@@ -82,7 +83,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
         }
     }
 
-    /// @inheritdoc IPausableWithRoles
+    /// @inheritdoc IIPausableWithRoles
     function addUnpausers(
         address[] calldata _unpausers
     )
@@ -97,7 +98,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IPausableWithRoles {
         }
     }
 
-    /// @inheritdoc IPausableWithRoles
+    /// @inheritdoc IIPausableWithRoles
     function removeUnpausers(
         address[] calldata _unpausers
     )

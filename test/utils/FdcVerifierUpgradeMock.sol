@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {FdcVerifierDVN} from "../../contracts/FdcVerifierDVN.sol";
+import {FdcVerifierDVN} from "../../contracts/implementation/FdcVerifierDVN.sol";
 
 /**
  * @title FdcVerifierUpgradeMock

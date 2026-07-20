@@ -3,9 +3,9 @@ pragma solidity ^0.8.27;
 
 import {Test, stdError} from "forge-std/Test.sol";
 
-import {FdcDVNFeeLib} from "../contracts/FdcDVNFeeLib.sol";
-import {FdcVerifierDVN} from "../contracts/FdcVerifierDVN.sol";
-import {FdcVerifierDVNProxy} from "../contracts/FdcVerifierDVNProxy.sol";
+import {FdcDVNFeeLib} from "../contracts/implementation/FdcDVNFeeLib.sol";
+import {FdcVerifierDVN} from "../contracts/implementation/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/implementation/FdcVerifierDVNProxy.sol";
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
 import {IFtsoV2} from "../contracts/userInterfaces/IFtsoV2.sol";

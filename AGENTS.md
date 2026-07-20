@@ -12,7 +12,7 @@ genuinely emitted on the source chain; here that proof reduces to a Flare FDC
 Merkle root, so cross-chain messages are secured by the Flare validator set.
 Flare sits in the middle as the attestation layer; it is never endpoint A or B.
 
-`FdcVerifierDVN` (`contracts/FdcVerifierDVN.sol`) is deployed once per chain
+`FdcVerifierDVN` (`contracts/implementation/FdcVerifierDVN.sol`) is deployed once per chain
 and serves both DVN roles. On the send side it implements `ILayerZeroDVN`:
 the send library (`SendUln302`) calls `getFee`/`assignJob` when an OApp
 quotes/sends; `assignJob` is restricted to allowlisted message libraries
@@ -144,11 +144,15 @@ pnpm typecheck
 
 ```text
 contracts/
-  FdcVerifierDVN.sol       the DVN verifier implementation (UUPS)
-  FdcVerifierDVNProxy.sol  the ERC1967/UUPS proxy (the address OApps configure)
-  FdcDVNFeeLib.sol         the pricing hook implementation (push oracle + FTSO)
-  utils/                   shared helpers (OwnableWithTimelock, PausableWithRoles)
+  implementation/          contract implementations:
+    FdcVerifierDVN.sol       the DVN verifier (UUPS)
+    FdcVerifierDVNProxy.sol  the ERC1967/UUPS proxy (the address OApps configure)
+    FdcDVNFeeLib.sol         the pricing hook (push oracle + FTSO)
+  interface/               internal interfaces (II* prefix): the owner-gated
+                           governance surface, e.g. IIFdcVerifierDVN
   userInterfaces/          public interfaces (I* prefix), e.g. IFdcVerifierDVN
+  utils/                   shared base contracts, split implementation/ + interface/
+                           (OwnableWithTimelock, PausableWithRoles, IIPausableWithRoles)
 test/                      Foundry tests (<ContractName>.t.sol)
   utils/                   mocks (Relay, ReceiveUln302, OApp, payable FTSO)
   vendor/                  test-only vendored code (OpenZeppelin v4 Ownable,
@@ -167,9 +171,13 @@ soldeer.lock               pinned Solidity dependencies
 ```
 
 Public interfaces live in `contracts/userInterfaces/` with an `I` prefix and
-carry the events, errors, and function signatures; the implementation is
-`contract FdcVerifierDVN is IFdcVerifierDVN`. Tests reference errors through the
-interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
+carry the events, errors, and user-facing function signatures. Owner-gated
+(governance) functions live in an internal `II` interface (`is I...`) under
+`contracts/interface/` — or `contracts/utils/interface/` for shared base
+contracts — so `contract FdcVerifierDVN is IIFdcVerifierDVN`. Every
+interface-implementing function carries an `@inheritdoc` naming its declaring
+interface. Tests reference errors through the interface, e.g.
+`IFdcVerifierDVN.WrongSourceId.selector`.
 
 ## Architecture
 
