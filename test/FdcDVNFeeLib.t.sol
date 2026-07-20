@@ -103,7 +103,7 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
         feeLib.setDstConfig(DST_EID, config);
 
-        (, uint64 gasUnits, , , , ) = feeLib.dstConfigs(DST_EID);
+        (, uint64 gasUnits, , , , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(gasUnits, 500_000);
     }
 
@@ -148,7 +148,7 @@ contract FdcDVNFeeLibTest is Test {
         config.multiplierBps = 10_000;
         feeLib.setDstConfig(DST_EID, config);
 
-        (, , uint16 multiplierBps, , , ) = feeLib.dstConfigs(DST_EID);
+        (, , uint16 multiplierBps, , , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(multiplierBps, 10_000);
     }
 
@@ -157,7 +157,7 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
         feeLib.removeDstConfig(DST_EID);
 
-        (, uint64 gasUnits, , , , ) = feeLib.dstConfigs(DST_EID);
+        (, uint64 gasUnits, , , , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(gasUnits, 0, "config not deleted");
         (uint128 gasPriceWei, , , ) = feeLib.dstPrices(DST_EID);
         assertEq(gasPriceWei, 0, "prices not deleted");
@@ -663,6 +663,28 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(expected, 4.5e20, "worked example drifted");
     }
 
+    function testGetFeeIncludesRelayFee() public {
+        // The default config (relayFeeWei = 0) is the baseline; every other
+        // getFee test running unchanged on it proves zero is cost-neutral.
+        uint256 baseline = feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // Configure a destination Relay protocol fee; it joins the modelled
+        // destination cost, so it is converted at the same USD ratio and
+        // carries the same margin as the gas leg.
+        uint88 relayFee = 0.03 ether; // divisible by 3 so the USD ratio stays exact
+        IFdcDVNFeeLib.DstConfig memory config = _config();
+        config.relayFeeWei = relayFee;
+        feeLib.setDstConfig(DST_EID, config);
+
+        (, , , , , , uint88 storedRelayFee) = feeLib.dstConfigs(DST_EID);
+        assertEq(storedRelayFee, relayFee, "relay fee not stored");
+
+        uint256 expected =
+            (uint256(GAS_UNITS) * GAS_PRICE + relayFee) * DST_USD / SRC_USD * MULTIPLIER_BPS / 10_000;
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
+        assertGt(expected, baseline, "relay fee did not raise the quote");
+    }
+
     function testGetFeeIgnoresUnusedArgs() public view {
         uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
         assertEq(feeLib.getFee(DST_EID, 99, address(0), "opts"), fee);
@@ -1069,7 +1091,8 @@ contract FdcDVNFeeLibTest is Test {
                 multiplierBps: MULTIPLIER_BPS,
                 maxPriceAge: MAX_PRICE_AGE,
                 dstNativeDecimals: 18,
-                dstNativeFeedId: bytes21(0)
+                dstNativeFeedId: bytes21(0),
+                relayFeeWei: 0
             });
     }
 

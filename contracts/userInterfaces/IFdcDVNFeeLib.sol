@@ -33,6 +33,10 @@ interface IFdcDVNFeeLib {
      *        1..36.
      * @param dstNativeFeedId FTSO feed id of the destination native token;
      *        zero means the price is updater-pushed instead.
+     * @param relayFeeWei Destination Relay protocol fee of one verification
+     *        (its `protocolFeeInWei`), in destination-native wei; added to the
+     *        modelled gas cost at quote time. Zero while the destination Relay
+     *        charges no fee.
      */
     struct DstConfig {
         uint128 floorUsd;
@@ -40,7 +44,9 @@ interface IFdcDVNFeeLib {
         uint16 multiplierBps;
         uint32 maxPriceAge;
         uint8 dstNativeDecimals;
+        // The two fields below share a slot (21 + 11 = 32 bytes).
         bytes21 dstNativeFeedId;
+        uint88 relayFeeWei;
     }
 
     /**
@@ -361,7 +367,8 @@ interface IFdcDVNFeeLib {
             uint16 multiplierBps,
             uint32 maxPriceAge,
             uint8 dstNativeDecimals,
-            bytes21 dstNativeFeedId
+            bytes21 dstNativeFeedId,
+            uint88 relayFeeWei
         );
 
     /**

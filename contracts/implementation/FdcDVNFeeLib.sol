@@ -16,7 +16,7 @@ import {IFtsoV2} from "../userInterfaces/IFtsoV2.sol";
  *         push-oracle design: an off-chain updater pushes destination gas
  *         prices (and, on chains without FTSO, native USD prices) on-chain,
  *         and `getFee` computes
- *         `max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
+ *         `max((gasUnits * dstGasPrice + relayFeeWei) * dstUsd / srcUsd * multiplier,
  *         floorUsd / srcUsd)` in source-chain native wei. Where an FTSO feed
  *         id is configured (Flare chains), the native USD price is read live
  *         from FTSO via the ContractRegistry instead of being pushed. Quotes
@@ -315,7 +315,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, Ownable2Step {
         // and this reduces to the plain USD-ratio conversion.
         uint256 srcScale = 10 ** srcNativeDecimals;
         uint256 dstScale = 10 ** config.dstNativeDecimals;
-        uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei;
+        uint256 costDstWei = uint256(config.gasUnits) * prices.gasPriceWei + config.relayFeeWei;
         uint256 costSrcWei = Math.mulDiv(costDstWei, dstUsd, srcUsd, Math.Rounding.Ceil);
         costSrcWei = Math.mulDiv(costSrcWei, srcScale, dstScale, Math.Rounding.Ceil);
         _fee = Math.mulDiv(costSrcWei, config.multiplierBps, BPS_DENOMINATOR, Math.Rounding.Ceil);

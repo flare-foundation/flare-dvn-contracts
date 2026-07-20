@@ -227,10 +227,14 @@ which calls the library's `withdrawFee`.
 `FdcDVNFeeLib` is the pricing implementation (one instance per chain,
 following dvn-demo's `docs/gas-oracle-design.md`):
 
-- `fee = max(gasUnits * dstGasPrice * dstUsd / srcUsd * multiplier,
+- `fee = max((gasUnits * dstGasPrice + relayFeeWei) * dstUsd / srcUsd * multiplier,
   floorUsd / srcUsd)`, quoted in source-chain native wei; per-destination
   config (`setDstConfig`: gas units, multiplier bps, USD floor, max price
-  age, optional FTSO feed id).
+  age, optional FTSO feed id, destination Relay protocol fee). `relayFeeWei`
+  mirrors the destination Relay's `protocolFeeInWei` (zero while it charges
+  none — every current pathway) and is owner config, not an updater push:
+  it is governance-set on the destination and rarely changes, so when it
+  does, the response is a `setDstConfig` update.
 - Native USD prices come live from FTSO (feed id configured; Flare chains,
   resolved via the ContractRegistry and read through `IFtsoV2`, a view
   projection of the production payable interface — sound for zero-fee core
