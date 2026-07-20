@@ -45,7 +45,7 @@ contract FdcDVNFeeLibTest is Test {
         vm.warp(1_000_000);
 
         feeLib = new FdcDVNFeeLib(address(this), 18);
-        feeLib.setUpdater(UPDATER, true);
+        feeLib.addUpdaters(_one(UPDATER));
         feeLib.setDstConfig(DST_EID, _config());
 
         vm.startPrank(UPDATER);
@@ -185,27 +185,89 @@ contract FdcDVNFeeLibTest is Test {
 
     // ── Updater administration ────────────────────────────────────────────────
 
-    function testSetUpdaterStoresAndEmits() public {
+    function testAddRemoveUpdaters() public {
+        address newUpdater = address(0xB07);
         vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.UpdaterSet(address(0xB07), true);
-        feeLib.setUpdater(address(0xB07), true);
-        assertTrue(feeLib.updaters(address(0xB07)));
+        emit IFdcDVNFeeLib.UpdaterAdded(newUpdater);
+        feeLib.addUpdaters(_one(newUpdater));
+        assertTrue(feeLib.isUpdater(newUpdater), "not allowlisted");
+        assertEq(feeLib.getUpdaters().length, 2, "expected setUp updater + new");
 
-        feeLib.setUpdater(address(0xB07), false);
-        assertFalse(feeLib.updaters(address(0xB07)));
+        vm.expectRevert(abi.encodeWithSelector(IFdcDVNFeeLib.UpdaterAlreadyAdded.selector, newUpdater));
+        feeLib.addUpdaters(_one(newUpdater));
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.UpdaterRemoved(newUpdater);
+        feeLib.removeUpdaters(_one(newUpdater));
+        assertFalse(feeLib.isUpdater(newUpdater), "still allowlisted");
+        assertTrue(feeLib.isUpdater(UPDATER), "setUp updater dropped");
+        assertEq(feeLib.getUpdaters().length, 1, "expected only setUp updater");
+
+        vm.expectRevert(abi.encodeWithSelector(IFdcDVNFeeLib.NotUpdater.selector, newUpdater));
+        feeLib.removeUpdaters(_one(newUpdater));
     }
 
-    function testSetUpdaterRevertZeroAddress() public {
+    function testAddUpdatersRevertZeroAddress() public {
         vm.expectRevert(IFdcDVNFeeLib.ZeroAddress.selector);
-        feeLib.setUpdater(address(0), true);
+        feeLib.addUpdaters(_one(address(0)));
     }
 
-    function testSetUpdaterRevertNonOwner() public {
+    function testUpdatersSetAddRemoveMiddle() public {
+        // Fresh lib so enumeration starts empty, independent of setUp.
+        FdcDVNFeeLib lib = new FdcDVNFeeLib(address(this), 18);
+        address a = makeAddr("updaterA");
+        address b = makeAddr("updaterB");
+        address c = makeAddr("updaterC");
+        address[] memory three = new address[](3);
+        three[0] = a;
+        three[1] = b;
+        three[2] = c;
+        lib.addUpdaters(three);
+        assertEq(lib.getUpdaters().length, 3, "expected 3 updaters");
+
+        // Remove the middle one (swap-and-pop); the others remain and
+        // enumeration stays correct regardless of order.
+        lib.removeUpdaters(_one(b));
+        assertTrue(lib.isUpdater(a), "a dropped");
+        assertFalse(lib.isUpdater(b), "b not removed");
+        assertTrue(lib.isUpdater(c), "c dropped");
+
+        address[] memory remaining = lib.getUpdaters();
+        assertEq(remaining.length, 2, "expected 2 after removal");
+        bool hasA = remaining[0] == a || remaining[1] == a;
+        bool hasC = remaining[0] == c || remaining[1] == c;
+        assertTrue(hasA && hasC, "remaining set should be {a, c}");
+    }
+
+    function testAddUpdatersRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        feeLib.setUpdater(address(0xB07), true);
+        feeLib.addUpdaters(_one(address(0xB07)));
+    }
+
+    function testRemoveUpdatersRevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        feeLib.removeUpdaters(_one(UPDATER));
+    }
+
+    function testAddUpdatersBatchIsAtomic() public {
+        FdcDVNFeeLib lib = new FdcDVNFeeLib(address(this), 18);
+        address a = makeAddr("updaterA");
+        address[] memory dup = new address[](2);
+        dup[0] = a;
+        dup[1] = a; // duplicate: the second entry reverts the whole batch
+
+        vm.expectRevert(abi.encodeWithSelector(IFdcDVNFeeLib.UpdaterAlreadyAdded.selector, a));
+        lib.addUpdaters(dup);
+
+        // Atomic: the first (valid) entry is rolled back with the revert.
+        assertFalse(lib.isUpdater(a), "batch was not atomic");
+        assertEq(lib.getUpdaters().length, 0, "set not empty after reverted batch");
     }
 
     // ── Price pushes ──────────────────────────────────────────────────────────
@@ -569,7 +631,7 @@ contract FdcDVNFeeLibTest is Test {
 
         // The documented recovery sequence, in order:
         // 1. revoke the compromised updater.
-        feeLib.setUpdater(UPDATER, false);
+        feeLib.removeUpdaters(_one(UPDATER));
         vm.prank(UPDATER);
         vm.expectRevert(IFdcDVNFeeLib.OnlyUpdater.selector);
         feeLib.setSrcNativeUsd(SRC_USD, _now());
@@ -581,7 +643,7 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(max, 1e18, "bounds max not installed");
 
         // 3. push a fresh in-band price from a trusted updater.
-        feeLib.setUpdater(trusted, true);
+        feeLib.addUpdaters(_one(trusted));
         vm.prank(trusted);
         feeLib.setSrcNativeUsd(SRC_USD, _tick());
 
@@ -837,7 +899,7 @@ contract FdcDVNFeeLibTest is Test {
         // gas ratio factor is 1, but the USD floor scales by 10^6: floorUsd=1
         // (1e-18 USD) at srcUsd=1 (1e-18 USD/token) is one src token = 1e6.
         FdcDVNFeeLib lib6 = new FdcDVNFeeLib(address(this), 6);
-        lib6.setUpdater(UPDATER, true);
+        lib6.addUpdaters(_one(UPDATER));
         IFdcDVNFeeLib.DstConfig memory config = _config();
         config.gasUnits = 1;
         config.multiplierBps = 10_000;
@@ -1062,5 +1124,10 @@ contract FdcDVNFeeLibTest is Test {
     function _tick() internal returns (uint64) {
         vm.warp(vm.getBlockTimestamp() + 1);
         return _now();
+    }
+
+    function _one(address _account) private pure returns (address[] memory arr) {
+        arr = new address[](1);
+        arr[0] = _account;
     }
 }

@@ -3,6 +3,7 @@ pragma solidity ^0.8.27;
 
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
+import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "./userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
@@ -107,6 +108,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         localEid = _localEid;
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function verifyPacket(
         IEVMTransaction.Proof calldata _proof
     )
@@ -188,6 +190,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         );
     }
 
+    /// @inheritdoc ILayerZeroDVN
     function assignJob(
         AssignJobParam calldata _param,
         bytes calldata _options
@@ -202,6 +205,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function addSourceConfig(
         uint32 _srcEid,
         SourceConfig calldata _config
@@ -218,6 +222,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit SourceConfigAdded(_srcEid, _config);
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function removeSourceConfig(
         uint32 _srcEid
     )
@@ -256,6 +261,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         }
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function setFeeLib(
         address _feeLib
     )
@@ -266,6 +272,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         emit FeeLibSet(_feeLib);
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function withdrawFee(
         address _lib,
         address _to,
@@ -298,6 +305,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         return messageLibs.values();
     }
 
+    /// @inheritdoc IFdcVerifierDVN
     function rootAvailable(
         uint64 _votingRound
     )
@@ -307,6 +315,7 @@ contract FdcVerifierDVN is IFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
         return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
     }
 
+    /// @inheritdoc ILayerZeroDVN
     function getFee(
         uint32 _dstEid,
         uint64 _confirmations,

@@ -76,13 +76,19 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Emitted when an updater is allowed or disallowed to push prices.
+     * @notice Emitted when an updater is allowed to push prices.
      * @param updater The updater address.
-     * @param allowed Whether the updater may push prices.
      */
-    event UpdaterSet(
-        address indexed updater,
-        bool allowed
+    event UpdaterAdded(
+        address indexed updater
+    );
+
+    /**
+     * @notice Emitted when an updater is disallowed from pushing prices.
+     * @param updater The updater address.
+     */
+    event UpdaterRemoved(
+        address indexed updater
     );
 
     /**
@@ -231,6 +237,22 @@ interface IFdcDVNFeeLib {
     error OnlyUpdater();
 
     /**
+     * @notice Reverts when adding an updater that is already allowed.
+     * @param updater The updater address.
+     */
+    error UpdaterAlreadyAdded(
+        address updater
+    );
+
+    /**
+     * @notice Reverts when removing an updater that is not allowed.
+     * @param updater The updater address.
+     */
+    error NotUpdater(
+        address updater
+    );
+
+    /**
      * @notice Reverts when a required address argument is the zero address.
      */
     error ZeroAddress();
@@ -289,13 +311,20 @@ interface IFdcDVNFeeLib {
         external;
 
     /**
-     * @notice Allows or disallows an updater to push prices.
-     * @param _updater The updater address (the off-chain price bot).
-     * @param _allowed Whether the updater may push prices.
+     * @notice Allows one or more updaters to push prices.
+     * @param _updaters The updater addresses (the off-chain price bots).
      */
-    function setUpdater(
-        address _updater,
-        bool _allowed
+    function addUpdaters(
+        address[] calldata _updaters
+    )
+        external;
+
+    /**
+     * @notice Disallows one or more updaters from pushing prices.
+     * @param _updaters The updater addresses.
+     */
+    function removeUpdaters(
+        address[] calldata _updaters
     )
         external;
 
@@ -452,11 +481,18 @@ interface IFdcDVNFeeLib {
      * @notice Returns whether an address may push prices.
      * @param _updater The updater address.
      */
-    function updaters(
+    function isUpdater(
         address _updater
     )
         external view
         returns (bool);
+
+    /**
+     * @notice Returns all updaters currently allowed to push prices.
+     * @dev Order is not stable across removals (swap-and-pop).
+     * @return The allowlisted updater addresses.
+     */
+    function getUpdaters() external view returns (address[] memory);
 
     /**
      * @notice Returns the sanity bounds on a destination's pushed gas price.

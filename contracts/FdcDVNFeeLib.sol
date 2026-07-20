@@ -5,6 +5,7 @@ import {ContractRegistry} from "flare-periphery/src/flare/ContractRegistry.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {IFdcDVNFeeLib} from "./userInterfaces/IFdcDVNFeeLib.sol";
 import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
 
@@ -35,19 +36,17 @@ import {IFtsoV2} from "./userInterfaces/IFtsoV2.sol";
  *      per-block FastUpdater deltas on top — so reading both in a single quote
  *      yields values at most block-latency (seconds) apart, bounding the ratio
  *      skew. So a production destination should price BOTH the source and
- *      destination native USD from core feeds — not an arbitrary custom feed,
- *      whose update cadence need not track the core cadence, and not a mix of
- *      FTSO and pushed. When either leg is updater-pushed, the
- *      two legs can briefly reflect different moments (one updated, the other
- *      not yet), skewing the ratio within a market move until both catch up.
- *      Each push carries an observation timestamp and is individually
- *      fresh/monotonic, but cross-leg coherence is not enforced on-chain; a
- *      pushed-USD destination accepts this bounded skew and should keep a
- *      tight push cadence and narrow bounds. (An atomic per-destination USD
- *      snapshot would enforce it on-chain — deferred while the shipped
- *      deployment uses core feeds.)
+ *      destination native USD from core feeds. When either leg is
+ *      updater-pushed, the two legs can briefly reflect different moments (one
+ *      updated, the other not yet), skewing the ratio within a market move
+ *      until both catch up. Each push carries an observation timestamp and is
+ *      individually fresh/monotonic, but cross-leg coherence is not enforced
+ *      on-chain; a pushed-USD destination accepts this bounded skew and should
+ *      keep a tight push cadence and narrow bounds.
  */
 contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
+    using EnumerableSet for EnumerableSet.AddressSet;
+
     // Updater-pushed prices for one destination; USD prices are 1e18-scaled.
     // Timestamps are the updater's OBSERVATION times (validated at push), not
     // transaction inclusion times, so freshness survives mempool delays.
@@ -69,7 +68,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
 
     mapping(uint32 dstEid => DstConfig) public dstConfigs;
     mapping(uint32 dstEid => DstPrices) public dstPrices;
-    mapping(address updater => bool allowed) public updaters;
+    EnumerableSet.AddressSet private updaters;
 
     bytes21 public srcNativeFeedId;
     uint128 public srcNativeUsd;
@@ -84,7 +83,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
     Bounds public srcNativeUsdBounds;
 
     modifier onlyUpdater() {
-        require(updaters[msg.sender], OnlyUpdater());
+        require(updaters.contains(msg.sender), OnlyUpdater());
         _;
     }
 
@@ -98,6 +97,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         srcNativeDecimals = _srcNativeDecimals;
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setDstConfig(
         uint32 _dstEid,
         DstConfig calldata _config
@@ -124,6 +124,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstConfigSet(_dstEid, _config);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function removeDstConfig(
         uint32 _dstEid
     )
@@ -141,18 +142,34 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstConfigRemoved(_dstEid);
     }
 
-    function setUpdater(
-        address _updater,
-        bool _allowed
+    /// @inheritdoc IFdcDVNFeeLib
+    function addUpdaters(
+        address[] calldata _updaters
     )
         external
         onlyOwner
     {
-        require(_updater != address(0), ZeroAddress());
-        updaters[_updater] = _allowed;
-        emit UpdaterSet(_updater, _allowed);
+        for (uint256 i = 0; i < _updaters.length; i++) {
+            require(_updaters[i] != address(0), ZeroAddress());
+            require(updaters.add(_updaters[i]), UpdaterAlreadyAdded(_updaters[i]));
+            emit UpdaterAdded(_updaters[i]);
+        }
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
+    function removeUpdaters(
+        address[] calldata _updaters
+    )
+        external
+        onlyOwner
+    {
+        for (uint256 i = 0; i < _updaters.length; i++) {
+            require(updaters.remove(_updaters[i]), NotUpdater(_updaters[i]));
+            emit UpdaterRemoved(_updaters[i]);
+        }
+    }
+
+    /// @inheritdoc IFdcDVNFeeLib
     function setSrcNativeFeedId(
         bytes21 _feedId
     )
@@ -163,6 +180,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit SrcNativeFeedIdSet(_feedId);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setGasPriceBounds(
         uint32 _dstEid,
         uint128 _min,
@@ -176,6 +194,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit GasPriceBoundsSet(_dstEid, _min, _max);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setDstNativeUsdBounds(
         uint32 _dstEid,
         uint128 _min,
@@ -189,6 +208,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstNativeUsdBoundsSet(_dstEid, _min, _max);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setSrcNativeUsdBounds(
         uint128 _min,
         uint128 _max
@@ -201,6 +221,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit SrcNativeUsdBoundsSet(_min, _max);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setGasPrice(
         uint32 _dstEid,
         uint128 _gasPriceWei,
@@ -220,6 +241,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit GasPriceSet(_dstEid, _gasPriceWei, _observedAt);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setDstNativeUsd(
         uint32 _dstEid,
         uint128 _usd,
@@ -239,6 +261,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit DstNativeUsdSet(_dstEid, _usd, _observedAt);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function setSrcNativeUsd(
         uint128 _usd,
         uint64 _observedAt
@@ -256,6 +279,7 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         emit SrcNativeUsdSet(_usd, _observedAt);
     }
 
+    /// @inheritdoc IFdcDVNFeeLib
     function getFee(
         uint32 _dstEid,
         uint64 /* _confirmations */,
@@ -299,6 +323,24 @@ contract FdcDVNFeeLib is IFdcDVNFeeLib, Ownable2Step {
         if (_fee < floorSrcWei) {
             _fee = floorSrcWei;
         }
+    }
+
+    /// @inheritdoc IFdcDVNFeeLib
+    function isUpdater(
+        address _updater
+    )
+        external view
+        returns (bool)
+    {
+        return updaters.contains(_updater);
+    }
+
+    /// @inheritdoc IFdcDVNFeeLib
+    function getUpdaters()
+        external view
+        returns (address[] memory)
+    {
+        return updaters.values();
     }
 
     /**

@@ -228,8 +228,8 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   projection of the production payable interface — sound for zero-fee core
   feeds, reverts fail-safe if a feed fee is ever set; see `IFtsoV2`) or from
   updater-pushed values (chains without FTSO). Destination gas prices are
-  always pushed by the updater role (`setUpdater`) — the off-chain price
-  bot, which can only push prices.
+  always pushed by the updater role (`addUpdaters`/`removeUpdaters`) — the
+  off-chain price bot, which can only push prices.
 - Every push carries an `observedAt` timestamp — when the bot actually read
   the market, not when the transaction landed. A push is rejected when the
   observation is in the future, already older than the destination's
@@ -265,7 +265,7 @@ following dvn-demo's `docs/gas-oracle-design.md`):
   `setDstNativeUsdBounds`, `setSrcNativeUsdBounds`) cap each updater-pushed
   value to a `[min, max]` band — defence in depth against a compromised or
   buggy updater key (the key can otherwise only cause bounded, event-visible
-  mispricing, killable via `setUpdater`). Bands are enforced both at push time
+  mispricing, killable via `removeUpdaters`). Bands are enforced both at push time
   **and re-checked inside `getFee`** against the *current* band, so tightening
   bounds during incident recovery (after revoking the updater) rejects an
   already-stored out-of-range value immediately instead of serving it until it
@@ -409,7 +409,7 @@ the moment the feed id is switched to pushed mode; bounds only protect that
 switch if they are configured. Recover in this order, atomically where the
 multisig allows batching:
 
-1. revoke the compromised updater (`setUpdater(key, false)`);
+1. revoke the compromised updater (`removeUpdaters([key])`);
 2. install (or verify) complete non-zero bounds for every pushed input and
    read them back;
 3. push a fresh valid price with a trusted updater key;
