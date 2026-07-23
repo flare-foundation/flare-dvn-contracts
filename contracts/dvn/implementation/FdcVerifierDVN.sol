@@ -5,40 +5,25 @@ import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
-import {IReceiveUlnLookup} from "../userInterfaces/IReceiveUlnLookup.sol";
+import {IReceiveUlnLookup} from "../../userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
-import {PausableWithRoles} from "../utils/implementation/PausableWithRoles.sol";
-import {IFdcVerifierDVN} from "../userInterfaces/IFdcVerifierDVN.sol";
+import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
+import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
-import {IFdcDVNFeeLib} from "../userInterfaces/IFdcDVNFeeLib.sol";
+import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
  * @title FdcVerifierDVN
- * @notice A LayerZero V2 DVN verifier backed by Flare FDC `EVMTransaction`
- *         attestations, deployed once per destination chain. The off-chain
- *         worker proves the source `PacketSent` log with FDC, then calls
- *         `verifyPacket` here. The contract checks that proof against the FDC
- *         Merkle root held by the `Relay` on this chain (Flare's own Relay, or
- *         a relayed mirror on a non-Flare chain), confirms the packet came
- *         from a configured source chain and its Endpoint, and hands it to
- *         LayerZero's `ReceiveUln302` so the message can be delivered.
- *         Verification trust reduces to the Flare validator set plus
- *         governance's timelocked power to upgrade this verifier: it is a
- *         UUPS implementation behind a proxy, so the owner (governance) can
- *         replace the verification logic, but only through the same
- *         `onlyOwnerWithTimelock` path as config changes — with a non-zero
- *         timelock duration set, only after a public delay. The owner also manages
- *         the per-source configs and the send-side wiring (fee lib,
- *         message-library allowlist, fee withdrawal, timelock). Adding a source
- *         is timelocked (it can weaken verification); removing one is immediate,
- *         as it blocks new votes for that pathway. A pauser can additionally
- *         halt `verifyPacket` at once via the pause switch (the fast,
- *         chain-wide circuit breaker). Removal is not a complete
- *         kill switch: a vote already stored in `ReceiveUln302` survives and
- *         can still be committed, so incident response must also rotate the
- *         affected OApps' receive-ULN config (see AGENTS.md).
+ * @notice FDC-backed LayerZero V2 DVN, deployed once per destination chain.
+ *         It proves source `PacketSent` logs against the local Relay,
+ *         submits votes to `ReceiveUln302`, and implements send-side job
+ *         quoting and assignment.
+ * @dev UUPS proxy. Source additions and upgrades use the owner-timelock
+ *      path; source removal and the role-gated pause are immediate. Removal
+ *      does not clear stored ULN votes, so incident response must also
+ *      rotate affected OApps' receive config (AGENTS.md).
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
@@ -63,17 +48,15 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
-    // Sequential storage, set in `initialize` (not immutables). Append-only
-    // across upgrades: never reorder or remove these; add new state only at the
-    // end. The bases keep their state outside this layout — ownership,
-    // initialization, timelock, and pause in ERC-7201 namespaces; the proxy's
-    // implementation pointer in an ERC-1967 slot — so they never collide with it.
+    // Sequential proxy storage (initialized, not immutable). Append-only:
+    // never reorder/remove; add new state only at the end. Ownership,
+    // initialization, timelock, and pause use ERC-7201 namespaces; the
+    // implementation pointer uses ERC-1967.
     IRelay public relay;
     address public receiveUln302;
     uint32 public localEid;
 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
-    mapping(bytes32 packetKey => bool everVerified) public hasEverVerified;
     EnumerableSet.AddressSet private messageLibs;
     IFdcDVNFeeLib public feeLib;
 
@@ -82,10 +65,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         _;
     }
 
-    /// @dev The implementation is never initialized directly; the constructor only
-    ///      disables initializers so the logic contract cannot be taken over. The
-    ///      upgrade-safety validator flags any constructor, so the intent is waived
-    ///      here (`testImplementationCannotBeInitialized` proves the disable holds).
+    /// @dev Disables initializers so the logic contract cannot be taken over.
+    ///      The upgrade validator flags any constructor, hence the waiver;
+    ///      `testImplementationCannotBeInitialized` proves the lock holds.
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
@@ -96,7 +78,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         address _relay,
         address _receiveUln302,
         uint32 _localEid,
-        address _initialOwner
+        address _initialOwner,
+        address _feeLib,
+        address[] calldata _messageLibs
     )
         external
         initializer
@@ -107,6 +91,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         relay = IRelay(_relay);
         receiveUln302 = _receiveUln302;
         localEid = _localEid;
+        _setFeeLib(_feeLib);
+        _addMessageLibs(_messageLibs);
     }
 
     /// @inheritdoc IFdcVerifierDVN
@@ -141,11 +127,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         SourceConfig memory config = sourceConfigs[decodedHeader.srcEid];
         require(config.fdcSourceId != bytes32(0), SourceNotConfigured(decodedHeader.srcEid));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
-        // The config value is a floor: the FDC attestation proves the source
-        // transaction had at least the requested confirmations, so a stronger
-        // proof is strictly better evidence and must not be rejected. The
-        // proven value is forwarded below, so an OApp whose receive-ULN
-        // requires more than the floor can still be served.
+        // FDC proves at least the requested confirmation count. Treat the
+        // config as a floor and forward the proven value, serving OApps that
+        // require more.
         uint16 provenConfirmations = _proof.data.requestBody.requiredConfirmations;
         require(
             provenConfirmations >= config.requiredConfirmations,
@@ -153,13 +137,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         );
         require(packetSent.emitterAddress == config.sourceEndpointV2, WrongEmitter(packetSent.emitterAddress));
 
-        // No-downgrade guard on the LIVE ULN vote: ReceiveUln302.verify
-        // overwrites our slot, so a repeat submission may only create or
-        // strengthen the vote, never weaken it. Because commitVerification
-        // deletes the vote, `submitted` is false whenever re-verification is
-        // genuinely needed (e.g. the nilify recovery flow), and a redundant
-        // submission reverts as a whole — refunding the Relay fee — instead
-        // of paying for a no-op.
+        // ReceiveUln302.verify overwrites this DVN's live vote; accept only
+        // a new or stronger vote. commitVerification clears it, allowing
+        // legitimate re-verification (e.g. nilify recovery). Redundant
+        // submissions revert atomically, including the Relay fee.
         bytes32 headerHash = keccak256(packetHeader);
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
@@ -168,11 +149,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         );
         require(!submitted || provenConfirmations > storedConfirmations, AlreadyVerified(storedConfirmations));
 
-        // Permanent historical record, never cleared; NOT an active-vote
-        // signal — the worker gates submissions on `needsVerification`.
-        bytes32 key = keccak256(abi.encode(headerHash, payloadHash));
-        hasEverVerified[key] = true;
-
         IReceiveUlnE2(receiveUln302).verify(
             packetHeader,
             payloadHash,
@@ -180,7 +156,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         );
 
         emit Verified(
-            key,
+            keccak256(abi.encode(headerHash, payloadHash)),
             _proof.data.votingRound,
             decodedHeader.receiver,
             decodedHeader.srcEid,
@@ -242,11 +218,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external
         onlyOwner
     {
-        for (uint256 i = 0; i < _libs.length; i++) {
-            require(_libs[i] != address(0), ZeroAddress());
-            require(messageLibs.add(_libs[i]), MessageLibAlreadyAdded(_libs[i]));
-            emit MessageLibAdded(_libs[i]);
-        }
+        _addMessageLibs(_libs);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -269,8 +241,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external
         onlyOwner
     {
-        feeLib = IFdcDVNFeeLib(_feeLib);
-        emit FeeLibSet(_feeLib);
+        _setFeeLib(_feeLib);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -338,11 +309,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external view
         returns (bool)
     {
-        // Live ULN state: `submitted` is cleared when commitVerification
-        // consumes the vote, so a re-verification (e.g. after nilify) reports
-        // as needed again. Contrast `hasEverVerified`, which never clears.
-        // Mirrors the no-downgrade guard in `verifyPacket`: a vote weaker than
-        // `_minConfirmations` counts as needing a (stronger) submission.
+        // Mirrors verifyPacket's live-vote guard: true when no vote is
+        // stored (including after consumption) or the stored vote is below
+        // `_minConfirmations`.
         (bool submitted, uint64 confirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             _headerHash,
             _payloadHash,
@@ -352,10 +321,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /**
-     * @notice Upgrades the UUPS implementation through the owner-timelock path.
-     * @dev With a non-zero timelock duration, the exact call is queued for
-     *      permissionless execution after its ETA. With duration zero, the
-     *      owner's call executes immediately.
+     * @notice Upgrades the UUPS implementation through the owner-timelock
+     *         path: with a nonzero duration the exact call is queued for
+     *         permissionless execution after its ETA; with zero it executes
+     *         immediately.
      * @param _newImplementation The new implementation address.
      * @param _data Optional post-upgrade initialization calldata.
      */
@@ -371,10 +340,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /**
-     * @notice Disabled: ownership can never be renounced.
-     * @dev Governance is a permanent multisig, so an orphaned owner would
-     *      brick source-config administration and the send-side fee lib wiring.
-     *      Ownership can still be transferred (two-step) to rotate the multisig.
+     * @notice Disabled to prevent permanently frozen administration; rotate
+     *         governance through two-step ownership transfer.
      */
     function renounceOwnership()
         public
@@ -384,8 +351,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         revert RenounceDisabled();
     }
 
-    // UUPS authorization is enforced by `onlyOwnerWithTimelock` on
-    // `upgradeToAndCall` above; this hook is intentionally empty.
+    /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the
+    ///      `upgradeToAndCall` wrapper above.
     function _authorizeUpgrade(
         address _newImplementation
     )
@@ -393,8 +360,28 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         override
     {}
 
-    // Pricing is delegated to the owner-set fee lib so the model can evolve
-    // (flat fee, pushed gas oracle, FTSO conversion) without redeploying the
+    function _setFeeLib(
+        address _feeLib
+    )
+        internal
+    {
+        feeLib = IFdcDVNFeeLib(_feeLib);
+        emit FeeLibSet(_feeLib);
+    }
+
+    function _addMessageLibs(
+        address[] calldata _libs
+    )
+        internal
+    {
+        for (uint256 i = 0; i < _libs.length; i++) {
+            require(_libs[i] != address(0), ZeroAddress());
+            require(messageLibs.add(_libs[i]), MessageLibAlreadyAdded(_libs[i]));
+            emit MessageLibAdded(_libs[i]);
+        }
+    }
+
+    // Pricing is delegated so the model can evolve without redeploying the
     // DVN. While no fee lib is configured, jobs are accepted and quoted at
     // zero.
     function _quote(
@@ -406,10 +393,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
         returns (uint256 _fee)
     {
-        // FDC's requested-confirmations field is uint16, so this DVN can never
-        // prove more than that. Reject an OApp whose receive-ULN asks for more
-        // at quote/assign time — otherwise the worker buys a proof that can
-        // never satisfy the commit.
+        // FDC confirmations are uint16; reject higher demands here so the
+        // worker never buys a proof that cannot commit.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
         IFdcDVNFeeLib lib = feeLib;
@@ -483,20 +468,14 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     {
         require(_encodedPayload.length >= PACKET_MIN_LENGTH, PacketTooShort(_encodedPayload.length));
         _header = new bytes(PACKET_HEADER_LENGTH);
-        // Copy the header in one MCOPY (Cancun) rather than byte-by-byte. Both
-        // data regions start 0x20 past their length word, and the length is
-        // exact (PACKET_HEADER_LENGTH), so there is no over-copy.
+        // Cancun MCOPY copies the exact 81-byte header without over-copy.
         // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mcopy(add(_header, 0x20), add(_encodedPayload, 0x20), PACKET_HEADER_LENGTH)
         }
 
-        // Hash the payload tail directly in memory instead of first copying it
-        // into a new bytes array. keccak256 takes a (pointer, length), so it can
-        // hash the tail where it already sits — avoiding an allocation and copy
-        // whose cost would grow with the payload size. The tail starts
-        // PACKET_HEADER_LENGTH bytes past the length word; the PACKET_MIN_LENGTH
-        // check above guarantees a non-negative length.
+        // Hash the tail in place to avoid a size-dependent allocation and
+        // copy; the PACKET_MIN_LENGTH check makes the subtraction safe.
         // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let payloadLength := mload(_encodedPayload)

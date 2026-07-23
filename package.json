@@ -9,20 +9,20 @@
   "scripts": {
     "build": "forge build",
     "test": "forge test -vvv",
-    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --report lcov",
+    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --skip CommitVerificationGas --report lcov",
     "lint-sol": "pnpm lint-sol-contracts && pnpm lint-sol-test && pnpm lint-sol-deployment",
     "lint-sol-contracts": "solhint \"contracts/**/*.sol\"",
     "lint-sol-test": "solhint \"test/**/*.sol\"",
     "lint-sol-deployment": "solhint \"deployment/**/*.sol\"",
     "deploy_dvn": "bash deployment/scripts/deploy-dvn.sh",
     "build:upgrade-info": "FOUNDRY_PROFILE=upgrade_validation forge clean && FOUNDRY_PROFILE=upgrade_validation forge build",
-    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/implementation/FdcVerifierDVN.sol:FdcVerifierDVN",
+    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcVerifierDVN.sol:FdcVerifierDVN && openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib && openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/ftso/implementation/FtsoV2PriceStore.sol:FtsoV2PriceStore",
     "typecheck": "tsc --noEmit",
     "lint:check": "eslint \"deployment/**/*.ts\"",
     "lint:fix": "eslint \"deployment/**/*.ts\" --fix",
     "format:check": "prettier --check \"deployment/**/*.{ts,js,mjs}\"",
     "format:fix": "prettier --write \"deployment/**/*.{ts,js,mjs}\"",
-    "spellcheck": "cspell --config .vscode/cspell.json --no-progress \"contracts/**/*.sol\" \"test/**/*.sol\" \"deployment/**/*.{sol,ts}\" README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md SECURITY.md"
+    "spellcheck": "cspell --config .vscode/cspell.json --no-progress \"contracts/**/*.sol\" \"test/**/*.sol\" \"deployment/**/*.{sol,ts}\" \"docs/**/*.md\" README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md SECURITY.md"
   },
   "devDependencies": {
     "@eslint/config-helpers": "^0.6.0",

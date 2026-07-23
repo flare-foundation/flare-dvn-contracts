@@ -35,7 +35,7 @@ fi
 
 # Run forge script
 # Outputs to forge-deploy-output.txt in root so save-deployed-addresses.ts can pick it up
-forge script deployment/scripts/DeployFdcVerifierDVN.s.sol:DeployFdcVerifierDVN \
+forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --rpc-url "${!RPC_ENV_VAR}" \
   --private-key "$DEPLOYER_PRIVATE_KEY" \
   --offline \

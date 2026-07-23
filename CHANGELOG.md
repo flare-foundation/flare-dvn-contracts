@@ -19,11 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pause-role changes are timelocked; `removeSourceConfig` and pause/unpause are
   immediate; `renounceOwnership` reverts.
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding `verifyPacket`.
-- `FdcDVNFeeLib` — send-side pricing from FTSO or updater-pushed values, with
-  observation-time freshness, optional sanity bounds, and native-decimal scaling.
-- Public interfaces under `contracts/userInterfaces`.
-- Foundry + Soldeer setup, per-network deployment tooling with governance
-  handover, and a TypeScript deployment helper toolchain.
+- `FdcDVNFeeLib` — send-side pricing from LayerZero's on-chain PriceFeed (gas
+  legs) plus FTSO (USD leg), with fail-closed guards on detectably broken
+  inputs (zero gas quotes, stale or future-dated USD prices). Initialized
+  with its full global pricing configuration; per-destination configs added
+  per route.
+- `FtsoV2PriceStore` — proof-backed single-feed FTSO price store for chains
+  without FTSO (UUPS): permissionless publishing verified against the
+  chain's `Relay` for its protocol fee, round schedule read from the Relay
+  itself, values served through the exact FtsoV2 `getFeedByIdInWei`
+  signature.
+- Public interfaces under `contracts/userInterfaces`; contracts organized
+  into `dvn/` and `ftso/` domain folders.
+- Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (store +
+  fee lib + DVN + pricing/source configs + roles + timelock + governance
+  handover in one run, with reuse of existing contracts), and a TypeScript
+  deployment helper toolchain.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/

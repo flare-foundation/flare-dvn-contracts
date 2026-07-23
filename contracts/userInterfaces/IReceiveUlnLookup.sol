@@ -3,14 +3,11 @@ pragma solidity >=0.8.4 <0.9;
 
 /**
  * @title IReceiveUlnLookup
- * @notice Minimal projection of the LayerZero `ReceiveUlnBase.hashLookup`
- *         public-mapping getter, used to read whether this DVN currently holds
- *         an active verification vote for a packet. `commitVerification` deletes
- *         the entry once consumed, so `submitted` reflects live vote state, not
- *         the DVN's permanent `hasEverVerified` flag.
- * @dev Distinct from LayerZero's own `IReceiveUlnView` (in `LzExecutor.sol`),
- *      which projects `verifiable`; no shipped LZ interface exposes
- *      `hashLookup`, which is declared only on the abstract `ReceiveUlnBase`.
+ * @notice Minimal projection of `ReceiveUlnBase.hashLookup`.
+ *         `commitVerification` deletes consumed entries, so `submitted`
+ *         reflects live vote state.
+ * @dev LayerZero ships no `hashLookup` interface; its `IReceiveUlnView`
+ *      exposes `verifiable` instead.
  */
 interface IReceiveUlnLookup {
 

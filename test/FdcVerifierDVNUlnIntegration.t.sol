@@ -3,8 +3,8 @@ pragma solidity ^0.8.27;
 
 import {Test} from "forge-std/Test.sol";
 
-import {FdcVerifierDVN} from "../contracts/implementation/FdcVerifierDVN.sol";
-import {FdcVerifierDVNProxy} from "../contracts/implementation/FdcVerifierDVNProxy.sol";
+import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {EndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/EndpointV2.sol";
@@ -32,6 +32,11 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     bytes32 private constant SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
+
+    // Independent copies of production constants (fixtures must not read
+    // them from the contract under test).
+    bytes32 private constant PACKET_SENT_SIG_T = keccak256("PacketSent(bytes,bytes,address)");
+    bytes32 private constant EVM_TX_TYPE_T = bytes32("EVMTransaction");
 
     // Packet field fixtures. Nonce 1: the real Endpoint's execution path
     // (_clearPayload) requires every nonce up to the executed one to be
@@ -65,7 +70,9 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                     address(relay),
                     address(uln),
                     LOCAL_EID,
-                    address(this)
+                    address(this),
+                    address(0),
+                    new address[](0)
                 )
             )
         );
@@ -224,6 +231,66 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    // ── Lifecycle: commit without this DVN; nilify before commit ─────────────
+
+    function testVoteSurvivesCommitWithoutThisDvn() public {
+        // LayerZero deletes votes only for DVNs in the effective receive-ULN
+        // config used by that commit. If the OApp reconfigures to exclude
+        // this DVN and commits with a replacement, the old FDC vote survives
+        // and an equal-strength resubmission stays blocked.
+        dvn.verifyPacket(_validProof());
+
+        address replacement = address(0xD2);
+        address[] memory requiredDVNs = new address[](1);
+        requiredDVNs[0] = replacement;
+        SetDefaultUlnConfigParam[] memory params = new SetDefaultUlnConfigParam[](1);
+        params[0] = SetDefaultUlnConfigParam({
+            eid: SRC_EID,
+            config: UlnConfig({
+                confirmations: REQ_CONFS,
+                requiredDVNCount: 1,
+                optionalDVNCount: 0,
+                optionalDVNThreshold: 0,
+                requiredDVNs: requiredDVNs,
+                optionalDVNs: new address[](0)
+            })
+        });
+        uln.setDefaultUlnConfigs(params);
+        vm.prank(replacement);
+        uln.verify(_defaultHeader(), _payloadHash(), uint64(REQ_CONFS));
+        uln.commitVerification(_defaultHeader(), _payloadHash());
+
+        (bool submitted, ) =
+            uln.hashLookup(keccak256(_defaultHeader()), _payloadHash(), address(dvn));
+        assertTrue(submitted, "excluded DVN's vote was consumed");
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.AlreadyVerified.selector, uint64(REQ_CONFS))
+        );
+        dvn.verifyPacket(_validProof());
+    }
+
+    function testNilifyBeforeCommitDoesNotNeutralizeVote() public {
+        // Incident runbook: nilifying an UNCOMMITTED nonce does not
+        // neutralize an unconsumed ULN vote — a later commit overwrites NIL,
+        // so nilification must be paired with receive-config rotation.
+        dvn.verifyPacket(_validProof());
+
+        vm.prank(address(oapp));
+        endpoint.nilify(address(oapp), SRC_EID, SENDER, NONCE, bytes32(0));
+        assertEq(
+            endpoint.inboundPayloadHash(address(oapp), SRC_EID, SENDER, NONCE),
+            bytes32(type(uint256).max),
+            "nonce not nilified"
+        );
+
+        uln.commitVerification(_defaultHeader(), _payloadHash());
+        assertEq(
+            endpoint.inboundPayloadHash(address(oapp), SRC_EID, SENDER, NONCE),
+            _payloadHash(),
+            "unconsumed vote did not overwrite NIL"
+        );
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     function _setDefaultUlnConfirmations(
@@ -293,7 +360,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
         IEVMTransaction.Event[] memory events = new IEVMTransaction.Event[](1);
         bytes32[] memory topics = new bytes32[](1);
-        topics[0] = dvn.PACKET_SENT_SIG();
+        topics[0] = PACKET_SENT_SIG_T;
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
             emitterAddress: SOURCE_ENDPOINT,
@@ -305,10 +372,13 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         uint32[] memory logIndices = new uint32[](1);
         logIndices[0] = LOG_INDEX;
 
+        bytes32[] memory merkleProof = new bytes32[](2);
+        merkleProof[0] = keccak256("proof-node-0");
+        merkleProof[1] = keccak256("proof-node-1");
         proof = IEVMTransaction.Proof({
-            merkleProof: new bytes32[](0),
+            merkleProof: merkleProof,
             data: IEVMTransaction.Response({
-                attestationType: dvn.EVM_TRANSACTION_ATTESTATION_TYPE(),
+                attestationType: EVM_TX_TYPE_T,
                 sourceId: SOURCE_ID,
                 votingRound: VOTING_ROUND,
                 lowestUsedTimestamp: 0,

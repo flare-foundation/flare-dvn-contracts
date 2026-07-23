@@ -18,13 +18,18 @@ contract FdcVerifierDVNProxy is ERC1967Proxy {
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id.
      * @param _initialOwner The initial owner (deployer during setup, then governance).
+     * @param _feeLib The pricing fee lib; while zero, jobs are quoted at zero.
+     * @param _messageLibs Message libraries allowlisted for `assignJob`; may
+     *        be empty.
      */
     constructor(
         address _implementation,
         address _relay,
         address _receiveUln302,
         uint32 _localEid,
-        address _initialOwner
+        address _initialOwner,
+        address _feeLib,
+        address[] memory _messageLibs
     )
         ERC1967Proxy(
             _implementation,
@@ -34,7 +39,9 @@ contract FdcVerifierDVNProxy is ERC1967Proxy {
                     _relay,
                     _receiveUln302,
                     _localEid,
-                    _initialOwner
+                    _initialOwner,
+                    _feeLib,
+                    _messageLibs
                 )
             )
         )

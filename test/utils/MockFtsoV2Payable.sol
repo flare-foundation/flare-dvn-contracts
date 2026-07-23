@@ -45,7 +45,7 @@ contract MockFtsoV2Payable {
     }
 
     // The production signature is payable; the fee lib reads it through the
-    // IFtsoV2 view projection, i.e. via STATICCALL.
+    // view declaration in IFtsoV2PriceStore, i.e. via STATICCALL.
     function getFeedByIdInWei(
         bytes21
     )

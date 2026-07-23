@@ -5,8 +5,8 @@
 # Flare DVN Contracts
 
 LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by
-Flare's FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
-genuinely emitted on the source chain; here that proof reduces to a Flare FDC
+the FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
+genuinely emitted on the source chain; here that proof reduces to an FDC
 `EVMTransaction` attestation checked against the destination chain's `Relay`
 Merkle root — so cross-chain messages are secured by the Flare validator set.
 

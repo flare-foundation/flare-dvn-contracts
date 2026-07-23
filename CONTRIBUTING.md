@@ -36,8 +36,9 @@ forge test --mc <ContractName>
 # specific test function
 forge test --mt <testName>
 
-# coverage report (lcov); skips the ULN integration suite, whose real
-# EndpointV2 cannot compile without via_ir (coverage disables via_ir)
+# coverage report (lcov); skips the ULN integration suite and the commit-gas
+# harness, whose real EndpointV2 cannot compile without via_ir (coverage
+# disables via_ir)
 pnpm coverage
 ```
 
@@ -58,8 +59,8 @@ and failing tests. To show more information change the verbosity level with the
   ESLint and formatted with Prettier, and type-checked with `tsc`.
 - **Spelling** across contracts, tests, deployment scripts, and docs is
   checked with `cspell`.
-- **Upgrade safety** — the verifier is a UUPS proxy, so its storage layout must
-  stay append-only. The OpenZeppelin `upgrades-core` validator checks the
+- **Upgrade safety** — all three implementations (verifier, fee lib, price
+  store) are UUPS proxies, so their storage layouts must stay append-only. The OpenZeppelin `upgrades-core` validator checks the
   compiled implementation and blocks on failure. After the first implementation
   is deployed, wire it to also diff storage against that frozen build-info
   (`--referenceBuildInfoDirs`/`--reference`/`--requireReference`); after later
@@ -92,21 +93,23 @@ unknown words without blocking a merge.
 
 ### Solidity style
 
-- **Version:** `^0.8.27` (compiled with solc 0.8.35, EVM target `cancun`, `via_ir` enabled).
+- **Version:** `^0.8.27` for implementations, proxies, and deployment
+  contracts (compiled with solc 0.8.35, EVM target `cancun`, `via_ir`
+  enabled). Public and internal interfaces use `>=0.8.4 <0.9`;
+  compiler-specific test harnesses may pin an exact version.
 - **Named imports** only: `import {Foo} from "path/to/Foo.sol";`
 - **Custom errors** instead of revert strings: `require(condition, CustomError());`
 - **NatSpec** on public interfaces.
 - Max line length: 119 characters. Double quotes.
 - Function parameters: each on its own line, prefixed with `_`.
-- Visibility/mutability and `returns` each on their own indented line after the
-  parameter list; opening brace on its own line. Example:
+- Visibility and mutability on one indented line after the parameter list,
+  `returns` on the next; opening brace on its own line. Example:
   ```solidity
   function doSomething(
       uint256 _value,
       address _target
   )
-      external
-      view
+      external view
       returns (uint256)
   {
       ...

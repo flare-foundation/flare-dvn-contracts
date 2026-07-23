@@ -22,5 +22,11 @@
       "sourceEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
       "requiredConfirmations": 2
     }
-  ]
+  ],
+  "feeLib": {
+    "priceFeed": "0x6098E96a28E02f27B1e6BD381f870F1C8Bd169d3",
+    "srcNativeDecimals": 18,
+    "srcNativeFeedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
+    "maxSrcUsdAgeSeconds": 86400
+  }
 }

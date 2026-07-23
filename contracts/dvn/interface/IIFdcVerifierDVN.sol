@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.4 <0.9;
 
-import {IFdcVerifierDVN} from "../userInterfaces/IFdcVerifierDVN.sol";
+import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 
 /**
  * @title IIFdcVerifierDVN
@@ -13,18 +13,25 @@ import {IFdcVerifierDVN} from "../userInterfaces/IFdcVerifierDVN.sol";
 interface IIFdcVerifierDVN is IFdcVerifierDVN {
 
     /**
-     * @notice Initializes the proxy's deployment parameters and owner. Callable
-     *         once (UUPS).
+     * @notice Initializes the proxy's deployment parameters, owner, and
+     *         send-side wiring. Callable once (UUPS). Initialization and the
+     *         corresponding setters share the same validation.
      * @param _relay The Relay holding the FDC Merkle root on this chain.
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
      * @param _initialOwner The initial owner (governance; deployer during setup).
+     * @param _feeLib The pricing fee lib (`setFeeLib` afterwards). While
+     *        zero, jobs are accepted and quoted at zero.
+     * @param _messageLibs Message libraries allowlisted for `assignJob`
+     *        (`addMessageLibs`/`removeMessageLibs` afterwards); may be empty.
      */
     function initialize(
         address _relay,
         address _receiveUln302,
         uint32 _localEid,
-        address _initialOwner
+        address _initialOwner,
+        address _feeLib,
+        address[] calldata _messageLibs
     )
         external;
 
@@ -33,9 +40,9 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      *         source is already configured; to update, remove it first.
      * @param _srcEid LayerZero endpoint id of the source chain.
      * @param _config The configuration.
-     * @dev Timelocked (`onlyOwnerWithTimelock`): adding a source can weaken
-     *      verification, so with a non-zero timelock duration the owner's call
-     *      only queues, and anyone executes it after the delay.
+     * @dev Owner-timelocked because adding a source can weaken verification;
+     *      with a nonzero duration, anyone may execute the queued call after
+     *      the delay.
      */
     function addSourceConfig(
         uint32 _srcEid,
@@ -44,14 +51,12 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         external;
 
     /**
-     * @notice Removes a source chain's config; new proofs from that source are
-     *         no longer accepted until a config is added again.
+     * @notice Removes a source config, blocking new proofs until it is
+     *         re-added.
      * @param _srcEid LayerZero endpoint id of the source chain.
-     * @dev Deliberately not timelocked so it can act immediately in an incident.
-     *      Note this blocks only NEW votes: a vote already stored in
-     *      `ReceiveUln302` (`hashLookup[..][dvn]`) survives removal and can
-     *      still be consumed by `commitVerification`. It is therefore not a
-     *      complete kill switch — see the incident-response notes in AGENTS.md.
+     * @dev Immediate for incident response. Stored `ReceiveUln302` votes
+     *      remain committable, so this is not a complete kill switch
+     *      (AGENTS.md).
      */
     function removeSourceConfig(
         uint32 _srcEid
@@ -70,10 +75,9 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
     /**
      * @notice Disallows one or more message libraries from assigning jobs.
      * @param _libs The message library addresses.
-     * @dev Withdraw any accrued fees (`withdrawFee`) from a library BEFORE
-     *      removing it: `withdrawFee` requires the library to be currently
-     *      allowlisted, so a removed library must be temporarily re-added to
-     *      collect its balance.
+     * @dev Withdraw accrued fees before removal: `withdrawFee` requires the
+     *      library to remain allowlisted; otherwise it must be temporarily
+     *      re-added.
      */
     function removeMessageLibs(
         address[] calldata _libs

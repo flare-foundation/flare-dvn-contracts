@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {Script, console2} from "forge-std/Script.sol";
+import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
+import {FdcVerifierDVNProxy} from "../../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
+import {FdcDVNFeeLib} from "../../contracts/dvn/implementation/FdcDVNFeeLib.sol";
+import {FdcDVNFeeLibProxy} from "../../contracts/dvn/implementation/FdcDVNFeeLibProxy.sol";
+import {FtsoV2PriceStore} from "../../contracts/ftso/implementation/FtsoV2PriceStore.sol";
+import {FtsoV2PriceStoreProxy} from "../../contracts/ftso/implementation/FtsoV2PriceStoreProxy.sol";
+import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.sol";
+import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
+import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
+import {IFtsoV2PriceStore} from "../../contracts/userInterfaces/IFtsoV2PriceStore.sol";
+import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
+
+// solhint-disable no-console
+
+/**
+ * Deploys one chain's stack from `deployment/chain-config/<network>.json`:
+ *
+ *   1. Optional price store, or `store.address`.
+ *   2. Optional fee lib, or `feeLib.address`; its USD source defaults to the
+ *      store.
+ *   3. Destination configs for a newly deployed fee lib.
+ *   4. DVN wired to the fee and send libraries.
+ *   5. Sources, pause roles, timelock, and two-step governance handover for
+ *      contracts deployed here.
+ *
+ * Helpers keep run() small enough for non-via-IR coverage builds.
+ */
+contract DeployDvnStack is Script {
+    // Internal so the test harness can drive `_run` and inspect the result.
+    FtsoV2PriceStore internal store;
+    FdcDVNFeeLib internal feeLib;
+    FdcVerifierDVN internal dvn;
+    // Addresses actually wired (deployed by this run or supplied via
+    // "store.address" / "feeLib.address").
+    address internal storeAddr;
+    address internal feeLibAddr;
+
+    /// @notice Reverts when a JSON integer exceeds the target width.
+    error ConfigValueOutOfRange(uint256 value, uint8 bits);
+
+    /// @notice Reverts unless a bytes32 JSON feed id is a zero-padded bytes21.
+    error InvalidFeedIdPadding(bytes32 value);
+
+    function run() external {
+        uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        address deployer = vm.addr(deployerPrivateKey);
+
+        string memory network = _network();
+        console2.log(string.concat("NETWORK: ", network));
+        string memory config = vm.readFile(
+            string.concat("deployment/chain-config/", network, ".json")
+        );
+
+        vm.startBroadcast();
+        _run(config, network, deployer);
+        vm.stopBroadcast();
+
+        _logDeploymentInfo();
+    }
+
+    // The whole orchestration, broadcast-free, so tests can drive it with
+    // synthetic configs.
+    function _run(
+        string memory _config,
+        string memory _networkName,
+        address _deployer
+    )
+        internal
+    {
+        _deployStore(_config, _deployer);
+        _deployFeeLib(_config, _deployer);
+        _setDstConfigs(_config);
+        _deployDvn(_config, _networkName, _deployer);
+        _addSourceConfigs(_config);
+        _grantPauseRoles(_config);
+        _handOverGovernance(_config, _deployer);
+    }
+
+    // 1. Optional proof-backed store (omit on Flare; `store.address` wires
+    //    an existing one).
+    function _deployStore(
+        string memory _config,
+        address _deployer
+    )
+        internal
+    {
+        if (!vm.keyExistsJson(_config, ".store")) {
+            return;
+        }
+        if (vm.keyExistsJson(_config, ".store.address")) {
+            storeAddr = vm.parseJsonAddress(_config, ".store.address");
+            _validateStore(storeAddr, vm.parseJsonAddress(_config, ".relay"));
+            return;
+        }
+        console2.log("Deploying FtsoV2PriceStore...");
+        store = FtsoV2PriceStore(
+            address(
+                new FtsoV2PriceStoreProxy(
+                    address(new FtsoV2PriceStore()),
+                    _deployer,
+                    IFtsoV2PriceStore.StoreConfig({
+                        relay: vm.parseJsonAddress(_config, ".relay"),
+                        feedId: _toBytes21(vm.parseJsonBytes32(_config, ".store.feedId")),
+                        minTurnoutBIPS: _toUint16(vm.parseJsonUint(_config, ".store.minTurnoutBIPS"))
+                    })
+                )
+            )
+        );
+        storeAddr = address(store);
+    }
+
+    // 2. Optional fee lib; its USD source defaults to the store (zero means
+    //    registry FtsoV2).
+    function _deployFeeLib(
+        string memory _config,
+        address _deployer
+    )
+        internal
+    {
+        if (!vm.keyExistsJson(_config, ".feeLib")) {
+            return;
+        }
+        if (vm.keyExistsJson(_config, ".feeLib.address")) {
+            feeLibAddr = vm.parseJsonAddress(_config, ".feeLib.address");
+            _validateFeeLib(feeLibAddr);
+            return;
+        }
+        address ftsoV2Source = vm.keyExistsJson(_config, ".feeLib.ftsoV2Source")
+            ? vm.parseJsonAddress(_config, ".feeLib.ftsoV2Source")
+            : storeAddr;
+        console2.log("Deploying FdcDVNFeeLib...");
+        feeLib = FdcDVNFeeLib(
+            address(
+                new FdcDVNFeeLibProxy(
+                    address(new FdcDVNFeeLib()),
+                    _deployer,
+                    IIFdcDVNFeeLib.FeeLibConfig({
+                        srcNativeDecimals: _toUint8(vm.parseJsonUint(_config, ".feeLib.srcNativeDecimals")),
+                        priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
+                        ftsoV2Source: ftsoV2Source,
+                        srcNativeFeedId: _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId")),
+                        maxSrcUsdAge: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
+                    })
+                )
+            )
+        );
+        feeLibAddr = address(feeLib);
+    }
+
+    // 3. Per-destination pricing; only on a fee lib deployed by this run
+    //    (setting config on an existing one requires its owner).
+    function _setDstConfigs(
+        string memory _config
+    )
+        internal
+    {
+        if (address(feeLib) == address(0) || !vm.keyExistsJson(_config, ".dstConfigs")) {
+            return;
+        }
+        for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
+            string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
+            uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
+            console2.log(string.concat("Setting dst config for dstEid ", vm.toString(dstEid), "..."));
+            feeLib.setDstConfig(
+                dstEid,
+                IFdcDVNFeeLib.DstConfig({
+                    fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd"))),
+                    gasUnits: _toUint64(vm.parseJsonUint(_config, string.concat(path, ".gasUnits"))),
+                    callDataSize: _toUint32(vm.parseJsonUint(_config, string.concat(path, ".callDataSize"))),
+                    gasPremiumBps: _toUint16(vm.parseJsonUint(_config, string.concat(path, ".gasPremiumBps")))
+                })
+            );
+        }
+    }
+
+    // 4. Deploy and initialize the DVN proxy with deployer ownership and
+    //    the send-side wiring.
+    function _deployDvn(
+        string memory _config,
+        string memory _networkName,
+        address _deployer
+    )
+        internal
+    {
+        // A DVN without a fee lib accepts jobs quoted at ZERO; allow that
+        // only on the local dev chain.
+        if (feeLibAddr == address(0)) {
+            require(
+                keccak256(bytes(_networkName)) == keccak256(bytes("local")),
+                "feeLib missing: a DVN without a fee lib quotes jobs at zero"
+            );
+            console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
+        }
+
+        dvn = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    vm.parseJsonAddress(_config, ".relay"),
+                    vm.parseJsonAddress(_config, ".receiveUln302"),
+                    _toUint32(vm.parseJsonUint(_config, ".localEid")),
+                    _deployer,
+                    feeLibAddr,
+                    vm.parseJsonAddressArray(_config, ".sendLibs")
+                )
+            )
+        );
+    }
+
+    // 5. Add inbound source configs.
+    function _addSourceConfigs(
+        string memory _config
+    )
+        internal
+    {
+        address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
+        for (uint256 i = 0; _sourceExists(_config, i); i++) {
+            string memory path = string.concat(".sources[", vm.toString(i), "]");
+            uint16 requiredConfirmations = _toUint16(
+                vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
+            );
+            IFdcVerifierDVN.SourceConfig memory sourceConfig = IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
+                sourceEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".sourceEndpointV2")),
+                requiredConfirmations: requiredConfirmations
+            });
+            uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
+            console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEid), "..."));
+            dvn.addSourceConfig(srcEid, sourceConfig);
+            _checkDefaultUlnConfirmations(receiveUln302, srcEid, sourceConfig.requiredConfirmations);
+        }
+    }
+
+    // 6. Grant pause roles before enabling the timelock or handing over
+    //    ownership; absent or empty arrays are allowed.
+    function _grantPauseRoles(
+        string memory _config
+    )
+        internal
+    {
+        if (vm.keyExistsJson(_config, ".pausers")) {
+            address[] memory pausers = vm.parseJsonAddressArray(_config, ".pausers");
+            if (pausers.length > 0) {
+                console2.log("Adding pausers...");
+                dvn.addPausers(pausers);
+            }
+        }
+        if (vm.keyExistsJson(_config, ".unpausers")) {
+            address[] memory unpausers = vm.parseJsonAddressArray(_config, ".unpausers");
+            if (unpausers.length > 0) {
+                console2.log("Adding unpausers...");
+                dvn.addUnpausers(unpausers);
+            }
+        }
+    }
+
+    // 7. Enable the timelock, then nominate governance for contracts
+    //    deployed here; existing contracts are untouched, and governance
+    //    must accept ownership.
+    function _handOverGovernance(
+        string memory _config,
+        address _deployer
+    )
+        internal
+    {
+        uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
+        address owner = vm.parseJsonAddress(_config, ".owner");
+        _handOver(address(store), "FtsoV2PriceStore", timelockDurationSeconds, owner, _deployer);
+        _handOver(address(feeLib), "FdcDVNFeeLib", timelockDurationSeconds, owner, _deployer);
+        _handOver(address(dvn), "FdcVerifierDVN", timelockDurationSeconds, owner, _deployer);
+    }
+
+    function _handOver(
+        address _contract,
+        string memory _name,
+        uint256 _timelockDurationSeconds,
+        address _owner,
+        address _deployer
+    )
+        internal
+    {
+        if (_contract == address(0)) {
+            return;
+        }
+        if (_timelockDurationSeconds > 0) {
+            console2.log(string.concat("Setting timelock duration on ", _name, "..."));
+            OwnableWithTimelock(_contract).setTimelockDuration(_timelockDurationSeconds);
+        }
+        if (_owner != address(0) && _owner != _deployer) {
+            console2.log(
+                string.concat("Transferring ", _name, " ownership to governance (pending acceptOwnership)...")
+            );
+            OwnableWithTimelock(_contract).transferOwnership(_owner);
+        }
+    }
+
+    // A reused store must exist and answer its wiring-critical getters — a
+    // wrong address fails the deploy here, not at first publish or read.
+    function _validateStore(
+        address _store,
+        address _relay
+    )
+        internal view
+    {
+        require(_store.code.length > 0, "store.address has no code");
+        require(FtsoV2PriceStore(_store).relay() == _relay, "store.address relay mismatch");
+        require(FtsoV2PriceStore(_store).feedId() != bytes21(0), "store.address not initialized");
+    }
+
+    // A reused fee lib must exist and answer its wiring-critical getters — a
+    // wrong address fails the deploy here, not at first quote.
+    function _validateFeeLib(
+        address _feeLib
+    )
+        internal view
+    {
+        require(_feeLib.code.length > 0, "feeLib.address has no code");
+        require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
+        require(FdcDVNFeeLib(_feeLib).priceFeed() != address(0), "feeLib.address has no PriceFeed");
+        require(FdcDVNFeeLib(_feeLib).srcNativeFeedId() != bytes21(0), "feeLib.address has no feed id");
+    }
+
+    function _network() internal view returns (string memory) {
+        uint256 chainId = block.chainid;
+        if (chainId == 114) {
+            return "coston2";
+        } else if (chainId == 11155111) {
+            return "sepolia";
+        } else if (chainId == 84532) {
+            return "base-sepolia";
+        } else if (chainId == 31337) {
+            return "local";
+        }
+        revert(string.concat("Unsupported chain id: ", vm.toString(chainId)));
+    }
+
+    function _sourceExists(
+        string memory _config,
+        uint256 _index
+    )
+        internal view
+        returns (bool)
+    {
+        // Element existence, not a field: a malformed element then fails its
+        // own parse loudly instead of silently truncating the loop.
+        return vm.keyExistsJson(_config, string.concat(".sources[", vm.toString(_index), "]"));
+    }
+
+    function _dstConfigExists(
+        string memory _config,
+        uint256 _index
+    )
+        internal view
+        returns (bool)
+    {
+        // Element existence, not a field (see _sourceExists).
+        return vm.keyExistsJson(_config, string.concat(".dstConfigs[", vm.toString(_index), "]"));
+    }
+
+    // Warn when the source floor is below the default receive-ULN
+    // requirement: commits need the OApp's configured confirmations, though
+    // the worker may request stronger proofs. Custom OApp configs require
+    // onboarding checks.
+    function _checkDefaultUlnConfirmations(
+        address _receiveUln302,
+        uint32 _srcEid,
+        uint16 _requiredConfirmations
+    )
+        internal view
+    {
+        if (_receiveUln302.code.length == 0) {
+            console2.log(
+                string.concat(
+                    "NOTE: no code at receiveUln302; skipping the default ULN confirmations check for srcEid ",
+                    vm.toString(_srcEid)
+                )
+            );
+            return;
+        }
+        try UlnBase(_receiveUln302).getUlnConfig(address(0), _srcEid) returns (UlnConfig memory defaultConfig) {
+            if (_requiredConfirmations < defaultConfig.confirmations) {
+                console2.log(
+                    string.concat(
+                        "WARNING: srcEid ",
+                        vm.toString(_srcEid),
+                        ": requiredConfirmations ",
+                        vm.toString(_requiredConfirmations),
+                        " is below the default ULN config confirmations ",
+                        vm.toString(defaultConfig.confirmations),
+                        " - the worker must request at least that many for default-config OApps to commit"
+                    )
+                );
+            }
+        } catch {
+            console2.log(
+                string.concat(
+                    "NOTE: no default ULN config for srcEid ",
+                    vm.toString(_srcEid),
+                    " on this chain; skipping the confirmations check"
+                )
+            );
+        }
+    }
+
+    function _logDeploymentInfo() internal view {
+        // Lines formatted for save-deployed-addresses.ts. Reused addresses
+        // log as WIRED; the record keeps the latest known address per
+        // component (it is not an authoritative current-stack manifest).
+        _logContract(address(store) != address(0), storeAddr, "FtsoV2PriceStore");
+        _logContract(address(feeLib) != address(0), feeLibAddr, "FdcDVNFeeLib");
+        _logContract(true, address(dvn), "FdcVerifierDVN");
+    }
+
+    function _logContract(
+        bool _deployedHere,
+        address _addr,
+        string memory _name
+    )
+        internal view
+    {
+        if (_addr == address(0)) {
+            return;
+        }
+        console2.log(
+            string.concat(
+                _deployedHere ? "DEPLOYED: " : "WIRED: ", _name, ", ", _name, ".sol: ", vm.toString(_addr)
+            )
+        );
+    }
+
+    function _toUint8(
+        uint256 _value
+    )
+        internal pure
+        returns (uint8)
+    {
+        require(_value <= type(uint8).max, ConfigValueOutOfRange(_value, 8));
+        return uint8(_value);
+    }
+
+    function _toUint16(
+        uint256 _value
+    )
+        internal pure
+        returns (uint16)
+    {
+        require(_value <= type(uint16).max, ConfigValueOutOfRange(_value, 16));
+        return uint16(_value);
+    }
+
+    function _toUint32(
+        uint256 _value
+    )
+        internal pure
+        returns (uint32)
+    {
+        require(_value <= type(uint32).max, ConfigValueOutOfRange(_value, 32));
+        return uint32(_value);
+    }
+
+    function _toUint64(
+        uint256 _value
+    )
+        internal pure
+        returns (uint64)
+    {
+        require(_value <= type(uint64).max, ConfigValueOutOfRange(_value, 64));
+        return uint64(_value);
+    }
+
+    function _toUint128(
+        uint256 _value
+    )
+        internal pure
+        returns (uint128)
+    {
+        require(_value <= type(uint128).max, ConfigValueOutOfRange(_value, 128));
+        return uint128(_value);
+    }
+
+    function _toBytes21(
+        bytes32 _value
+    )
+        internal pure
+        returns (bytes21)
+    {
+        require(uint256(_value) % (1 << 88) == 0, InvalidFeedIdPadding(_value));
+        return bytes21(_value);
+    }
+}
