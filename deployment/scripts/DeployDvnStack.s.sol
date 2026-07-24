@@ -32,9 +32,9 @@ import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableW
  */
 contract DeployDvnStack is Script {
     // Internal so the test harness can drive `_run` and inspect the result.
-    FtsoV2PriceStore internal store;
-    FdcDVNFeeLib internal feeLib;
-    FdcVerifierDVN internal dvn;
+    FtsoV2PriceStore internal deployedStore;
+    FdcDVNFeeLib internal deployedFeeLib;
+    FdcVerifierDVN internal deployedDvn;
     // Addresses actually wired (deployed by this run or supplied via
     // "store.address" / "feeLib.address").
     address internal storeAddr;
@@ -109,8 +109,8 @@ contract DeployDvnStack is Script {
             _deployer,
             storeConfig
         );
-        store = FtsoV2PriceStore(address(storeProxy));
-        storeAddr = address(store);
+        deployedStore = FtsoV2PriceStore(address(storeProxy));
+        storeAddr = address(deployedStore);
     }
 
     // 2. Optional fee lib; its USD source defaults to the store (zero means
@@ -133,17 +133,27 @@ contract DeployDvnStack is Script {
             ? vm.parseJsonAddress(_config, ".feeLib.ftsoV2Source")
             : storeAddr;
         console2.log("Deploying FdcDVNFeeLib...");
+        bytes21 srcNativeFeedId = _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId"));
+        // When the USD source is the store deployed this run, its feed id must
+        // equal the fee lib's, or every nonzero-fixedUsd quote reverts
+        // WrongFeedId.
+        if (ftsoV2Source == storeAddr && storeAddr != address(0)) {
+            require(
+                deployedStore.feedId() == srcNativeFeedId,
+                "feeLib.srcNativeFeedId does not match the deployed store feedId"
+            );
+        }
         IIFdcDVNFeeLib.FeeLibConfig memory feeLibConfig = IIFdcDVNFeeLib.FeeLibConfig({
             srcNativeDecimals: _toUint8(vm.parseJsonUint(_config, ".feeLib.srcNativeDecimals")),
             priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
             ftsoV2Source: ftsoV2Source,
-            srcNativeFeedId: _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId")),
+            srcNativeFeedId: srcNativeFeedId,
             maxSrcUsdAge: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
         });
         address feeLibImplementation = address(new FdcDVNFeeLib());
         FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);
-        feeLib = FdcDVNFeeLib(address(feeLibProxy));
-        feeLibAddr = address(feeLib);
+        deployedFeeLib = FdcDVNFeeLib(address(feeLibProxy));
+        feeLibAddr = address(deployedFeeLib);
     }
 
     // 3. Per-destination pricing; only on a fee lib deployed by this run
@@ -153,14 +163,33 @@ contract DeployDvnStack is Script {
     )
         internal
     {
-        if (address(feeLib) == address(0) || !vm.keyExistsJson(_config, ".dstConfigs")) {
+        if (!vm.keyExistsJson(_config, ".dstConfigs")) {
+            return;
+        }
+        // Declared means intended: an empty array is a mistake (omit the key
+        // for a receive-only deployment).
+        require(_dstConfigExists(_config, 0), "dstConfigs declared but empty");
+        if (address(deployedFeeLib) == address(0)) {
+            // Fee lib reused or absent, so setDstConfig (owner-only) cannot run
+            // here; warn rather than silently drop a present config.
+            if (feeLibAddr != address(0)) {
+                console2.log("WARNING: dstConfigs present but fee lib was reused - set them via its owner; skipping");
+            }
             return;
         }
         for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
             string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
             uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
+            // setDstConfig is an upsert, so a duplicated eid would silently
+            // overwrite an earlier entry; reject it.
+            for (uint256 j = 0; j < i; j++) {
+                uint32 prior = _toUint32(
+                    vm.parseJsonUint(_config, string.concat(".dstConfigs[", vm.toString(j), "].dstEid"))
+                );
+                require(prior != dstEid, "duplicate dstEid in dstConfigs");
+            }
             console2.log(string.concat("Setting dst config for dstEid ", vm.toString(dstEid), "..."));
-            feeLib.setDstConfig(
+            deployedFeeLib.setDstConfig(
                 dstEid,
                 IFdcDVNFeeLib.DstConfig({
                     fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd"))),
@@ -201,7 +230,7 @@ contract DeployDvnStack is Script {
             feeLibAddr,
             vm.parseJsonAddressArray(_config, ".sendLibs")
         );
-        dvn = FdcVerifierDVN(address(dvnProxy));
+        deployedDvn = FdcVerifierDVN(address(dvnProxy));
     }
 
     // 5. Add inbound source configs.
@@ -211,6 +240,7 @@ contract DeployDvnStack is Script {
         internal
     {
         address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
+        uint256 sourceCount = 0;
         for (uint256 i = 0; _sourceExists(_config, i); i++) {
             string memory path = string.concat(".sources[", vm.toString(i), "]");
             uint16 requiredConfirmations = _toUint16(
@@ -223,8 +253,15 @@ contract DeployDvnStack is Script {
             });
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
             console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEid), "..."));
-            dvn.addSourceConfig(srcEid, sourceConfig);
+            deployedDvn.addSourceConfig(srcEid, sourceConfig);
             _checkDefaultUlnConfirmations(receiveUln302, srcEid, sourceConfig.requiredConfirmations);
+            sourceCount++;
+        }
+        // A source-less DVN still quotes and accepts send-side jobs but cannot
+        // verify any inbound packet; valid only for a send-only chain or a
+        // deploy that adds sources later via addSourceConfig.
+        if (sourceCount == 0) {
+            console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
         }
     }
 
@@ -239,14 +276,14 @@ contract DeployDvnStack is Script {
             address[] memory pausers = vm.parseJsonAddressArray(_config, ".pausers");
             if (pausers.length > 0) {
                 console2.log("Adding pausers...");
-                dvn.addPausers(pausers);
+                deployedDvn.addPausers(pausers);
             }
         }
         if (vm.keyExistsJson(_config, ".unpausers")) {
             address[] memory unpausers = vm.parseJsonAddressArray(_config, ".unpausers");
             if (unpausers.length > 0) {
                 console2.log("Adding unpausers...");
-                dvn.addUnpausers(unpausers);
+                deployedDvn.addUnpausers(unpausers);
             }
         }
     }
@@ -262,9 +299,9 @@ contract DeployDvnStack is Script {
     {
         uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
         address owner = vm.parseJsonAddress(_config, ".owner");
-        _handOver(address(store), "FtsoV2PriceStore", timelockDurationSeconds, owner, _deployer);
-        _handOver(address(feeLib), "FdcDVNFeeLib", timelockDurationSeconds, owner, _deployer);
-        _handOver(address(dvn), "FdcVerifierDVN", timelockDurationSeconds, owner, _deployer);
+        _handOver(address(deployedStore), "FtsoV2PriceStore", timelockDurationSeconds, owner, _deployer);
+        _handOver(address(deployedFeeLib), "FdcDVNFeeLib", timelockDurationSeconds, owner, _deployer);
+        _handOver(address(deployedDvn), "FdcVerifierDVN", timelockDurationSeconds, owner, _deployer);
     }
 
     function _handOver(
@@ -291,8 +328,10 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // A reused store must exist and answer its wiring-critical getters — a
-    // wrong address fails the deploy here, not at first publish or read.
+    // A reused store must exist, be wired to this relay, and be initialized —
+    // a non-contract, wrong-relay, or uninitialized address fails here, not at
+    // first publish or read. A coincidentally-initialized wrong address is not
+    // caught; the address is a reviewed governance parameter.
     function _validateStore(
         address _store,
         address _relay
@@ -304,8 +343,10 @@ contract DeployDvnStack is Script {
         require(FtsoV2PriceStore(_store).feedId() != bytes21(0), "store.address not initialized");
     }
 
-    // A reused fee lib must exist and answer its wiring-critical getters — a
-    // wrong address fails the deploy here, not at first quote.
+    // A reused fee lib must exist and be initialized — a non-contract or
+    // uninitialized address fails here, not at first quote. A
+    // coincidentally-initialized wrong address is not caught; the address is a
+    // reviewed governance parameter.
     function _validateFeeLib(
         address _feeLib
     )
@@ -403,9 +444,9 @@ contract DeployDvnStack is Script {
         // Lines formatted for save-deployed-addresses.ts. Reused addresses
         // log as WIRED; the record keeps the latest known address per
         // component (it is not an authoritative current-stack manifest).
-        _logContract(address(store) != address(0), storeAddr, "FtsoV2PriceStore");
-        _logContract(address(feeLib) != address(0), feeLibAddr, "FdcDVNFeeLib");
-        _logContract(true, address(dvn), "FdcVerifierDVN");
+        _logContract(address(deployedStore) != address(0), storeAddr, "FtsoV2PriceStore");
+        _logContract(address(deployedFeeLib) != address(0), feeLibAddr, "FdcDVNFeeLib");
+        _logContract(true, address(deployedDvn), "FdcVerifierDVN");
     }
 
     function _logContract(

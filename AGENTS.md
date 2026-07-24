@@ -102,6 +102,13 @@ also come from the environment. `local` targets Anvil. A receive-only chain
 still gets a fee lib with no destination configs, so its outbound quotes fail
 closed instead of quoting zero.
 
+Config gates fail a malformed manifest loudly rather than deploying a stack
+wired to the wrong values: a declared-but-empty or duplicate-`dstEid` `dstConfigs`
+reverts, and when the store is the fee lib's USD source its `feedId` must
+equal the fee lib's `srcNativeFeedId`. A source-less DVN is allowed but
+warned — valid only for a send-only chain or one that adds sources later via
+`addSourceConfig`.
+
 Operational rule: a source config's `requiredConfirmations` is a security
 floor. Before buying each proof, the worker must resolve the receiver's
 **current effective** receive library and ULN config (OApps can change them
