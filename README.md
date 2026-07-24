@@ -10,8 +10,6 @@ genuinely emitted on the source chain; here that proof reduces to an FDC
 `EVMTransaction` attestation checked against the destination chain's `Relay`
 Merkle root — so cross-chain messages are secured by the Flare validator set.
 
-Flare sits in the middle as the attestation layer; it is never endpoint A or B.
-
 ## Contracts
 
 | Contract | Role |
