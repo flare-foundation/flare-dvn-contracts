@@ -98,19 +98,18 @@ contract DeployDvnStack is Script {
             return;
         }
         console2.log("Deploying FtsoV2PriceStore...");
-        store = FtsoV2PriceStore(
-            address(
-                new FtsoV2PriceStoreProxy(
-                    address(new FtsoV2PriceStore()),
-                    _deployer,
-                    IFtsoV2PriceStore.StoreConfig({
-                        relay: vm.parseJsonAddress(_config, ".relay"),
-                        feedId: _toBytes21(vm.parseJsonBytes32(_config, ".store.feedId")),
-                        minTurnoutBIPS: _toUint16(vm.parseJsonUint(_config, ".store.minTurnoutBIPS"))
-                    })
-                )
-            )
+        IFtsoV2PriceStore.StoreConfig memory storeConfig = IFtsoV2PriceStore.StoreConfig({
+            relay: vm.parseJsonAddress(_config, ".relay"),
+            feedId: _toBytes21(vm.parseJsonBytes32(_config, ".store.feedId")),
+            minTurnoutBIPS: _toUint16(vm.parseJsonUint(_config, ".store.minTurnoutBIPS"))
+        });
+        address storeImplementation = address(new FtsoV2PriceStore());
+        FtsoV2PriceStoreProxy storeProxy = new FtsoV2PriceStoreProxy(
+            storeImplementation,
+            _deployer,
+            storeConfig
         );
+        store = FtsoV2PriceStore(address(storeProxy));
         storeAddr = address(store);
     }
 
@@ -134,21 +133,16 @@ contract DeployDvnStack is Script {
             ? vm.parseJsonAddress(_config, ".feeLib.ftsoV2Source")
             : storeAddr;
         console2.log("Deploying FdcDVNFeeLib...");
-        feeLib = FdcDVNFeeLib(
-            address(
-                new FdcDVNFeeLibProxy(
-                    address(new FdcDVNFeeLib()),
-                    _deployer,
-                    IIFdcDVNFeeLib.FeeLibConfig({
-                        srcNativeDecimals: _toUint8(vm.parseJsonUint(_config, ".feeLib.srcNativeDecimals")),
-                        priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
-                        ftsoV2Source: ftsoV2Source,
-                        srcNativeFeedId: _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId")),
-                        maxSrcUsdAge: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
-                    })
-                )
-            )
-        );
+        IIFdcDVNFeeLib.FeeLibConfig memory feeLibConfig = IIFdcDVNFeeLib.FeeLibConfig({
+            srcNativeDecimals: _toUint8(vm.parseJsonUint(_config, ".feeLib.srcNativeDecimals")),
+            priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
+            ftsoV2Source: ftsoV2Source,
+            srcNativeFeedId: _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId")),
+            maxSrcUsdAge: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
+        });
+        address feeLibImplementation = address(new FdcDVNFeeLib());
+        FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);
+        feeLib = FdcDVNFeeLib(address(feeLibProxy));
         feeLibAddr = address(feeLib);
     }
 
@@ -197,19 +191,17 @@ contract DeployDvnStack is Script {
             console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
         }
 
-        dvn = FdcVerifierDVN(
-            address(
-                new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
-                    vm.parseJsonAddress(_config, ".relay"),
-                    vm.parseJsonAddress(_config, ".receiveUln302"),
-                    _toUint32(vm.parseJsonUint(_config, ".localEid")),
-                    _deployer,
-                    feeLibAddr,
-                    vm.parseJsonAddressArray(_config, ".sendLibs")
-                )
-            )
+        address dvnImplementation = address(new FdcVerifierDVN());
+        FdcVerifierDVNProxy dvnProxy = new FdcVerifierDVNProxy(
+            dvnImplementation,
+            vm.parseJsonAddress(_config, ".relay"),
+            vm.parseJsonAddress(_config, ".receiveUln302"),
+            _toUint32(vm.parseJsonUint(_config, ".localEid")),
+            _deployer,
+            feeLibAddr,
+            vm.parseJsonAddressArray(_config, ".sendLibs")
         );
+        dvn = FdcVerifierDVN(address(dvnProxy));
     }
 
     // 5. Add inbound source configs.
