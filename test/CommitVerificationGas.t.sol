@@ -2,7 +2,8 @@
 pragma solidity ^0.8.27;
 
 /* solhint-disable no-console */
-// Console output is this file's purpose: it is a measurement harness, not a
+// Console output is this file's purpose: it is a measurement harness that
+// also gates COMMIT_GAS_UNITS, so it doubles as a measurement-backed
 // regression test.
 
 import {Test, console2} from "forge-std/Test.sol";

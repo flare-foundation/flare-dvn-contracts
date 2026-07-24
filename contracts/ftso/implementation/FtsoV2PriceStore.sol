@@ -107,6 +107,9 @@ contract FtsoV2PriceStore is IIFtsoV2PriceStore, OwnableWithTimelock, Reentrancy
         // (no refund) — overpaying is the caller's own loss.
         uint256 relayFee = IRelay(relay).protocolFeeInWei(FTSO_PROTOCOL_ID);
         require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
+        // The canonical Relay reverts internally on an invalid Merkle proof;
+        // InvalidProof() only fires if a Relay returns false without
+        // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(feed));
         require(
             IRelay(relay).verify{value: msg.value}(FTSO_PROTOCOL_ID, feed.votingRoundId, leaf, _proof.merkleProof),

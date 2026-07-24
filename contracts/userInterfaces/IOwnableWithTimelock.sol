@@ -59,6 +59,13 @@ interface IOwnableWithTimelock {
     error TimelockDurationTooLong();
 
     /**
+     * @notice Reverts when a call is queued with a nonzero value. Execution
+     *         replays only the recorded calldata (never value), so queued
+     *         value would be trapped in the contract.
+     */
+    error TimelockValueNotAllowed();
+
+    /**
      * @notice Executes a queued call once its recorded ETA has passed.
      * @param _encodedCall ABI encoded call data.
      * @dev Permissionless after the ETA recorded when the call was queued (not

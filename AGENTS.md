@@ -7,8 +7,10 @@ the FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
 genuinely emitted on the source chain; here that proof is an FDC
 `EVMTransaction` attestation verified against the destination chain's `Relay`
 Merkle root. Canonical FDC roots derive from the Flare validator set; a
-non-Flare `Relay` mirror additionally trusts its relayer/update authority,
-and UUPS upgrades add governance to the trust model (see Trust model).
+non-Flare `Relay` mirror keeps that authenticity (permissionless relaying,
+signature-authenticated roots) but adds a liveness dependency and trust in
+its initialization, and UUPS upgrades add governance to the trust model
+(see Trust model).
 Flare-family chains can themselves be LayerZero endpoints.
 
 `FdcVerifierDVN` is one UUPS proxy per destination chain. Its receive side
@@ -232,7 +234,8 @@ requires the ULN DVN-count ceiling below.
   deployer-supplied — a wrong schedule could serve old rounds as fresh.
   Values normalize to 1e18; consumer freshness is measured from the
   canonical round-end timestamp, never the publication block. Publishers add
-  no trust; a non-Flare mirror adds its relayer/update authority. Attach
+  no trust; a non-Flare mirror adds a liveness dependency and initialization
+  trust. Attach
   exactly the Relay fee: all `msg.value` is forwarded and excess is not
   refunded. Reads reject wrong feed ids and unpublished state, so a
   misconfigured consumer fails loudly.
@@ -269,8 +272,8 @@ requires the ULN DVN-count ceiling below.
   advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
   Enforcement lives in the off-chain worker, not these contracts.
 - **ULN DVN-count ceiling (worker-enforced)**: the fixed 150k commit budget
-  is measured for up to 8 total required+optional ULN DVNs (~142k measured
-  at 8; `test/CommitVerificationGas.t.sol`). `getFee` cannot see the
+  is measured for up to 8 total required+optional ULN DVNs (worst measured
+  ~144k, at 5 required + 3 optional; `test/CommitVerificationGas.t.sol`). `getFee` cannot see the
   receiver's config, and OApps can change it after onboarding, so enforce
   the ceiling at onboarding AND before every proof purchase by reading the
   receiver's effective receive-ULN config; reject larger routes, or measure
@@ -374,9 +377,13 @@ publisher recovers.
 
 On a Flare destination, `relay` is Flare's native `Relay` and the FDC Merkle
 root is canonical — verification authenticity reduces to the Flare validator
-set. On a non-Flare destination, `relay` is a mirror `Relay` fed by an
-off-chain relayer; the relayer and whoever controls the mirror's update path
-are trusted in addition. The contract never trusts data decoded off-chain —
+set. On a non-Flare destination, `relay` is a mirror `Relay`: relaying signed
+roots to it is permissionless and each accepted root is authenticated by the
+Flare signing-policy signatures meeting the weight threshold, so authenticity
+still reduces to the Flare validator set. The mirror adds a liveness
+dependency (roots and signing-policy updates must be relayed to keep it
+current) and trust that it was initialized with Flare's genuine signing
+policy. The contract never trusts data decoded off-chain —
 it re-derives the header and payload hash from the FDC-attested event, so a
 faulty off-chain decode can only cause a revert, never a false verification.
 One standing assumption: the attested `PacketSent` event's `sendLibrary`
@@ -408,8 +415,9 @@ Four facts govern duplicates:
    can never be downgraded.
 2. A successful `commitVerification` deletes votes for the DVNs in the
    effective receive-ULN config used for that commit. Normally that includes
-   this DVN, which re-enables verification exactly when it is needed (e.g.
-   the `nilify` recovery flow). If an OApp reconfigures and commits without
+   this DVN, clearing its live-vote guard so re-verification becomes possible
+   when the Endpoint lifecycle permits it (e.g. the `nilify` recovery flow).
+   If an OApp reconfigures and commits without
    this DVN, the old vote survives and an equal-or-weaker resubmission stays
    blocked.
 3. The DVN keeps no separate verification record; `Verified` events (keyed

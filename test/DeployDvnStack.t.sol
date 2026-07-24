@@ -319,8 +319,38 @@ contract DeployDvnStackTest is Test {
         // Store publishes FLR/USD but the fee lib expects ETH/USD; every
         // nonzero-fixedUsd quote would later revert WrongFeedId.
         MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("feeLib.srcNativeFeedId does not match the deployed store feedId"));
+        vm.expectRevert(bytes("feeLib.srcNativeFeedId does not match the store feedId"));
         harness.runWith(_stackConfig(address(relay), FLR_ID, ETH_ID, DST_ONE), "unit", address(harness));
+    }
+
+    function testReuseStoreWithFreshFeeLibChecksFeedCoherence() public {
+        // Regression: a fresh fee lib defaulting its USD source to a REUSED
+        // store must read the store's feedId through its address, not the
+        // zero deployed-this-run handle (which would revert the deploy).
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        address existingStore = address(harness.getDeployedStore());
+
+        DeployHarness second = new DeployHarness();
+        string memory json = string.concat(
+            "{",
+            "\"relay\":\"", vm.toString(address(relay)), "\",",
+            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"localEid\":40294,",
+            "\"owner\":\"", vm.toString(GOV), "\",",
+            "\"timelockDurationSeconds\":0,",
+            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
+            "\"sources\":[],",
+            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"},",
+            "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
+            "\"srcNativeDecimals\":18,\"srcNativeFeedId\":\"", FLR_ID, "\",",
+            "\"maxSrcUsdAgeSeconds\":86400}",
+            "}"
+        );
+        second.runWith(json, "unit", address(second));
+
+        assertEq(second.getDeployedFeeLib().ftsoV2Source(), existingStore, "USD source not the reused store");
+        assertEq(second.getWiredStoreAddr(), existingStore, "store not wired");
     }
 
     function testReusePathsValidateAndWire() public {

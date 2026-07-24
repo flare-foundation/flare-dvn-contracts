@@ -42,4 +42,10 @@ forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --sig "run()" \
   --broadcast | tee forge-deploy-output.txt
 
-npx tsx deployment/scripts/save-deployed-addresses.ts
+# The deployer key was only needed to sign the broadcast; drop it so the
+# post-processing (and anything it loads) never inherits it.
+unset DEPLOYER_PRIVATE_KEY
+
+# pnpm exec runs the lockfile-pinned tsx from node_modules (no registry
+# fetch); it fails loudly if dependencies are missing rather than downloading.
+pnpm exec tsx deployment/scripts/save-deployed-addresses.ts

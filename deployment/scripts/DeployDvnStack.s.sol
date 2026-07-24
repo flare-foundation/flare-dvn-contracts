@@ -134,13 +134,13 @@ contract DeployDvnStack is Script {
             : storeAddr;
         console2.log("Deploying FdcDVNFeeLib...");
         bytes21 srcNativeFeedId = _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId"));
-        // When the USD source is the store deployed this run, its feed id must
-        // equal the fee lib's, or every nonzero-fixedUsd quote reverts
-        // WrongFeedId.
+        // When the USD source is this run's store (deployed or reused), its
+        // feed id must equal the fee lib's, or every nonzero-fixedUsd quote
+        // reverts WrongFeedId. Read via storeAddr, which is set on both paths.
         if (ftsoV2Source == storeAddr && storeAddr != address(0)) {
             require(
-                deployedStore.feedId() == srcNativeFeedId,
-                "feeLib.srcNativeFeedId does not match the deployed store feedId"
+                FtsoV2PriceStore(storeAddr).feedId() == srcNativeFeedId,
+                "feeLib.srcNativeFeedId does not match the store feedId"
             );
         }
         IIFdcDVNFeeLib.FeeLibConfig memory feeLibConfig = IIFdcDVNFeeLib.FeeLibConfig({
@@ -166,17 +166,18 @@ contract DeployDvnStack is Script {
         if (!vm.keyExistsJson(_config, ".dstConfigs")) {
             return;
         }
-        // Declared means intended: an empty array is a mistake (omit the key
-        // for a receive-only deployment).
-        require(_dstConfigExists(_config, 0), "dstConfigs declared but empty");
+        // Only a fee lib deployed this run can be configured here (setDstConfig
+        // is owner-only); for a reused or absent one the present configs are
+        // not applied, so validation below is scoped to the fresh path.
         if (address(deployedFeeLib) == address(0)) {
-            // Fee lib reused or absent, so setDstConfig (owner-only) cannot run
-            // here; warn rather than silently drop a present config.
             if (feeLibAddr != address(0)) {
                 console2.log("WARNING: dstConfigs present but fee lib was reused - set them via its owner; skipping");
             }
             return;
         }
+        // Declared means intended: an empty array is a mistake (omit the key
+        // for a receive-only deployment).
+        require(_dstConfigExists(_config, 0), "dstConfigs declared but empty");
         for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
             string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
             uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
@@ -353,9 +354,12 @@ contract DeployDvnStack is Script {
         internal view
     {
         require(_feeLib.code.length > 0, "feeLib.address has no code");
+        // decimals and feed id are set at init and never zeroed, so they are
+        // reliable "initialized" proxies. priceFeed is intentionally NOT
+        // checked: zero is the valid fail-closed incident state
+        // (setPriceFeed(0)), not an uninitialized fee lib.
         require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
-        require(FdcDVNFeeLib(_feeLib).priceFeed() != address(0), "feeLib.address has no PriceFeed");
-        require(FdcDVNFeeLib(_feeLib).srcNativeFeedId() != bytes21(0), "feeLib.address has no feed id");
+        require(FdcDVNFeeLib(_feeLib).srcNativeFeedId() != bytes21(0), "feeLib.address not initialized");
     }
 
     function _network() internal view returns (string memory) {

@@ -10,8 +10,17 @@ pragma solidity ^0.8.27;
  */
 contract MockRelay {
     bool public verifyReturn = true;
-    uint256 public fee;
-    bool public finalized = true;
+    // When true, verify() reverts instead of returning — mirrors the canonical
+    // Relay, which reverts internally on an invalid Merkle proof rather than
+    // returning false.
+    bool public verifyShouldRevert;
+
+    // Fee keyed by protocol id, finality by (protocol id, voting round): a
+    // query with the wrong arguments reads an unset slot (0 / false), so a
+    // test that set only the correct arguments fails loudly on a mismatched
+    // protocol id or round instead of silently passing.
+    mapping(uint256 protocolId => uint256) public feeByProtocol;
+    mapping(uint256 protocolId => mapping(uint256 votingRound => bool)) public finalizedByProtocolRound;
 
     // When set, `verify` reenters `reenterTarget` with `reenterData` once
     // (reentrancy-guard tests).
@@ -33,6 +42,8 @@ contract MockRelay {
     uint256 public lastValue;
     uint256 public verifyCallCount;
 
+    error MockRelayRevert();
+
     function setVerifyReturn(
         bool _v
     )
@@ -42,19 +53,30 @@ contract MockRelay {
     }
 
     function setFee(
-        uint256 _f
+        uint256 _protocolId,
+        uint256 _fee
     )
         external
     {
-        fee = _f;
+        feeByProtocol[_protocolId] = _fee;
     }
 
     function setFinalized(
+        uint256 _protocolId,
+        uint256 _votingRound,
         bool _f
     )
         external
     {
-        finalized = _f;
+        finalizedByProtocolRound[_protocolId][_votingRound] = _f;
+    }
+
+    function setVerifyRevert(
+        bool _r
+    )
+        external
+    {
+        verifyShouldRevert = _r;
     }
 
     function setSchedule(
@@ -86,6 +108,9 @@ contract MockRelay {
         external payable
         returns (bool)
     {
+        if (verifyShouldRevert) {
+            revert MockRelayRevert();
+        }
         lastProtocolId = _protocolId;
         lastVotingRound = _votingRound;
         lastLeaf = _leaf;
@@ -110,22 +135,22 @@ contract MockRelay {
     }
 
     function protocolFeeInWei(
-        uint256
+        uint256 _protocolId
     )
         external view
         returns (uint256)
     {
-        return fee;
+        return feeByProtocol[_protocolId];
     }
 
     function isFinalized(
-        uint256,
-        uint256
+        uint256 _protocolId,
+        uint256 _votingRound
     )
         external view
         returns (bool)
     {
-        return finalized;
+        return finalizedByProtocolRound[_protocolId][_votingRound];
     }
 
     function stateData()

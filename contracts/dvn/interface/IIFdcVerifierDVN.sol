@@ -14,8 +14,10 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
 
     /**
      * @notice Initializes the proxy's deployment parameters, owner, and
-     *         send-side wiring. Callable once (UUPS). Initialization and the
-     *         corresponding setters share the same validation.
+     *         send-side wiring. Callable once (UUPS). Fee-library and
+     *         message-library wiring reuse the same helpers (and validation)
+     *         as `setFeeLib`/`addMessageLibs`; relay, ReceiveUln302, and
+     *         local eid have no setters.
      * @param _relay The Relay holding the FDC Merkle root on this chain.
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id (expected packet dst).

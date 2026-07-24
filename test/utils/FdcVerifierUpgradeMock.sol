@@ -11,8 +11,9 @@ import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.
  */
 contract FdcVerifierUpgradeMock is FdcVerifierDVN {
     // Appended after all V1 sequential state; migrated via a reinitializer
-    // (no `onlyOwner` — under a queued timelocked upgrade the migration
-    // executes as a self-call).
+    // guarded onlyOwnerOrSelf: owner covers an immediate upgrade (msg.sender
+    // is preserved), self covers a queued timelocked upgrade executed as a
+    // proxy self-call.
     uint256 public newField;
 
     function initializeV2(
@@ -21,6 +22,9 @@ contract FdcVerifierUpgradeMock is FdcVerifierDVN {
         external
         reinitializer(2)
     {
+        // Without this guard an upgrade accidentally executed without
+        // migration data would leave initializeV2 callable by anyone.
+        require(msg.sender == owner() || msg.sender == address(this), "only owner or self");
         newField = _newField;
     }
 

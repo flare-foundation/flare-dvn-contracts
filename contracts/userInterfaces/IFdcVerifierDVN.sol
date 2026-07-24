@@ -114,7 +114,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when the FDC proof fails Merkle verification on the Relay.
+     * @notice Reverts when the Relay returns false for the FDC proof. The
+     *         canonical Relay instead reverts internally on an invalid Merkle
+     *         proof, so that revert bubbles rather than surfacing as this error.
      */
     error InvalidProof();
 

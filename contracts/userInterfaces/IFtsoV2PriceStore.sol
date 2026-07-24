@@ -145,7 +145,9 @@ interface IFtsoV2PriceStore {
     );
 
     /**
-     * @notice Reverts when the Relay rejects the feed's Merkle proof.
+     * @notice Reverts when the Relay returns false for the feed proof. The
+     *         canonical Relay instead reverts internally on an invalid Merkle
+     *         proof, so that revert bubbles rather than surfacing as this error.
      */
     error InvalidProof();
 

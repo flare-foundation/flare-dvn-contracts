@@ -6,10 +6,10 @@ import {FtsoV2PriceStore} from "../../contracts/ftso/implementation/FtsoV2PriceS
 /**
  * @title FtsoV2PriceStoreUpgradeMock
  * @notice A realistic V2 upgrade target: appends new state and migrates it
- *         through a reinitializer (no `onlyOwner` — under a queued timelocked
- *         upgrade the migration executes as a self-call), so tests can assert
- *         that `upgradeToAndCall` with data lands atomically and every
- *         existing storage domain survives.
+ *         through a reinitializer guarded onlyOwnerOrSelf (owner for an
+ *         immediate upgrade, self for a queued timelocked one executed as a
+ *         proxy self-call), so tests can assert that `upgradeToAndCall` with
+ *         data lands atomically and every existing storage domain survives.
  */
 contract FtsoV2PriceStoreUpgradeMock is FtsoV2PriceStore {
     // Appended after all V1 sequential state.
@@ -21,6 +21,9 @@ contract FtsoV2PriceStoreUpgradeMock is FtsoV2PriceStore {
         external
         reinitializer(2)
     {
+        // Without this guard an upgrade accidentally executed without
+        // migration data would leave initializeV2 callable by anyone.
+        require(msg.sender == owner() || msg.sender == address(this), "only owner or self");
         newField = _newField;
     }
 }

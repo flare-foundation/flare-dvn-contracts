@@ -1018,7 +1018,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketForwardsExactRelayFee() public {
-        relay.setFee(1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         vm.deal(address(this), 1 ether);
 
         dvn.verifyPacket{value: 1 ether}(_validProof());
@@ -1028,7 +1028,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketForwardsOverpayment() public {
-        relay.setFee(1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         vm.deal(address(this), 3 ether);
 
         // msg.value >= fee, and the full value is forwarded to the relay.
@@ -1055,7 +1055,7 @@ contract FdcVerifierDVNTest is Test {
     function testRedundantSubmissionRefundsRelayFee() public {
         // The AlreadyVerified revert rolls the whole tx back, so a non-zero
         // Relay fee attached to a redundant submission is refunded, not spent.
-        relay.setFee(1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         vm.deal(address(this), 2 ether);
 
         // Build the proof before expectRevert: _validProof makes view calls
@@ -1275,7 +1275,7 @@ contract FdcVerifierDVNTest is Test {
     // ── verifyPacket: fee and proof reverts ───────────────────────────────────
 
     function testVerifyPacketRevertInsufficientRelayFee() public {
-        relay.setFee(1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         IEVMTransaction.Proof memory proof = _validProof();
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -1291,6 +1291,16 @@ contract FdcVerifierDVNTest is Test {
         relay.setVerifyReturn(false);
         IEVMTransaction.Proof memory proof = _validProof();
         vm.expectRevert(IFdcVerifierDVN.InvalidProof.selector);
+        dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketBubblesRelayRevert() public {
+        // The canonical Relay reverts internally on a bad proof rather than
+        // returning false; that revert must bubble through verifyPacket
+        // (InvalidProof only covers a Relay that returns false).
+        relay.setVerifyRevert(true);
+        IEVMTransaction.Proof memory proof = _validProof();
+        vm.expectRevert(MockRelay.MockRelayRevert.selector);
         dvn.verifyPacket(proof);
     }
 
@@ -1501,9 +1511,9 @@ contract FdcVerifierDVNTest is Test {
     // ── Views ─────────────────────────────────────────────────────────────────
 
     function testRootAvailable() public {
-        relay.setFinalized(true);
+        relay.setFinalized(FDC_PROTOCOL_ID_T, 1, true);
         assertTrue(dvn.rootAvailable(1));
-        relay.setFinalized(false);
+        relay.setFinalized(FDC_PROTOCOL_ID_T, 1, false);
         assertFalse(dvn.rootAvailable(1));
     }
 
@@ -1544,7 +1554,7 @@ contract FdcVerifierDVNTest is Test {
     )
         public
     {
-        relay.setFee(_fee);
+        relay.setFee(FDC_PROTOCOL_ID_T, _fee);
         uint256 value = uint256(_fee) + uint256(_extra);
         vm.deal(address(this), value);
 
@@ -1564,7 +1574,7 @@ contract FdcVerifierDVNTest is Test {
 
     function testVerifyPacketPermissionlessCaller() public {
         // verifyPacket is permissionless: the worker is never the owner.
-        relay.setFee(0.1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 0.1 ether);
         address stranger = address(0x517A);
         vm.deal(stranger, 1 ether);
         IEVMTransaction.Proof memory proof = _validProof();
@@ -1672,7 +1682,7 @@ contract FdcVerifierDVNTest is Test {
         // With an unpayable fee configured, an unpaused call would revert
         // with InsufficientRelayFee; paused, the pause guard wins and the
         // Relay is never consulted.
-        relay.setFee(1 ether);
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         dvn.addPausers(_one(address(this)));
         dvn.pause();
 
@@ -1709,6 +1719,57 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost");
         assertTrue(dvn.isPauser(address(this)), "pause role lost");
         assertEq(dvn.owner(), address(this), "owner lost");
+    }
+
+    function testQueuedTimelockedMigrationExecutesViaSelfCall() public {
+        // Timelocked upgrade carrying migration data: the owner queues it,
+        // then a stranger executes it after the delay. The migration runs as
+        // a proxy self-call, so the onlyOwnerOrSelf reinitializer accepts it.
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        address v2 = address(new FdcVerifierUpgradeMock());
+        bytes memory data = abi.encodeCall(FdcVerifierUpgradeMock.initializeV2, (42));
+        bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, data));
+        dvn.upgradeToAndCall(v2, data); // owner's call only queues
+
+        vm.warp(start + TIMELOCK);
+        vm.prank(address(0x5732A)); // executed by a stranger, not the owner
+        dvn.executeTimelockedCall(encodedCall);
+
+        assertEq(FdcVerifierUpgradeMock(address(dvn)).newField(), 42, "queued migration did not run");
+        assertEq(dvn.localEid(), LOCAL_EID, "sequential state lost");
+    }
+
+    function testMigrationReinitializerRejectsStranger() public {
+        // An upgrade accidentally executed WITHOUT migration data leaves the
+        // reinitializer unspent; the onlyOwnerOrSelf guard still stops a
+        // stranger from seizing initialization.
+        address v2 = address(new FdcVerifierUpgradeMock());
+        dvn.upgradeToAndCall(v2, "");
+        vm.prank(address(0x5732A));
+        vm.expectRevert(bytes("only owner or self"));
+        FdcVerifierUpgradeMock(address(dvn)).initializeV2(99);
+    }
+
+    function testQueuingUpgradeWithValueReverts() public {
+        // Queuing replays only calldata via a zero-value self-call, so a
+        // payable upgradeToAndCall queued with value would trap that value.
+        dvn.setTimelockDuration(TIMELOCK);
+        address v2 = address(new FdcVerifierUpgradeMock());
+        vm.deal(address(this), 1 ether);
+        vm.expectRevert(IOwnableWithTimelock.TimelockValueNotAllowed.selector);
+        dvn.upgradeToAndCall{value: 1}(v2, "");
+    }
+
+    function testAddPauserRejectsZeroAddress() public {
+        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        dvn.addPausers(_one(address(0)));
+    }
+
+    function testAddUnpauserRejectsZeroAddress() public {
+        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        dvn.addUnpausers(_one(address(0)));
     }
 
     function testNeedsVerificationTrueWhilePausedOrRemoved() public {

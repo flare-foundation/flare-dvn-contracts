@@ -217,7 +217,7 @@ contract FtsoV2PriceStoreTest is Test {
     function testPublishPermissionlessCaller() public {
         // publishPrices is permissionless: the publisher bot is never the
         // owner.
-        relay.setFee(0.05 ether);
+        relay.setFee(FTSO_PROTOCOL_ID, 0.05 ether);
         address stranger = address(0x517B);
         vm.deal(stranger, 1 ether);
 
@@ -387,7 +387,7 @@ contract FtsoV2PriceStoreTest is Test {
     }
 
     function testPublishRequiresRelayFee() public {
-        relay.setFee(5);
+        relay.setFee(FTSO_PROTOCOL_ID, 5);
 
         vm.expectRevert(
             abi.encodeWithSelector(IFtsoV2PriceStore.InsufficientRelayFee.selector, uint256(5), uint256(4))
@@ -409,6 +409,14 @@ contract FtsoV2PriceStoreTest is Test {
     function testPublishRevertInvalidProof() public {
         relay.setVerifyReturn(false);
         vm.expectRevert(IFtsoV2PriceStore.InvalidProof.selector);
+        store.publishPrices(_feedProof(FINISHED_ROUND));
+    }
+
+    function testPublishBubblesRelayRevert() public {
+        // A canonical Relay reverts internally on a bad proof rather than
+        // returning false; that revert must bubble through publishPrices.
+        relay.setVerifyRevert(true);
+        vm.expectRevert(MockRelay.MockRelayRevert.selector);
         store.publishPrices(_feedProof(FINISHED_ROUND));
     }
 

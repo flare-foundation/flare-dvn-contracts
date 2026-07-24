@@ -132,6 +132,11 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
     {
         State storage state = getState();
         _checkOwner();
+        // Execution replays only calldata via a zero-value self-call, so any
+        // value sent when queuing (e.g. a payable upgradeToAndCall) would be
+        // trapped. Reject it; immediate execution (duration 0) still forwards
+        // value normally.
+        require(msg.value == 0, TimelockValueNotAllowed());
         bytes32 encodedCallHash = keccak256(_encodedCall);
         uint256 allowedAt = block.timestamp + state.timelockDurationSeconds;
         state.timelockedCalls[encodedCallHash] = allowedAt;

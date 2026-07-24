@@ -63,6 +63,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
     {
         PauseState storage state = _pauseState();
         for (uint256 i = 0; i < _pausers.length; i++) {
+            require(_pausers[i] != address(0), ZeroPauseAccount());
             require(state.pausers.add(_pausers[i]), PauserAlreadyAdded(_pausers[i]));
             emit PauserAdded(_pausers[i]);
         }
@@ -93,6 +94,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
     {
         PauseState storage state = _pauseState();
         for (uint256 i = 0; i < _unpausers.length; i++) {
+            require(_unpausers[i] != address(0), ZeroPauseAccount());
             require(state.unpausers.add(_unpausers[i]), UnpauserAlreadyAdded(_unpausers[i]));
             emit UnpauserAdded(_unpausers[i]);
         }

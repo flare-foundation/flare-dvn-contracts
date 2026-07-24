@@ -105,6 +105,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256 relayFee = relay.protocolFeeInWei(FDC_PROTOCOL_ID);
         require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
 
+        // The canonical Relay reverts internally on an invalid Merkle proof;
+        // InvalidProof() only fires if a Relay returns false without
+        // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(_proof.data));
         require(
             relay.verify{value: msg.value}(
