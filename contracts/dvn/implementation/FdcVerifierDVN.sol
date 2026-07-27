@@ -449,7 +449,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     {
         require(_events.length == 1, UnexpectedRequestedLogCount(_events.length));
         require(
-            _events[0].topics.length > 0 &&
+            // PacketSent has no indexed parameters, so a genuine emission
+            // carries exactly its signature.
+            _events[0].topics.length == 1 &&
             _events[0].topics[0] == PACKET_SENT_SIG,
             PacketSentLogMissing()
         );

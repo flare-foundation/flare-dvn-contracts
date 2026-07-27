@@ -1456,6 +1456,19 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertExtraTopics() public {
+        // PacketSent declares no indexed parameters, so a genuine emission
+        // carries exactly one topic; the right signature followed by extra
+        // topics is not that event's shape.
+        IEVMTransaction.Proof memory proof = _validProof();
+        bytes32[] memory topics = new bytes32[](2);
+        topics[0] = PACKET_SENT_SIG_T;
+        topics[1] = bytes32("extra");
+        proof.data.responseBody.events[0].topics = topics;
+        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongEmitter() public {
         IEVMTransaction.Proof memory proof = _validProof();
         proof.data.responseBody.events[0].emitterAddress = address(0xBAD);
