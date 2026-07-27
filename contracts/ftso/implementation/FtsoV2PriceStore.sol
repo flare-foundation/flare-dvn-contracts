@@ -35,9 +35,11 @@ contract FtsoV2PriceStore is IIFtsoV2PriceStore, OwnableWithTimelock, Reentrancy
     // guard uses transient storage; the implementation pointer uses ERC-1967.
 
     address public relay;
+    // The schedule fields mirror the widths `IRelay.stateData()` supplies, so
+    // these four pack into a single slot read once per publish.
     bytes21 public feedId;
-    uint64 public firstVotingRoundStartTs;
-    uint64 public votingEpochDurationSeconds;
+    uint32 public firstVotingRoundStartTs;
+    uint8 public votingEpochDurationSeconds;
     uint16 public minTurnoutBIPS;
 
     // The stored proof-verified price; `votingRoundId` is a strictly

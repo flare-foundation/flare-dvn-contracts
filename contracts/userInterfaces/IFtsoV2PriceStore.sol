@@ -211,13 +211,13 @@ interface IFtsoV2PriceStore {
      * @notice Unix timestamp of voting round 0, read from the `Relay` at
      *         initialization.
      */
-    function firstVotingRoundStartTs() external view returns (uint64);
+    function firstVotingRoundStartTs() external view returns (uint32);
 
     /**
      * @notice Voting round duration in seconds, read from the `Relay` at
      *         initialization.
      */
-    function votingEpochDurationSeconds() external view returns (uint64);
+    function votingEpochDurationSeconds() external view returns (uint8);
 
     /**
      * @notice Minimum accepted feed turnout in basis points.
