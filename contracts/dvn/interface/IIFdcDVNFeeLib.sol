@@ -21,8 +21,8 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *        ContractRegistry resolution. Settable later (`setFtsoV2Source`).
      * @param srcNativeFeedId FTSO feed id of the source native token (e.g.
      *        FLR/USD); must be nonzero. Settable later (`setSrcNativeFeedId`).
-     * @param maxSrcUsdAge Maximum accepted age of the source USD price in
-     *        seconds; must be nonzero. Settable later (`setMaxSrcUsdAge`).
+     * @param maxSrcUsdAgeSeconds Maximum accepted age of the source USD price in
+     *        seconds; must be nonzero. Settable later (`setMaxSrcUsdAgeSeconds`).
      */
     // Initialization calldata only, never stored; field order follows the
     // storage variables it initializes rather than struct packing.
@@ -32,7 +32,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
         address priceFeed;
         address ftsoV2Source;
         bytes21 srcNativeFeedId;
-        uint64 maxSrcUsdAge;
+        uint64 maxSrcUsdAgeSeconds;
     }
 
     /**
@@ -105,13 +105,13 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
 
     /**
      * @notice Sets the maximum accepted age of the source USD price.
-     * @param _maxAge The tolerance in seconds; must be nonzero. Size it to
+     * @param _maxAgeSeconds The tolerance in seconds; must be nonzero. Size it to
      *        the USD source's cadence: block latency for live FtsoV2, the
      *        publish cadence (round + finalization + mirroring + publication
      *        latency) for a proof store.
      */
-    function setMaxSrcUsdAge(
-        uint64 _maxAge
+    function setMaxSrcUsdAgeSeconds(
+        uint64 _maxAgeSeconds
     )
         external;
 }

@@ -148,7 +148,7 @@ contract DeployDvnStack is Script {
             priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
             ftsoV2Source: ftsoV2Source,
             srcNativeFeedId: srcNativeFeedId,
-            maxSrcUsdAge: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
+            maxSrcUsdAgeSeconds: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
         });
         address feeLibImplementation = address(new FdcDVNFeeLib());
         FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);

@@ -58,7 +58,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     address public ftsoV2Source;
 
     bytes21 public srcNativeFeedId;
-    uint64 public maxSrcUsdAge;
+    uint64 public maxSrcUsdAgeSeconds;
 
     /// @dev Disables initializers so the logic contract cannot be taken over.
     ///      The upgrade validator flags any constructor, hence the waiver;
@@ -85,7 +85,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         _setPriceFeed(_config.priceFeed);
         _setFtsoV2Source(_config.ftsoV2Source);
         _setSrcNativeFeedId(_config.srcNativeFeedId);
-        _setMaxSrcUsdAge(_config.maxSrcUsdAge);
+        _setMaxSrcUsdAgeSeconds(_config.maxSrcUsdAgeSeconds);
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
@@ -150,13 +150,13 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function setMaxSrcUsdAge(
-        uint64 _maxAge
+    function setMaxSrcUsdAgeSeconds(
+        uint64 _maxAgeSeconds
     )
         external
         onlyOwner
     {
-        _setMaxSrcUsdAge(_maxAge);
+        _setMaxSrcUsdAgeSeconds(_maxAgeSeconds);
     }
 
     /// @inheritdoc IFdcDVNFeeLib
@@ -263,14 +263,14 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         emit SrcNativeFeedIdSet(_feedId);
     }
 
-    function _setMaxSrcUsdAge(
-        uint64 _maxAge
+    function _setMaxSrcUsdAgeSeconds(
+        uint64 _maxAgeSeconds
     )
         internal
     {
-        require(_maxAge != 0, InvalidAge());
-        maxSrcUsdAge = _maxAge;
-        emit MaxSrcUsdAgeSet(_maxAge);
+        require(_maxAgeSeconds != 0, InvalidAge());
+        maxSrcUsdAgeSeconds = _maxAgeSeconds;
+        emit MaxSrcUsdAgeSecondsSet(_maxAgeSeconds);
     }
 
     function _srcUsdPrice()
@@ -288,7 +288,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         require(
             value != 0 &&
             timestamp <= block.timestamp &&
-            block.timestamp - timestamp <= maxSrcUsdAge,
+            block.timestamp - timestamp <= maxSrcUsdAgeSeconds,
             StaleSrcUsdPrice()
         );
         return value;

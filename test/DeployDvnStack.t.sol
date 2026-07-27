@@ -267,7 +267,7 @@ contract DeployDvnStackTest is Test {
         // Fee lib wired to the store and PriceFeed, dst config applied.
         assertEq(feeLib.ftsoV2Source(), address(store), "USD source not defaulted to store");
         assertEq(feeLib.priceFeed(), PRICE_FEED);
-        assertEq(feeLib.maxSrcUsdAge(), 86400);
+        assertEq(feeLib.maxSrcUsdAgeSeconds(), 86400);
         (uint128 fixedUsd, uint64 gasUnits, uint32 callDataSize, uint16 gasPremiumBps) =
             feeLib.dstConfigs(40161);
         assertEq(fixedUsd, 0.3e18, "dst fixedUsd");

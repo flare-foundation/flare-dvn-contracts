@@ -105,11 +105,11 @@ still gets a fee lib with no destination configs, so its outbound quotes fail
 closed instead of quoting zero.
 
 Config gates fail a malformed manifest loudly rather than deploying a stack
-wired to the wrong values: a declared-but-empty or duplicate-`dstEid` `dstConfigs`
-reverts, and when the store is the fee lib's USD source its `feedId` must
-equal the fee lib's `srcNativeFeedId`. A source-less DVN is allowed but
-warned — valid only for a send-only chain or one that adds sources later via
-`addSourceConfig`.
+wired to the wrong values: a declared-but-empty or duplicate-`dstEid`
+`dstConfigs` reverts, and when the store is the fee lib's USD source its
+`feedId` must equal the fee lib's `srcNativeFeedId`. A source-less DVN is
+allowed but warned — valid only for a send-only chain or one that adds
+sources later via `addSourceConfig`.
 
 Operational rule: a source config's `requiredConfirmations` is a security
 floor. Before buying each proof, the worker must resolve the receiver's
@@ -223,7 +223,7 @@ requires the ULN DVN-count ceiling below.
   store's `feedId` — coordinate a feed rename across every consumer
   (`setSrcNativeFeedId`), since a mismatch halts nonzero-`fixedUsd` quotes.
   A zero, stale, or future-dated USD price reverts the quote; size
-  `maxSrcUsdAge` to the selected feed's actual cadence (block latency
+  `maxSrcUsdAgeSeconds` to the selected feed's actual cadence (block latency
   applies only to core fast-update feeds; the store adds anchor round +
   finalization + mirroring + publication latency).
 - **`FtsoV2PriceStore`** (chains without FTSO): `publishPrices` is
@@ -241,8 +241,8 @@ requires the ULN DVN-count ceiling below.
   misconfigured consumer fails loudly.
 - The fee lib and store are UUPS proxies with stable consumer/publisher
   addresses; upgrade handling lives in Governance. Pricing and store setters
-  are immediate on purpose — `setMaxSrcUsdAge` and `setPriceFeed(0)` are
-  incident levers; `setFeedId` is a same-feed rename only (price and round
+  are immediate on purpose — `setMaxSrcUsdAgeSeconds` and `setPriceFeed(0)`
+  are incident levers; `setFeedId` is a same-feed rename only (price and round
   watermark are kept). A relay change is a store upgrade — the mirror
   `Relay` is planned to sit behind a proxy. The deploy script aligns owner
   and timelock only for contracts it deploys; a reused store or fee lib
@@ -257,7 +257,7 @@ requires the ULN DVN-count ceiling below.
   detectable only off-chain: monitor the updater per destination and compare
   quotes against verification receipts. Fail closed with `setPriceFeed(0)` —
   **never** `setFeeLib(0)`, which accepts jobs quoted at zero. A broken USD
-  source already fails via `maxSrcUsdAge`. A chain that is never an FDC
+  source already fails via `maxSrcUsdAgeSeconds`. A chain that is never an FDC
   source simply has no dst configs, so its outbound quotes revert.
 - `gasUnits` starts as a conservative placeholder and should be replaced
   with measured gas during the testnet rollout; recalibrate the commit
@@ -273,11 +273,11 @@ requires the ULN DVN-count ceiling below.
   Enforcement lives in the off-chain worker, not these contracts.
 - **ULN DVN-count ceiling (worker-enforced)**: the fixed 150k commit budget
   is measured for up to 8 total required+optional ULN DVNs (worst measured
-  ~144k, at 5 required + 3 optional; `test/CommitVerificationGas.t.sol`). `getFee` cannot see the
-  receiver's config, and OApps can change it after onboarding, so enforce
-  the ceiling at onboarding AND before every proof purchase by reading the
-  receiver's effective receive-ULN config; reject larger routes, or measure
-  them and raise `COMMIT_GAS_UNITS` first.
+  ~144k, at 5 required + 3 optional; `test/CommitVerificationGas.t.sol`).
+  `getFee` cannot see the receiver's config, and OApps can change it after
+  onboarding, so enforce the ceiling at onboarding AND before every proof
+  purchase by reading the receiver's effective receive-ULN config; reject
+  larger routes, or measure them and raise `COMMIT_GAS_UNITS` first.
 - The source native's decimals are fixed at proxy initialization
   (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas
   term needs no decimals handling because the PriceFeed's price ratio
@@ -369,9 +369,9 @@ with `setPriceFeed(0)`: all quotes revert, the send side halts, verification
 is unaffected. **Never** respond by clearing the DVN's fee lib —
 `setFeeLib(0)` makes the DVN accept jobs quoted at zero. If the USD source
 breaks on a chain without FTSO (e.g. a price-store publisher outage), quotes
-already fail safe via `maxSrcUsdAge`; the temporary mitigation is raising
-the tolerance (`setMaxSrcUsdAge`) to accept older proven prices while the
-publisher recovers.
+already fail safe via `maxSrcUsdAgeSeconds`; the temporary mitigation is
+raising the tolerance (`setMaxSrcUsdAgeSeconds`) to accept older proven prices
+while the publisher recovers.
 
 ### Trust model
 

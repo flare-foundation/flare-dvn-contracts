@@ -86,7 +86,7 @@ interface IFdcDVNFeeLib {
      * @notice Emitted when the source USD price staleness tolerance is set.
      * @param maxAge Maximum accepted age of the source USD price in seconds.
      */
-    event MaxSrcUsdAgeSet(
+    event MaxSrcUsdAgeSecondsSet(
         uint64 maxAge
     );
 
@@ -127,7 +127,7 @@ interface IFdcDVNFeeLib {
 
     /**
      * @notice Reverts when the source USD price is zero, future-dated, or
-     *         older than `maxSrcUsdAge`.
+     *         older than `maxSrcUsdAgeSeconds`.
      */
     error StaleSrcUsdPrice();
 
@@ -200,7 +200,7 @@ interface IFdcDVNFeeLib {
      * @notice Maximum accepted age of the source USD price in seconds; older
      *         prices make quotes revert.
      */
-    function maxSrcUsdAge() external view returns (uint64);
+    function maxSrcUsdAgeSeconds() external view returns (uint64);
 
     /**
      * @notice Decimals of the source chain's native token, fixed at

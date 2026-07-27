@@ -44,7 +44,7 @@ contract FdcDVNFeeLibTest is Test {
 
     // Source native USD price (FLR-like) and staleness tolerance.
     uint256 private constant SRC_USD = 0.015e18;
-    uint64 private constant MAX_SRC_USD_AGE = 3600;
+    uint64 private constant MAX_SRC_USD_AGE_SECONDS = 3600;
 
     // FTSO plumbing (Flare ContractRegistry address is a chain-wide constant).
     address private constant REGISTRY = 0xaD67FE66660Fb8dFE9d6b1b4240d8650e30F6019;
@@ -87,7 +87,7 @@ contract FdcDVNFeeLibTest is Test {
         // tolerance — the unset state is unreachable.
         address impl = address(new FdcDVNFeeLib());
         IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
-        config.maxSrcUsdAge = 0;
+        config.maxSrcUsdAgeSeconds = 0;
         vm.expectRevert(IFdcDVNFeeLib.InvalidAge.selector);
         new FdcDVNFeeLibProxy(impl, address(this), config);
     }
@@ -97,7 +97,7 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.priceFeed(), address(priceFeed));
         assertEq(feeLib.ftsoV2Source(), address(0));
         assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID);
-        assertEq(feeLib.maxSrcUsdAge(), MAX_SRC_USD_AGE);
+        assertEq(feeLib.maxSrcUsdAgeSeconds(), MAX_SRC_USD_AGE_SECONDS);
     }
 
     function testImplementationCannotBeInitialized() public {
@@ -157,7 +157,7 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(FdcDVNFeeLibUpgradeMock(address(feeLib)).newField(), 7, "migration did not run");
         assertEq(feeLib.priceFeed(), address(priceFeed), "wiring lost");
         assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID, "feed id lost");
-        assertEq(feeLib.maxSrcUsdAge(), MAX_SRC_USD_AGE, "tolerance lost");
+        assertEq(feeLib.maxSrcUsdAgeSeconds(), MAX_SRC_USD_AGE_SECONDS, "tolerance lost");
         (uint128 fixedUsd, , , ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsd, FIXED_USD, "dst config lost");
         assertEq(feeLib.owner(), address(this), "owner lost");
@@ -277,16 +277,16 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID);
     }
 
-    function testSetMaxSrcUsdAgeStoresAndEmits() public {
+    function testSetMaxSrcUsdAgeSecondsStoresAndEmits() public {
         vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.MaxSrcUsdAgeSet(7200);
-        feeLib.setMaxSrcUsdAge(7200);
-        assertEq(feeLib.maxSrcUsdAge(), 7200);
+        emit IFdcDVNFeeLib.MaxSrcUsdAgeSecondsSet(7200);
+        feeLib.setMaxSrcUsdAgeSeconds(7200);
+        assertEq(feeLib.maxSrcUsdAgeSeconds(), 7200);
     }
 
-    function testSetMaxSrcUsdAgeRevertZero() public {
+    function testSetMaxSrcUsdAgeSecondsRevertZero() public {
         vm.expectRevert(IFdcDVNFeeLib.InvalidAge.selector);
-        feeLib.setMaxSrcUsdAge(0);
+        feeLib.setMaxSrcUsdAgeSeconds(0);
     }
 
     function testSourceWiringRevertNonOwner() public {
@@ -300,7 +300,7 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(unauthorized);
         feeLib.setSrcNativeFeedId(SRC_FEED_ID);
         vm.expectRevert(unauthorized);
-        feeLib.setMaxSrcUsdAge(7200);
+        feeLib.setMaxSrcUsdAgeSeconds(7200);
         vm.stopPrank();
     }
 
@@ -384,7 +384,7 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function testGetFeeAcceptsAgeExactlyAtMax() public {
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE);
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE_SECONDS);
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(SRC_USD));
     }
 
@@ -495,7 +495,7 @@ contract FdcDVNFeeLibTest is Test {
                 )
             )
         );
-        // Round 9_000 ended at 910_090 — far older than MAX_SRC_USD_AGE.
+        // Round 9_000 ended at 910_090 — far older than MAX_SRC_USD_AGE_SECONDS.
         store.publishPrices(
             IFtsoFeedPublisher.FeedWithProof({
                 merkleProof: new bytes32[](0),
@@ -642,7 +642,7 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function testGetFeeRevertStaleSrcUsd() public {
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE - 1);
+        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE_SECONDS - 1);
         vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
@@ -722,7 +722,7 @@ contract FdcDVNFeeLibTest is Test {
                 priceFeed: address(priceFeed),
                 ftsoV2Source: address(0),
                 srcNativeFeedId: SRC_FEED_ID,
-                maxSrcUsdAge: MAX_SRC_USD_AGE
+                maxSrcUsdAgeSeconds: MAX_SRC_USD_AGE_SECONDS
             });
     }
 
