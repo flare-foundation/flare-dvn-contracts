@@ -385,10 +385,52 @@ contract DeployDvnStackTest is Test {
         assertEq(FdcDVNFeeLib(existingFeeLib).pendingOwner(), GOV, "reused nomination changed");
     }
 
+    function testZeroOwnerRevertsBeforeAnythingIsDeployed() public {
+        // A zero owner makes _handOver skip transferOwnership, so the handover
+        // never happens and the deployer keeps immediate control. The
+        // pre-flight must catch it before the first deployment, not after
+        // three.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
+            string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
+        );
+        vm.expectRevert(bytes("owner missing: ownership would never be handed over"));
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(address(harness.getDeployedStore()), address(0), "store deployed despite a bad config");
+        assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed despite a bad config");
+    }
+
+    function testZeroOwnerAllowedOnLocal() public {
+        // The local dev chain is the one place a throwaway owner is fine.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
+            string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
+        );
+        harness.runWith(json, "local", address(harness));
+        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner on local");
+    }
+
+    function testTimelockDurationAboveMaxReverts() public {
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"timelockDurationSeconds\":", vm.toString(TIMELOCK_SECONDS)),
+            "\"timelockDurationSeconds\":604801"
+        );
+        vm.expectRevert(bytes("timelockDurationSeconds exceeds 7 days"));
+        harness.runWith(json, "unit", address(harness));
+    }
+
     function testReuseRevertNoCode() public {
         MockRelay relay = _relayForStack();
         string memory json = string.concat(
             "{\"relay\":\"", vm.toString(address(relay)), "\",",
+            "\"owner\":\"", vm.toString(GOV), "\",\"timelockDurationSeconds\":0,",
             "\"feeLib\":{\"address\":\"", vm.toString(address(0xDEAD)), "\"}}"
         );
         vm.expectRevert(bytes("feeLib.address has no code"));
@@ -403,6 +445,7 @@ contract DeployDvnStackTest is Test {
         DeployHarness second = new DeployHarness();
         string memory json = string.concat(
             "{\"relay\":\"", vm.toString(address(0xBAD)), "\",",
+            "\"owner\":\"", vm.toString(GOV), "\",\"timelockDurationSeconds\":0,",
             "\"store\":{\"address\":\"", vm.toString(existingStore), "\"}}"
         );
         vm.expectRevert(bytes("store.address relay mismatch"));

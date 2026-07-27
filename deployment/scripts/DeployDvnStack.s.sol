@@ -33,6 +33,11 @@ import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableW
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
 contract DeployDvnStack is Script {
+    // Mirrors OwnableWithTimelock's own bound, which is internal to it. The
+    // contract remains the real gate; checking here just fails the config
+    // before a full simulated deploy instead of after one.
+    uint256 internal constant MAX_TIMELOCK_DURATION_SECONDS = 7 days;
+
     // Internal so the test harness can drive `_run` and inspect the result.
     FtsoV2PriceStore internal deployedStore;
     FdcDVNFeeLib internal deployedFeeLib;
@@ -74,6 +79,7 @@ contract DeployDvnStack is Script {
     )
         internal
     {
+        _validateGovernanceConfig(_config, _networkName);
         _deployStore(_config, _deployer);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
@@ -81,6 +87,36 @@ contract DeployDvnStack is Script {
         _addSourceConfigs(_config);
         _grantPauseRoles(_config);
         _handOverGovernance(_config, _deployer);
+    }
+
+    // 0. Pre-flight on the governance parameters. Runs before anything is
+    //    deployed: the handover is the last step, so checking there would fail
+    //    only after three proxies are already on chain.
+    function _validateGovernanceConfig(
+        string memory _config,
+        string memory _networkName
+    )
+        internal
+    {
+        // Without an owner `_handOver` silently skips the transfer, so the
+        // handover never happens and the deployer keeps immediate control of
+        // every proxy. Recoverable by calling transferOwnership later — the
+        // hazard is that nothing says it was missed.
+        require(
+            vm.parseJsonAddress(_config, ".owner") != address(0) ||
+            keccak256(bytes(_networkName)) == keccak256(bytes("local")),
+            "owner missing: ownership would never be handed over"
+        );
+        // Warnings, not requires: both are legitimate while bringing a stack
+        // up, but neither should reach production unnoticed.
+        uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
+        require(timelockDurationSeconds <= MAX_TIMELOCK_DURATION_SECONDS, "timelockDurationSeconds exceeds 7 days");
+        if (timelockDurationSeconds == 0) {
+            console2.log("WARNING: timelockDurationSeconds is 0 - every owner call executes immediately");
+        }
+        if (_addressArrayEmpty(_config, ".pausers") || _addressArrayEmpty(_config, ".unpausers")) {
+            console2.log("WARNING: empty pauser or unpauser set - there is no fast pause valve");
+        }
     }
 
     // 1. Optional proof-backed store (omit on Flare; `store.address` wires
@@ -362,6 +398,17 @@ contract DeployDvnStack is Script {
         // (setPriceFeed(0)), not an uninitialized fee lib.
         require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
         require(FdcDVNFeeLib(_feeLib).srcNativeFeedId() != bytes21(0), "feeLib.address not initialized");
+    }
+
+    // True when the key is absent or holds an empty array; both mean "no roles".
+    function _addressArrayEmpty(
+        string memory _config,
+        string memory _key
+    )
+        internal view
+        returns (bool)
+    {
+        return !vm.keyExistsJson(_config, _key) || vm.parseJsonAddressArray(_config, _key).length == 0;
     }
 
     function _network() internal view returns (string memory) {

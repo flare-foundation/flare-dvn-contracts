@@ -99,12 +99,15 @@ deploys the DVN with its fee/message-library wiring, adds sources and pause
 roles, then arms the timelock and starts the two-step ownership transfer for
 the contracts created by that run — **each step only if the config asks for
 it**. A zero `timelockDurationSeconds` leaves the timelock off, and a zero
-`owner` leaves the **deployer EOA as permanent owner** with no delay on any
-owner call; every tracked config currently ships both as zero, so the handover
-is a no-op there. Reused contracts are
-validated (code + wiring-critical getters) but keep their existing governance
-and are not reconfigured. Deployed and reused addresses are recorded in
-`deployment/deploys/<network>.json`. The wrapper loads `.env` when present;
+`owner` skips the transfer entirely, so the **deployer keeps immediate
+control of every proxy** until someone calls `transferOwnership` by hand —
+recoverable, but nothing reports that it was missed. Every tracked config
+currently ships both as zero, so a pre-flight check rejects a zero owner
+outside `local` and warns on a zero timelock or empty pause-role sets, before
+anything is deployed. Reused contracts are validated (code + wiring-critical
+getters) but keep their existing governance and are not reconfigured. Deployed
+and reused addresses are recorded in `deployment/deploys/<network>.json`. The
+wrapper loads `.env` when present;
 `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may
 also come from the environment. `local` targets Anvil. A receive-only chain
 still gets a fee lib with no destination configs, so its outbound quotes fail
