@@ -6,6 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {FtsoV2PriceStore} from "../contracts/ftso/implementation/FtsoV2PriceStore.sol";
 import {FtsoV2PriceStoreProxy} from "../contracts/ftso/implementation/FtsoV2PriceStoreProxy.sol";
 import {IFtsoV2PriceStore} from "../contracts/userInterfaces/IFtsoV2PriceStore.sol";
+import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IFtsoFeedPublisher} from "flare-periphery/src/flare/IFtsoFeedPublisher.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
@@ -505,7 +506,7 @@ contract FtsoV2PriceStoreTest is Test {
     }
 
     function testRenounceOwnershipDisabled() public {
-        vm.expectRevert(IFtsoV2PriceStore.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         store.renounceOwnership();
     }
 

@@ -111,6 +111,19 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
         require(_allowedAfterTimestamp != 0, TimelockInvalidSelector());
     }
 
+    /**
+     * @notice Disabled to prevent permanently frozen administration; rotate
+     *         governance through two-step ownership transfer. Declared here so
+     *         every contract built on this base inherits the guarantee.
+     */
+    function renounceOwnership()
+        public
+        pure
+        override
+    {
+        revert RenounceDisabled();
+    }
+
     function _beforeExecuteTimelockedCall()
         internal
         virtual

@@ -342,18 +342,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         super.upgradeToAndCall(_newImplementation, _data);
     }
 
-    /**
-     * @notice Disabled to prevent permanently frozen administration; rotate
-     *         governance through two-step ownership transfer.
-     */
-    function renounceOwnership()
-        public
-        pure
-        override
-    {
-        revert RenounceDisabled();
-    }
-
     /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the
     ///      `upgradeToAndCall` wrapper above.
     function _authorizeUpgrade(

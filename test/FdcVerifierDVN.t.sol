@@ -176,14 +176,14 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testRenounceOwnershipDisabled() public {
-        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         dvn.renounceOwnership();
         assertEq(dvn.owner(), address(this), "owner orphaned");
     }
 
     function testRenounceOwnershipDisabledForNonOwner() public {
         vm.prank(address(0xBEEF));
-        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         dvn.renounceOwnership();
     }
 

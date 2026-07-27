@@ -293,11 +293,6 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
-     */
-    error RenounceDisabled();
-
-    /**
      * @notice Reverts when `assignJob` receives non-zero `msg.value`; the DVN
      *         is paid via `getFee` and has no native-recovery path.
      */

@@ -157,11 +157,6 @@ interface IFtsoV2PriceStore {
     error PriceNotPublished();
 
     /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
-     */
-    error RenounceDisabled();
-
-    /**
      * @notice Publishes the configured FTSO anchor feed for a finished voting
      *         round. Permissionless: the value is authenticated by its Merkle
      *         proof against the configured `Relay`, and only a round strictly

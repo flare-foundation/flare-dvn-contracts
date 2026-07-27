@@ -66,6 +66,11 @@ interface IOwnableWithTimelock {
     error TimelockValueNotAllowed();
 
     /**
+     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
+     */
+    error RenounceDisabled();
+
+    /**
      * @notice Executes a queued call once its recorded ETA has passed.
      * @param _encodedCall ABI encoded call data.
      * @dev Permissionless after the ETA recorded when the call was queued (not

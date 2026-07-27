@@ -12,6 +12,7 @@ import {FtsoV2PriceStoreProxy} from "../contracts/ftso/implementation/FtsoV2Pric
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {IFtsoV2PriceStore} from "../contracts/userInterfaces/IFtsoV2PriceStore.sol";
+import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
 import {IFtsoFeedPublisher} from "flare-periphery/src/flare/IFtsoFeedPublisher.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -664,7 +665,7 @@ contract FdcDVNFeeLibTest is Test {
     // ── Ownership ─────────────────────────────────────────────────────────────
 
     function testRenounceOwnershipDisabled() public {
-        vm.expectRevert(IFdcDVNFeeLib.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         feeLib.renounceOwnership();
     }
 

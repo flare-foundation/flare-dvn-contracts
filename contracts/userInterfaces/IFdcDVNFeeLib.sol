@@ -142,11 +142,6 @@ interface IFdcDVNFeeLib {
     error InvalidFeedId();
 
     /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
-     */
-    error RenounceDisabled();
-
-    /**
      * @notice Quotes the DVN fee for verifying a packet.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _confirmations Source-chain confirmations requested for the job
