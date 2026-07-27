@@ -8,9 +8,12 @@ import {IFtsoFeedPublisher} from "flare-periphery/src/flare/IFtsoFeedPublisher.s
  * @notice Single-feed proof-backed FTSO store for chains without FTSO.
  * Anyone may publish a newer finished anchor round proven against the
  * configured Relay, paying its fee; publishers add no trust (trust follows
- * the configured Relay: Flare consensus on Flare chains, plus the mirror's
- * own governance elsewhere). `getFeedByIdInWei` is the exact FtsoV2
- * signature, so one consumer source address works against the real FtsoV2
+ * the configured Relay: Flare consensus on Flare chains; a mirror elsewhere
+ * adds liveness, initialization and proxy-admin trust). `getFeedByIdInWei`
+ * matches FtsoV2's selector and return shape — declared `view` here where the
+ * real one is `payable`, which is why consumers read it through a
+ * STATICCALL-compatible projection — so one consumer source address works
+ * against the real FtsoV2
  * on Flare chains or this store elsewhere; it returns the 1e18 value and
  * the canonical round-end timestamp — anchor-feed semantics, so consumers
  * must size their staleness tolerance to the publish cadence.

@@ -13,11 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source `PacketSent` with an FDC `EVMTransaction` attestation and forwards the
   vote to `ReceiveUln302`. Sources configured per LayerZero endpoint id; a
   submission may only create or strengthen the live vote.
-- Send side: implements `ILayerZeroDVN` (`getFee`/`assignJob`), restricted to
-  allowlisted message libraries, pricing delegated to a replaceable fee lib.
-- Governance: two-step ownership; `addSourceConfig`, `upgradeToAndCall`, and
-  pause-role changes are timelocked; `removeSourceConfig` and pause/unpause are
-  immediate; `renounceOwnership` reverts.
+- Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
+  restricted to allowlisted message libraries, both rejecting non-empty
+  per-DVN options; pricing delegated to a replaceable fee lib.
+- Governance: two-step ownership; `addSourceConfig`, `upgradeToAndCall`,
+  `setTimelockDuration`, and pause-role changes are timelocked;
+  `removeSourceConfig`, pause/unpause, and the send/pricing wiring are
+  immediate; `renounceOwnership` reverts (disabled in the ownership base, so
+  every contract built on it inherits the guarantee).
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding `verifyPacket`.
 - `FdcDVNFeeLib` — send-side pricing from LayerZero's on-chain PriceFeed (gas
   legs) plus FTSO (USD leg), with fail-closed guards on detectably broken
@@ -27,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FtsoV2PriceStore` — proof-backed single-feed FTSO price store for chains
   without FTSO (UUPS): permissionless publishing verified against the
   chain's `Relay` for its protocol fee, round schedule read from the Relay
-  itself, values served through the exact FtsoV2 `getFeedByIdInWei`
-  signature.
+  itself, values served through FtsoV2's `getFeedByIdInWei` selector and
+  return shape (declared `view` where the real one is `payable`).
 - Public interfaces under `contracts/userInterfaces`; contracts organized
   into `dvn/` and `ftso/` domain folders.
 - Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (store +

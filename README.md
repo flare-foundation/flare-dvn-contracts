@@ -8,12 +8,19 @@ LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by
 the FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
 genuinely emitted on the source chain; here that proof reduces to an FDC
 `EVMTransaction` attestation checked against the destination chain's `Relay`
-Merkle root — so cross-chain messages are secured by the Flare validator set.
-Governance (behind a timelock) can upgrade these contracts on any chain. A
-non-Flare destination reads from a mirror `Relay`: relaying roots to it is
-permissionless and an accepted root is still authenticated by the Flare
-validator signatures, so the mirror adds a liveness dependency (it must be
-kept current) and trust that it was initialized with Flare's signing policy.
+Merkle root — so cross-chain messages inherit the security of Flare's
+signing-policy voter set, the weighted data providers whose signatures the
+`Relay` checks against a threshold.
+
+Governance can upgrade these contracts on any chain. Upgrades traverse the
+owner timelock only while a nonzero duration is configured; every proxy
+initializes at zero (immediate execution), so production deployments must set
+one explicitly. A non-Flare destination reads from a mirror `Relay`: relaying
+roots to it is permissionless and an accepted root is still authenticated by
+those same signatures, so the mirror adds a liveness dependency (it must be
+kept current), trust that it was initialized with Flare's genuine signing
+policy, and trust in its own proxy admin, which can replace the verifying code
+outright.
 
 ## Contracts
 

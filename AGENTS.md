@@ -6,18 +6,20 @@ LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by
 the FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
 genuinely emitted on the source chain; here that proof is an FDC
 `EVMTransaction` attestation verified against the destination chain's `Relay`
-Merkle root. Canonical FDC roots derive from the Flare validator set; a
-non-Flare `Relay` mirror keeps that authenticity (permissionless relaying,
-signature-authenticated roots) but adds a liveness dependency and trust in
-its initialization, and UUPS upgrades add governance to the trust model
-(see Trust model).
+Merkle root. Canonical FDC roots are signed by Flare's signing-policy voter
+set (weighted data providers, checked against a threshold — not the network
+validator set); a non-Flare `Relay` mirror keeps that authenticity
+(permissionless relaying, signature-authenticated roots) but adds a liveness
+dependency, trust in its initialization, and trust in its proxy admin, and
+UUPS upgrades add governance to the trust model (see Trust model).
 Flare-family chains can themselves be LayerZero endpoints.
 
 `FdcVerifierDVN` is one UUPS proxy per destination chain. Its receive side
 authenticates source `PacketSent` logs through FDC and records this DVN's
 vote in `ReceiveUln302`; a later successful `commitVerification` passes the
 packet to EndpointV2. Its send side implements `ILayerZeroDVN`
-(`getFee`/`assignJob`, callable only by allowlisted message libraries) with a
+(`getFee` permissionless; `assignJob` callable only by allowlisted message
+libraries, and both reject non-empty per-DVN options) with a
 replaceable fee lib; while no fee lib is configured, jobs are accepted and
 quoted at zero. Sources are configured per LayerZero endpoint id. Source
 additions, pause-role changes, timelock-duration changes, and upgrades use
@@ -94,8 +96,12 @@ Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
 optionally deploys (or reuses, via `store.address`/`feeLib.address`) the
 price store and fee lib, applies `dstConfigs` to a newly deployed fee lib,
 deploys the DVN with its fee/message-library wiring, adds sources and pause
-roles, then arms the configured timelock and starts the two-step ownership
-transfer for the contracts created by that run. Reused contracts are
+roles, then arms the timelock and starts the two-step ownership transfer for
+the contracts created by that run — **each step only if the config asks for
+it**. A zero `timelockDurationSeconds` leaves the timelock off, and a zero
+`owner` leaves the **deployer EOA as permanent owner** with no delay on any
+owner call; every tracked config currently ships both as zero, so the handover
+is a no-op there. Reused contracts are
 validated (code + wiring-critical getters) but keep their existing governance
 and are not reconfigured. Deployed and reused addresses are recorded in
 `deployment/deploys/<network>.json`. The wrapper loads `.env` when present;
@@ -179,7 +185,8 @@ interface. Tests reference errors through the interface, e.g.
    `PacketSent` emitter.
 7. Requires the submission to create or **strengthen** this DVN's live ULN
    vote (no-downgrade guard; a redundant submission reverts with
-   `AlreadyVerified`, refunding the Relay fee), then calls
+   `AlreadyVerified` atomically, rolling the Relay fee back with it — the gas
+   is still spent), then calls
    `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
    the proof's proven value, not the config floor.
 
@@ -261,9 +268,10 @@ requires the ULN DVN-count ceiling below.
   **never** `setFeeLib(0)`, which accepts jobs quoted at zero. A broken USD
   source already fails via `maxSrcUsdAgeSeconds`. A chain that is never an FDC
   source simply has no dst configs, so its outbound quotes revert.
-- `gasUnits` starts as a conservative placeholder and should be replaced
-  with measured gas during the testnet rollout; recalibrate the commit
-  constants only if the pinned LayerZero contracts change.
+- `gasUnits` has no default: every destination config must supply a measured
+  value (no tracked config sets `dstConfigs` yet, so measure during the
+  testnet rollout); re-measure the commit constants only if the pinned
+  LayerZero contracts change.
 - **Packet-size ceiling (worker-enforced)**: verification cost — FDC proof,
   calldata, memory, hashing, and destination gas — grows with packet size,
   but the DVN quote is fixed and the `getFee` interface has no message-size
@@ -289,8 +297,10 @@ requires the ULN DVN-count ceiling below.
 
 The contracts use two-step ownership (`Ownable2StepUpgradeable`) with
 renunciation disabled. For newly deployed proxies, `DeployDvnStack` uses the
-deployer as temporary owner, configures the stack, arms the configured
-timelock, and then nominates governance — which must call `acceptOwnership`.
+deployer as temporary owner, configures the stack, and then — **only when the
+config supplies a nonzero duration and owner** — arms the timelock and
+nominates governance, which must call `acceptOwnership`. With the zeros the
+tracked configs ship, neither happens and the deployer stays owner.
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls:
 
@@ -308,8 +318,11 @@ security-sensitive calls:
   granularly via `removeMessageLibs`). Production must provision nonzero
   pauser and unpauser sets — the tracked testnet configs are empty, which
   leaves no fast pause valve. A compromised pauser controls receive-side
-  liveness; a compromised unpauser can defeat an emergency pause until its
-  role removal becomes executable.
+  liveness and a compromised unpauser can defeat an emergency pause; **both
+  remedies are equally timelocked**, so the duration chosen for
+  `setTimelockDuration` (max 7 days) is also the worst-case window for either.
+  The timelock on removal is deliberate: it is what keeps the pause valve alive
+  when the owner key itself is compromised.
 - Every proxy initializes with timelock duration zero; production
   configuration must set a nonzero duration explicitly. The tracked testnet
   configs use zero, so upgrades there execute immediately.
@@ -368,7 +381,19 @@ events.
 **Fee-lib pricing incidents.** If LayerZero's PriceFeed goes stale, hostile,
 or misconfigured for a destination (detectable only off-chain), fail closed
 with `setPriceFeed(0)`: all quotes revert, the send side halts, verification
-is unaffected. **Never** respond by clearing the DVN's fee lib —
+is unaffected.
+
+Understand the blast radius before pulling that lever, because it is total.
+`SendUlnBase` sums DVN fees in a bare loop with no `try`/`catch`, so **any**
+revert from `getFee`/`assignJob` fails the OApp's whole `quote()`/`send()`.
+Listing this DVN as *optional* provides no insulation: `optionalDVNThreshold`
+is consulted only at commit time, never at pricing time, so a 1-of-3-optional
+OApp that could tolerate this DVN being down still cannot send at all. The
+same applies to `UnknownDestination`, `PriceFeedNotSet`,
+`ConfirmationsExceedFdcMax`, `UnsupportedOptions` and a stale USD source.
+Affected OApps can only escape by changing their on-chain send config.
+
+**Never** respond by clearing the DVN's fee lib —
 `setFeeLib(0)` makes the DVN accept jobs quoted at zero. If the USD source
 breaks on a chain without FTSO (e.g. a price-store publisher outage), quotes
 already fail safe via `maxSrcUsdAgeSeconds`; the temporary mitigation is
@@ -377,15 +402,32 @@ while the publisher recovers.
 
 ### Trust model
 
+The authenticating set is Flare's **signing-policy voter set** — registered
+data providers weighted by stake and delegation, checked against a normalized
+weight threshold. It overlaps the validator set but is not identical to it, so
+reason about voters, not validators.
+
 On a Flare destination, `relay` is Flare's native `Relay` and the FDC Merkle
-root is canonical — verification authenticity reduces to the Flare validator
-set. On a non-Flare destination, `relay` is a mirror `Relay`: relaying signed
-roots to it is permissionless and each accepted root is authenticated by the
-Flare signing-policy signatures meeting the weight threshold, so authenticity
-still reduces to the Flare validator set. The mirror adds a liveness
-dependency (roots and signing-policy updates must be relayed to keep it
-current) and trust that it was initialized with Flare's genuine signing
-policy. The contract never trusts data decoded off-chain —
+root is canonical — verification authenticity reduces to that voter set. On a
+non-Flare destination, `relay` is a mirror `Relay`: relaying signed roots to it
+is permissionless and each accepted root is authenticated by the same
+signatures meeting the weight threshold, so authenticity still reduces to the
+voter set — but only *conditional on the mirror running the real `Relay`
+code*. Three additions therefore apply to a mirror: **liveness** (roots and
+signing-policy updates must keep being relayed), **initialization** (a wrong
+genesis signing policy is never self-correcting, since each new policy is
+authenticated against the active one), and **its proxy admin** (the mirror is
+planned to sit behind a proxy, and that admin can replace `verify`
+wholesale).
+
+An OApp that lists only this DVN makes it a single point of failure:
+`commitVerification` needs no second attestation, so any forged verification
+— a dishonest voter majority, a compromised mirror `Relay`, a compromised
+`addSourceConfig`, or a malicious upgrade — commits arbitrary inbound packets
+for that OApp. Recommend OApps pair this DVN with at least one independent DVN
+in `requiredDVNs`.
+
+The contract never trusts data decoded off-chain —
 it re-derives the header and payload hash from the FDC-attested event, so a
 faulty off-chain decode can only cause a revert, never a false verification.
 One standing assumption: the attested `PacketSent` event's `sendLibrary`

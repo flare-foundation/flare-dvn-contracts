@@ -25,8 +25,10 @@ import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableW
  *      store.
  *   3. Destination configs for a newly deployed fee lib.
  *   4. DVN wired to the fee and send libraries.
- *   5. Sources, pause roles, timelock, and two-step governance handover for
- *      contracts deployed here.
+ *   5. Inbound source configs.
+ *   6. Pause roles.
+ *   7. Timelock and two-step governance handover, for contracts deployed here
+ *      and only where the config supplies a nonzero duration and owner.
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */

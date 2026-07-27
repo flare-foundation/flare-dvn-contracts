@@ -14,8 +14,10 @@ import {IIFtsoV2PriceStore} from "../interface/IIFtsoV2PriceStore.sol";
  * @notice Single-feed proof-backed FTSO store for chains without FTSO.
  *         Anyone may publish a finished, strictly-newer anchor round proven
  *         against the configured Relay — for the Relay protocol fee; trust
- *         follows that Relay (Flare consensus on Flare chains, plus the
- *         mirror's own governance elsewhere). Reads return the 1e18 value
+ *         follows that Relay (Flare consensus on Flare chains; a mirror
+ *         elsewhere adds liveness, initialization and proxy-admin trust —
+ *         root acceptance itself stays signature-gated, not discretionary).
+ *         Reads return the 1e18 value
  *         and the canonical round-end timestamp.
  * @dev UUPS proxy with a stable consumer/publisher address. Store-specific
  *      owner surface: turnout changes, rename-only feed-id changes, and

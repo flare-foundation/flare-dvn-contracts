@@ -303,6 +303,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.
      * @dev Forwards all `msg.value` to the Relay, which must cover its fee.
+     *      The Relay does **not** refund an overpayment, so send exactly
+     *      `protocolFeeInWei`; any buffer is lost on every call.
      *      The proof must meet the source confirmation floor; the proven
      *      count is forwarded. A submission that does not strengthen the
      *      active vote reverts atomically (`AlreadyVerified`). Probe

@@ -4,8 +4,10 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IReceiveUlnLookup
  * @notice Minimal projection of `ReceiveUlnBase.hashLookup`.
- *         `commitVerification` deletes consumed entries, so `submitted`
- *         reflects live vote state.
+ *         `commitVerification` deletes entries for the DVNs in the
+ *         receive-ULN config resolved at that commit; a vote from a DVN later
+ *         dropped from that config is never deleted, so `submitted` can stay
+ *         true for a packet already committed and executed.
  * @dev LayerZero ships no `hashLookup` interface; its `IReceiveUlnView`
  *      exposes `verifiable` instead.
  */
