@@ -312,6 +312,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external view
         returns (bool)
     {
+        // A requirement above the FDC ceiling can never be met, so answering
+        // "true" would loop the worker through unprovable proof purchases.
+        require(_minConfirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_minConfirmations));
         // Mirrors verifyPacket's live-vote guard: true when no vote is
         // stored (including after consumption) or the stored vote is below
         // `_minConfirmations`.
@@ -384,8 +387,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
         returns (uint256 _fee)
     {
-        // FDC confirmations are uint16; reject higher demands here so the
-        // worker never buys a proof that cannot commit.
+        // FDC confirmations are uint16, so reject a higher send-side demand.
+        // This covers the sender's config only: the receiver's requirement
+        // lives in its own receive-ULN config on the destination chain, which
+        // needsVerification bounds instead.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
         IFdcDVNFeeLib lib = feeLib;

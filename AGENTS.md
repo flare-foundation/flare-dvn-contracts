@@ -119,8 +119,10 @@ request at least the greater of the source floor and the OApp's current
 `confirmations` — gating on `needsVerification` against that value. The
 deploy-time warning checks only the chain's default ULN config; onboarding
 checks do not replace this job-time read. Requirements above 65,535 cannot be
-proven (FDC's field is `uint16`); the send side rejects them up front
-(`ConfirmationsExceedFdcMax`) rather than let the worker buy a doomed proof.
+proven (FDC's field is `uint16`). Both entry points reject them
+(`ConfirmationsExceedFdcMax`): the send side for the sender's own demand, and
+`needsVerification` for the receiver's — the two configs are independent and
+live on different chains, so neither check covers the other.
 
 ## Project Structure
 

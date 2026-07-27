@@ -1198,6 +1198,26 @@ contract FdcVerifierDVNTest is Test {
         );
     }
 
+    function testNeedsVerificationRevertAboveFdcMax() public {
+        // The receive-side config is independent of the send side, so a
+        // requirement no FDC proof can satisfy must fail loudly here rather
+        // than answer "true" forever and loop the worker.
+        uint64 tooDeep = uint64(type(uint16).max) + 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ConfirmationsExceedFdcMax.selector, tooDeep)
+        );
+        dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), tooDeep);
+    }
+
+    function testNeedsVerificationAcceptsFdcMax() public view {
+        // The ceiling itself is provable, so the probe must still answer.
+        assertTrue(
+            dvn.needsVerification(
+                keccak256(_defaultHeader()), _defaultPayloadHash(), uint64(type(uint16).max)
+            )
+        );
+    }
+
     function testVerifyPacketEmptyMessage() public {
         // Minimum legal packet: header (81) + guid (32) with an empty message.
         bytes memory payload = _encodedPayload(_defaultHeader(), GUID, bytes(""));

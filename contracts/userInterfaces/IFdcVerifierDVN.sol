@@ -333,7 +333,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param _minConfirmations The confirmations the intended consumer needs
      *        (typically the serviced OApp's receive-ULN `confirmations`).
      * @dev Reflects only live ULN state; it does not check proof validity,
-     *      pause state, source config, or Endpoint lifecycle.
+     *      pause state, source config, or Endpoint lifecycle. Reverts with
+     *      `ConfirmationsExceedFdcMax` above 65,535, which no FDC proof can
+     *      satisfy — a silent `true` would loop the worker.
      */
     function needsVerification(
         bytes32 _headerHash,
