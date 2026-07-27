@@ -588,7 +588,10 @@ contract FdcDVNFeeLibTest is Test {
         ftso.setFeed(SRC_USD, uint64(block.timestamp));
         ftso.setFeeWei(1);
         feeLib.setFtsoV2Source(address(ftso));
-        vm.expectRevert();
+        // The view projection forces msg.value == 0, so the source's own fee
+        // check is what rejects the read — assert that exact reason rather than
+        // accepting any revert.
+        vm.expectRevert(bytes("insufficient fee"));
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
@@ -599,8 +602,17 @@ contract FdcDVNFeeLibTest is Test {
         ftso.setFeed(SRC_USD, uint64(block.timestamp));
         ftso.setAlwaysWriteState(true);
         feeLib.setFtsoV2Source(address(ftso));
-        vm.expectRevert();
-        feeLib.getFee(DST_EID, 2, address(0), "");
+
+        // This is the only genuine STATICCALL violation of the two: a write
+        // under a static context reverts with **no** data, where every declared
+        // error carries a 4-byte selector. Asserting emptiness is what makes
+        // this prove the view projection fails closed, rather than passing on
+        // any unrelated revert.
+        (bool ok, bytes memory ret) = address(feeLib).staticcall(
+            abi.encodeCall(IFdcDVNFeeLib.getFee, (DST_EID, 2, address(0), ""))
+        );
+        assertFalse(ok, "quote must fail closed");
+        assertEq(ret.length, 0, "expected a raw STATICCALL violation, got error data");
     }
 
     // ── getFee: fail-closed guards ────────────────────────────────────────────

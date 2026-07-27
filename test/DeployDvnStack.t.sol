@@ -418,6 +418,11 @@ contract DeployDvnStackTest is Test {
             "\"requiredConfirmations\":2}]",
             "\"requiredConfirmations\":2},{\"srcEidTypo\":40245}]"
         );
+        // Deliberately without a selector: the abort comes from `vm.parseJsonUint`
+        // failing to find the field, and pinning Foundry's internal cheatcode
+        // message would make this brittle across versions. The property under
+        // test is that a malformed element aborts the run rather than silently
+        // truncating the loop.
         vm.expectRevert();
         harness.runWith(json, "unit", address(harness));
     }

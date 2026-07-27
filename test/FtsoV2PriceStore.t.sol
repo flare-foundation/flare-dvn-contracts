@@ -243,6 +243,18 @@ contract FtsoV2PriceStoreTest is Test {
         store.publishPrices(proof);
     }
 
+    function testPublishRevertExtremeNegativeDecimals() public {
+        // Negative decimals raise the exponent: -60 gives 10**78, which
+        // overflows uint256. The `exponent <= 59` guard is the only thing
+        // turning that into InvalidFeedValue instead of an arithmetic panic —
+        // exponents 60..77 are caught later by the uint128 cap instead, so this
+        // is the one input that covers the guard itself.
+        IFtsoFeedPublisher.FeedWithProof memory proof = _feedProof(FINISHED_ROUND);
+        proof.body.decimals = -60;
+        vm.expectRevert(IFtsoV2PriceStore.InvalidFeedValue.selector);
+        store.publishPrices(proof);
+    }
+
     function testPublishAtNegativeExponentBoundary() public {
         // Exponent -9 (decimals 27) is the deepest divisor that can leave a
         // nonzero result: max int32 / 1e9 == 2.

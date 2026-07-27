@@ -6,6 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {FdcVerifierUpgradeMock} from "./utils/FdcVerifierUpgradeMock.sol";
+import {FdcVerifierNestedMigrationMock} from "./utils/FdcVerifierNestedMigrationMock.sol";
 import {FdcVerifierDVNHarness} from "./utils/FdcVerifierDVNHarness.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
@@ -1492,6 +1493,18 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertOneByteBelowMinLength() public {
+        // Pins PACKET_MIN_LENGTH at the boundary. One byte short, the payload
+        // holds header (81) + a truncated 31-byte GUID and no message; if the
+        // floor slipped to 112 the DVN would hash those 31 bytes and cast a
+        // real ULN vote on a payloadHash no genuine packet can produce.
+        IEVMTransaction.Proof memory proof = _proofWithPayload(new bytes(112));
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.PacketTooShort.selector, 112)
+        );
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongPacketVersion() public {
         bytes memory header = _header(2, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
@@ -1667,12 +1680,12 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.getUnpausers().length, 2);
 
         // Duplicate additions and unknown removals revert (atomically).
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.UnpauserAlreadyAdded.selector, u1));
         dvn.addUnpausers(_one(u1));
         dvn.removeUnpausers(_one(u1));
         assertFalse(dvn.isUnpauser(u1));
         assertEq(dvn.getUnpausers().length, 1);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotUnpauser.selector, u1));
         dvn.removeUnpausers(_one(u1));
     }
 
@@ -1772,6 +1785,32 @@ contract FdcVerifierDVNTest is Test {
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).newField(), 42, "queued migration did not run");
         assertEq(dvn.localEid(), LOCAL_EID, "sequential state lost");
+    }
+
+    function testQueuedMigrationCannotChainASecondTimelockedCall() public {
+        // The executing flag must be single-use: consumed before the target
+        // body runs, so a migration cannot ride it into a second privileged
+        // call. Without that consumption an attacker-chosen address would gain
+        // the pauser role through a queued upgrade, bypassing both the timelock
+        // and onlyOwner.
+        address attacker = address(0xA77ACC);
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        address v2 = address(new FdcVerifierNestedMigrationMock());
+        bytes memory data = abi.encodeCall(FdcVerifierNestedMigrationMock.initializeV2, (attacker));
+        bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, data));
+        dvn.upgradeToAndCall(v2, data); // owner's call only queues
+
+        vm.warp(start + TIMELOCK);
+        // The nested addPausers sees executing == false, falls through to the
+        // queue path, and _checkOwner reverts because msg.sender is the proxy.
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(dvn))
+        );
+        dvn.executeTimelockedCall(encodedCall);
+
+        assertFalse(dvn.isPauser(attacker), "attacker gained a role through a queued migration");
     }
 
     function testMigrationReinitializerRejectsStranger() public {

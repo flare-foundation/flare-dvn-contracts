@@ -406,6 +406,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
         returns (PacketHeader memory _decoded)
     {
+        // Unreachable defence in depth: the only caller passes the buffer
+        // `_splitPacket` allocates, which is always exactly
+        // PACKET_HEADER_LENGTH. Kept so the offset reads below cannot become
+        // unchecked if a future caller appears.
         require(_packetHeader.length == PACKET_HEADER_LENGTH, PacketTooShort(_packetHeader.length));
         _decoded.version = uint8(_packetHeader[0]);
         _decoded.nonce = _readUint64(_packetHeader, 1);
