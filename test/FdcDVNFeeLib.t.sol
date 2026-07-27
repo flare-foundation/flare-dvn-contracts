@@ -402,8 +402,19 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function testGetFeeIgnoresUnusedArgs() public view {
+        // Confirmations and sender do not affect the quote; options do, but
+        // only by being rejected (see testGetFeeRevertWithOptions).
         uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
-        assertEq(feeLib.getFee(DST_EID, 99, address(0), "opts"), fee);
+        assertEq(feeLib.getFee(DST_EID, 99, address(0), ""), fee);
+    }
+
+    function testGetFeeRevertWithOptions() public {
+        // LayerZero routes options per DVN index, so a non-empty value was
+        // addressed to this DVN. No option type is supported, so it must fail
+        // loudly rather than be charged for and discarded — matching the
+        // reference DVN fee lib.
+        vm.expectRevert(IFdcDVNFeeLib.UnsupportedOptions.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "opts");
     }
 
     function testGetFeePremiumOneIsNeutral() public {
@@ -691,6 +702,11 @@ contract FdcDVNFeeLibTest is Test {
         uint256 expected = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
         assertEq(dvn.getFee(DST_EID, 2, address(0xABCD), ""), expected);
         assertGt(expected, 0);
+
+        // The option rejection lives in the fee lib, so prove it reaches the
+        // caller through the DVN's own send-side entry point.
+        vm.expectRevert(IFdcDVNFeeLib.UnsupportedOptions.selector);
+        dvn.getFee(DST_EID, 2, address(0xABCD), "opts");
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

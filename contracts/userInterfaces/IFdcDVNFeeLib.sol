@@ -142,12 +142,20 @@ interface IFdcDVNFeeLib {
     error InvalidFeedId();
 
     /**
+     * @notice Reverts when DVN options are attached; no option type is
+     *         supported, matching LayerZero's reference DVN fee lib.
+     */
+    error UnsupportedOptions();
+
+    /**
      * @notice Quotes the DVN fee for verifying a packet.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _confirmations Source-chain confirmations requested for the job
      *        (unused by the current pricing model).
      * @param _sender The source OApp requesting the job (unused).
-     * @param _options DVN options (unused).
+     * @param _options DVN options; must be empty. LayerZero routes these per
+     *        DVN index, so a non-empty value means the caller addressed an
+     *        option to this DVN — rejected rather than silently discarded.
      * @return _fee Fee in source-chain native wei.
      */
     function getFee(
