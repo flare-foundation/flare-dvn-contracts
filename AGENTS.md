@@ -92,6 +92,11 @@ pnpm typecheck
 pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
 ```
 
+The `<network>` argument selects the `<NETWORK>_RPC_URL` to dial, but the
+config actually deployed is chosen by the chain id behind that URL; the run
+aborts when the two disagree, so an RPC URL pasted under the wrong key
+cannot deploy another chain's stack and overwrite its address record.
+
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
 optionally deploys (or reuses, via `store.address`/`feeLib.address`) the
 price store and fee lib, applies `dstConfigs` to a newly deployed fee lib,

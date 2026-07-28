@@ -39,7 +39,7 @@ forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --rpc-url "${!RPC_ENV_VAR}" \
   --private-key "$DEPLOYER_PRIVATE_KEY" \
   --offline \
-  --sig "run()" \
+  --sig "run(string)" "$NETWORK" \
   --broadcast | tee forge-deploy-output.txt
 
 # The deployer key was only needed to sign the broadcast; drop it so the

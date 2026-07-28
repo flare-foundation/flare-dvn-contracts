@@ -443,6 +443,15 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.getDeployedFeeLib().ftsoV2Source(), address(0), "USD source should stay registry-resolved");
     }
 
+    function testNetworkArgMismatchReverts() public {
+        // The RPC picks the config; the argument is only the operator's
+        // intent. A Sepolia endpoint pasted under COSTON2_RPC_URL must abort
+        // rather than quietly deploy a second Sepolia stack over the first.
+        vm.chainId(11155111);
+        vm.expectRevert(bytes("network mismatch: asked for coston2, the RPC is sepolia"));
+        harness.run("coston2");
+    }
+
     function testTimelockDurationAboveMaxReverts() public {
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(

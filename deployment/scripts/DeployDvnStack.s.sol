@@ -53,13 +53,19 @@ contract DeployDvnStack is Script {
     /// @notice Reverts unless a bytes32 JSON feed id is a zero-padded bytes21.
     error InvalidFeedIdPadding(bytes32 value);
 
-    function run() external {
+    // `_expectedNetwork` is the deployer's intent; the chain id behind
+    // --rpc-url picks the config. A mismatch means the wrong RPC URL.
+    function run(string calldata _expectedNetwork) external {
         // Whatever forge signs with: --private-key, --account, --ledger or
         // the default sender. Deriving it from a raw environment key instead
         // would rule out the keystore and hardware-wallet paths.
         address deployer = msg.sender;
 
         string memory network = _network();
+        require(
+            keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
+            string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
+        );
         console2.log(string.concat("NETWORK: ", network));
         string memory config = vm.readFile(
             string.concat("deployment/chain-config/", network, ".json")
