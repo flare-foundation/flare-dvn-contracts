@@ -107,11 +107,12 @@ outside `local` and warns on a zero timelock or empty pause-role sets, before
 anything is deployed. Reused contracts are validated (code + wiring-critical
 getters) but keep their existing governance and are not reconfigured. Deployed
 and reused addresses are recorded in `deployment/deploys/<network>.json`. The
-wrapper loads `.env` when present;
-`<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may
-also come from the environment. `local` targets Anvil. A receive-only chain
-still gets a fee lib with no destination configs, so its outbound quotes fail
-closed instead of quoting zero.
+wrapper loads `.env` when present; `<NETWORK>_RPC_URL` (dashes as
+underscores) and `DEPLOYER_PRIVATE_KEY` may also come from the environment.
+The initial owner of every proxy is the account forge signs with, so a
+keystore or hardware wallet works in place of a raw key. `local` targets
+Anvil. A receive-only chain still gets a fee lib with no destination
+configs, so its outbound quotes fail closed instead of quoting zero.
 
 Config gates fail a malformed manifest loudly rather than deploying a stack
 wired to the wrong values: a declared-but-empty or duplicate-`dstEid`

@@ -54,8 +54,10 @@ contract DeployDvnStack is Script {
     error InvalidFeedIdPadding(bytes32 value);
 
     function run() external {
-        uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
+        // Whatever forge signs with: --private-key, --account, --ledger or
+        // the default sender. Deriving it from a raw environment key instead
+        // would rule out the keystore and hardware-wallet paths.
+        address deployer = msg.sender;
 
         string memory network = _network();
         console2.log(string.concat("NETWORK: ", network));
