@@ -296,10 +296,43 @@ contract DeployDvnStackTest is Test {
         assertEq(dvn.pendingOwner(), GOV, "DVN governance not nominated");
     }
 
-    function testDstConfigsDeclaredButEmptyReverts() public {
+    function testDstConfigsDeclaredButEmptyIsAllowed() public {
+        // Same status as empty pause-role sets: a placeholder, not an error.
+        // The stack comes up receive-only and every quote fails closed.
         MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("dstConfigs declared but empty"));
         harness.runWith(_stackConfig(address(relay), FLR_ID, FLR_ID, "[]"), "unit", address(harness));
+
+        FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
+        assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
+        (, uint64 gasUnits, , ) = feeLib.dstConfigs(40161);
+        assertEq(gasUnits, 0, "no destination should be priced");
+    }
+
+    function testEmptyDstConfigsWithReusedFeeLibDoesNotTouchIt() public {
+        // Both conditions hold at once. Neither aborts, and the reused fee
+        // lib must come through unmodified.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        FdcDVNFeeLib existingFeeLib = harness.getDeployedFeeLib();
+
+        DeployHarness second = new DeployHarness();
+        string memory json = string.concat(
+            "{\"relay\":\"", vm.toString(address(relay)), "\",",
+            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"localEid\":40294,",
+            "\"owner\":\"", vm.toString(GOV), "\",",
+            "\"timelockDurationSeconds\":0,",
+            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
+            "\"sources\":[],",
+            "\"feeLib\":{\"address\":\"", vm.toString(address(existingFeeLib)), "\"},",
+            "\"dstConfigs\":[]",
+            "}"
+        );
+        second.runWith(json, "unit", address(second));
+
+        assertEq(second.getWiredFeeLibAddr(), address(existingFeeLib), "reused fee lib not wired");
+        (, uint64 gasUnits, , ) = existingFeeLib.dstConfigs(40161);
+        assertEq(gasUnits, 450_000, "reused fee lib's existing config was disturbed");
     }
 
     function testDuplicateDstEidReverts() public {

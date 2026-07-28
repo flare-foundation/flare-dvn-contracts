@@ -221,18 +221,20 @@ contract DeployDvnStack is Script {
         if (!vm.keyExistsJson(_config, ".dstConfigs")) {
             return;
         }
+        // Before the reuse branch, whose message would otherwise mask this.
+        if (!_dstConfigExists(_config, 0)) {
+            console2.log("WARNING: dstConfigs is empty - no destination can be quoted");
+            return;
+        }
         // Only a fee lib deployed this run can be configured here (setDstConfig
         // is owner-only); for a reused or absent one the present configs are
-        // not applied, so validation below is scoped to the fresh path.
+        // not applied.
         if (address(deployedFeeLib) == address(0)) {
             if (feeLibAddr != address(0)) {
                 console2.log("WARNING: dstConfigs present but fee lib was reused - set them via its owner; skipping");
             }
             return;
         }
-        // Declared means intended: an empty array is a mistake (omit the key
-        // for a receive-only deployment).
-        require(_dstConfigExists(_config, 0), "dstConfigs declared but empty");
         for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
             string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
             uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
