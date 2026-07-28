@@ -23,6 +23,10 @@
       "requiredConfirmations": 2
     }
   ],
+  "store": {
+    "feedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
+    "minTurnoutBIPS": 5000
+  },
   "feeLib": {
     "priceFeed": "0x6098E96a28E02f27B1e6BD381f870F1C8Bd169d3",
     "srcNativeDecimals": 18,

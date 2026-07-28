@@ -260,7 +260,9 @@ requires the ULN DVN-count ceiling below.
   `Relay` is planned to sit behind a proxy. The deploy script aligns owner
   and timelock only for contracts it deploys; a reused store or fee lib
   needs its own governance/timelock preflight. On Flare deployments keep
-  `ftsoV2Source` unset (live FtsoV2).
+  `ftsoV2Source` unset (live FtsoV2); anywhere else the deploy rejects a fee
+  lib with neither a store nor an explicit `ftsoV2Source`, because the
+  registry fallback has no code there.
 - **There is no updater role and no pushed price.** Pricing performs two
   live PriceFeed estimates and, when `fixedUsd` is nonzero, one USD-source
   read. Price-updater, FtsoV2, or publisher failures affect pricing only —

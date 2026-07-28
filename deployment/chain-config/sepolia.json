@@ -19,7 +19,7 @@
   ],
   "store": {
     "feedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
-    "minTurnoutBIPS": 100
+    "minTurnoutBIPS": 5000
   },
   "feeLib": {
     "priceFeed": "0x0aC93809F127308de0A962f1fA9693a7Ad72f9C4",

@@ -83,7 +83,7 @@ contract DeployDvnStack is Script {
     {
         _validateGovernanceConfig(_config, _networkName);
         _deployStore(_config, _deployer);
-        _deployFeeLib(_config, _deployer);
+        _deployFeeLib(_config, _networkName, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _networkName, _deployer);
         _addSourceConfigs(_config);
@@ -154,9 +154,10 @@ contract DeployDvnStack is Script {
     }
 
     // 2. Optional fee lib; its USD source defaults to the store (zero means
-    //    registry FtsoV2).
+    //    registry FtsoV2, which exists only on a Flare-family chain).
     function _deployFeeLib(
         string memory _config,
+        string memory _networkName,
         address _deployer
     )
         internal
@@ -172,6 +173,14 @@ contract DeployDvnStack is Script {
         address ftsoV2Source = vm.keyExistsJson(_config, ".feeLib.ftsoV2Source")
             ? vm.parseJsonAddress(_config, ".feeLib.ftsoV2Source")
             : storeAddr;
+        // A zero source sends the fee lib to Flare's ContractRegistry, which
+        // has code only on a Flare-family chain. Anywhere else the call
+        // returns nothing and the decode reverts empty, surfacing inside
+        // LayerZero's quote() as a bare revert nothing can attribute.
+        require(
+            ftsoV2Source != address(0) || _isFlareChain(_networkName),
+            "feeLib has no USD source: add a store or feeLib.ftsoV2Source"
+        );
         console2.log("Deploying FdcDVNFeeLib...");
         bytes21 srcNativeFeedId = _toBytes21(vm.parseJsonBytes32(_config, ".feeLib.srcNativeFeedId"));
         // When the USD source is this run's store (deployed or reused), its
@@ -519,6 +528,22 @@ contract DeployDvnStack is Script {
                 _deployedHere ? "DEPLOYED: " : "WIRED: ", _name, ", ", _name, ".sol: ", vm.toString(_addr)
             )
         );
+    }
+
+    // Chains whose ContractRegistry resolves the canonical FtsoV2, so a fee
+    // lib may leave its USD source zero. Listed by name rather than chain id
+    // because the harness drives _run with synthetic network names.
+    function _isFlareChain(
+        string memory _networkName
+    )
+        internal pure
+        returns (bool)
+    {
+        bytes32 name = keccak256(bytes(_networkName));
+        return name == keccak256(bytes("flare")) ||
+            name == keccak256(bytes("songbird")) ||
+            name == keccak256(bytes("coston2")) ||
+            name == keccak256(bytes("coston"));
     }
 
     function _toUint8(

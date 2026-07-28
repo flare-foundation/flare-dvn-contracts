@@ -415,6 +415,34 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner on local");
     }
 
+    // Config with a fee lib but nothing to price against: no store, no
+    // explicit ftsoV2Source, so the source falls back to zero.
+    function _sourcelessFeeLibConfig(address _relay) internal pure returns (string memory) {
+        return vm.replace(
+            _fullConfig(_relay),
+            string.concat("\"store\":{\"feedId\":\"", FLR_ID, "\",\"minTurnoutBIPS\":100},"),
+            ""
+        );
+    }
+
+    function testFeeLibWithoutUsdSourceRevertsOffFlare() public {
+        // Zero resolves through Flare's ContractRegistry, which has no code
+        // here, so every fixedUsd quote would revert on the empty response.
+        MockRelay relay = _relayForStack();
+        vm.expectRevert(bytes("feeLib has no USD source: add a store or feeLib.ftsoV2Source"));
+        harness.runWith(_sourcelessFeeLibConfig(address(relay)), "unit", address(harness));
+
+        assertEq(address(harness.getDeployedFeeLib()), address(0), "fee lib deployed despite a bad config");
+    }
+
+    function testFeeLibWithoutUsdSourceAllowedOnFlareChain() public {
+        // On Flare the registry is the intended source, so zero is correct.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_sourcelessFeeLibConfig(address(relay)), "coston2", address(harness));
+
+        assertEq(harness.getDeployedFeeLib().ftsoV2Source(), address(0), "USD source should stay registry-resolved");
+    }
+
     function testTimelockDurationAboveMaxReverts() public {
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
