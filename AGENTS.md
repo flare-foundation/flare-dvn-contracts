@@ -111,7 +111,10 @@ currently ships both as zero, so a pre-flight check rejects a zero owner
 outside `local` and warns on a zero timelock or empty pause-role sets, before
 anything is deployed. Reused contracts are validated (code + wiring-critical
 getters) but keep their existing governance and are not reconfigured. Deployed
-and reused addresses are recorded in `deployment/deploys/<network>.json`. The
+and reused addresses are recorded in `deployment/deploys/<network>.json`,
+proxies and their implementations separately — the latter under
+`<Contract>Implementation`, for source verification and upgrade baselines. A
+reused proxy records no implementation, since this run did not deploy one. The
 wrapper loads `.env` when present; `<NETWORK>_RPC_URL` (dashes as
 underscores) and `DEPLOYER_PRIVATE_KEY` may also come from the environment.
 The initial owner of every proxy is the account forge signs with, so a

@@ -43,6 +43,10 @@ contract DeployHarness is DeployDvnStack {
         return feeLibAddr;
     }
 
+    function getImplementations() external view returns (address, address, address) {
+        return (storeImplementation, feeLibImplementation, dvnImplementation);
+    }
+
     function toUint8(uint256 _value) external pure returns (uint8) {
         return _toUint8(_value);
     }
@@ -474,6 +478,48 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_sourcelessFeeLibConfig(address(relay)), "coston2", address(harness));
 
         assertEq(harness.getDeployedFeeLib().ftsoV2Source(), address(0), "USD source should stay registry-resolved");
+    }
+
+    function testImplementationsAreRecordedSeparatelyFromProxies() public {
+        // Needed for source verification and as upgrade baselines, so they
+        // must be captured, not just the proxies in front of them.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+
+        (address storeImpl, address feeLibImpl, address dvnImpl) = harness.getImplementations();
+        assertTrue(storeImpl != address(0), "store implementation not recorded");
+        assertTrue(feeLibImpl != address(0), "fee lib implementation not recorded");
+        assertTrue(dvnImpl != address(0), "DVN implementation not recorded");
+        assertTrue(storeImpl != address(harness.getDeployedStore()), "store impl equals its proxy");
+        assertTrue(feeLibImpl != address(harness.getDeployedFeeLib()), "fee lib impl equals its proxy");
+        assertTrue(dvnImpl != address(harness.getDeployedDvn()), "DVN impl equals its proxy");
+    }
+
+    function testReusedProxyRecordsNoImplementation() public {
+        // A reused proxy's implementation was not deployed here, so there is
+        // nothing to record and the log must skip it rather than print zero.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        address existingFeeLib = address(harness.getDeployedFeeLib());
+
+        DeployHarness second = new DeployHarness();
+        string memory json = string.concat(
+            "{\"relay\":\"", vm.toString(address(relay)), "\",",
+            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"localEid\":40294,",
+            "\"owner\":\"", vm.toString(GOV), "\",",
+            "\"timelockDurationSeconds\":0,",
+            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
+            "\"sources\":[],",
+            "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
+            "}"
+        );
+        second.runWith(json, "unit", address(second));
+
+        (address storeImpl, address feeLibImpl, address dvnImpl) = second.getImplementations();
+        assertEq(storeImpl, address(0), "no store was deployed");
+        assertEq(feeLibImpl, address(0), "fee lib was reused, not deployed");
+        assertTrue(dvnImpl != address(0), "the DVN is always deployed");
     }
 
     function testEmptySendLibsDeploysReceiveOnly() public {

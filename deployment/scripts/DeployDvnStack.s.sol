@@ -46,6 +46,10 @@ contract DeployDvnStack is Script {
     // "store.address" / "feeLib.address").
     address internal storeAddr;
     address internal feeLibAddr;
+    // Implementations behind the proxies, zero unless deployed by this run.
+    address internal storeImplementation;
+    address internal feeLibImplementation;
+    address internal dvnImplementation;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
@@ -149,7 +153,7 @@ contract DeployDvnStack is Script {
             feedId: _toBytes21(vm.parseJsonBytes32(_config, ".store.feedId")),
             minTurnoutBIPS: _toUint16(vm.parseJsonUint(_config, ".store.minTurnoutBIPS"))
         });
-        address storeImplementation = address(new FtsoV2PriceStore());
+        storeImplementation = address(new FtsoV2PriceStore());
         FtsoV2PriceStoreProxy storeProxy = new FtsoV2PriceStoreProxy(
             storeImplementation,
             _deployer,
@@ -205,7 +209,7 @@ contract DeployDvnStack is Script {
             srcNativeFeedId: srcNativeFeedId,
             maxSrcUsdAgeSeconds: _toUint64(vm.parseJsonUint(_config, ".feeLib.maxSrcUsdAgeSeconds"))
         });
-        address feeLibImplementation = address(new FdcDVNFeeLib());
+        feeLibImplementation = address(new FdcDVNFeeLib());
         FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);
         deployedFeeLib = FdcDVNFeeLib(address(feeLibProxy));
         feeLibAddr = address(deployedFeeLib);
@@ -282,7 +286,7 @@ contract DeployDvnStack is Script {
             console2.log("WARNING: no send libraries configured - this DVN cannot sell jobs");
         }
 
-        address dvnImplementation = address(new FdcVerifierDVN());
+        dvnImplementation = address(new FdcVerifierDVN());
         FdcVerifierDVNProxy dvnProxy = new FdcVerifierDVNProxy(
             dvnImplementation,
             vm.parseJsonAddress(_config, ".relay"),
@@ -520,9 +524,29 @@ contract DeployDvnStack is Script {
         // Lines formatted for save-deployed-addresses.ts. Reused addresses
         // log as WIRED; the record keeps the latest known address per
         // component (it is not an authoritative current-stack manifest).
+        _logImplementation(storeImplementation, "FtsoV2PriceStore");
         _logContract(address(deployedStore) != address(0), storeAddr, "FtsoV2PriceStore");
+        _logImplementation(feeLibImplementation, "FdcDVNFeeLib");
         _logContract(address(deployedFeeLib) != address(0), feeLibAddr, "FdcDVNFeeLib");
+        _logImplementation(dvnImplementation, "FdcVerifierDVN");
         _logContract(true, address(deployedDvn), "FdcVerifierDVN");
+    }
+
+    // Implementations are needed for source verification and as upgrade
+    // baselines, so record them under their own name. Zero for a reused proxy,
+    // whose implementation this run did not deploy.
+    function _logImplementation(
+        address _addr,
+        string memory _name
+    )
+        internal view
+    {
+        if (_addr == address(0)) {
+            return;
+        }
+        console2.log(
+            string.concat("DEPLOYED: ", _name, "Implementation, ", _name, ".sol: ", vm.toString(_addr))
+        );
     }
 
     function _logContract(
