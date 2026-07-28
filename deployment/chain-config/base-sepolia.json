@@ -6,9 +6,7 @@
   "timelockDurationSeconds": 0,
   "pausers": [],
   "unpausers": [],
-  "sendLibs": [
-    "0xC1868e054425D378095A003EcbA3823a5D0135C9"
-  ],
+  "sendLibs": [],
   "sources": [
     {
       "srcEid": 40161,

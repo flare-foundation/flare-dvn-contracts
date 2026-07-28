@@ -476,6 +476,23 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.getDeployedFeeLib().ftsoV2Source(), address(0), "USD source should stay registry-resolved");
     }
 
+    function testEmptySendLibsDeploysReceiveOnly() public {
+        // base-sepolia ships this: no FDC source id exists for it, so it may
+        // only receive. The DVN must still come up, with assignJob shut.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"]"),
+            "\"sendLibs\":[]"
+        );
+        harness.runWith(json, "unit", address(harness));
+
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        assertTrue(address(dvn) != address(0), "DVN should still deploy");
+        assertEq(dvn.getMessageLibs().length, 0, "no message lib should be allowlisted");
+        assertFalse(dvn.isMessageLib(SEND_LIB), "send lib must not be allowlisted");
+    }
+
     function testNetworkArgMismatchReverts() public {
         // The RPC picks the config; the argument is only the operator's
         // intent. A Sepolia endpoint pasted under COSTON2_RPC_URL must abort

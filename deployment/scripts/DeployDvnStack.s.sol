@@ -277,6 +277,10 @@ contract DeployDvnStack is Script {
             );
             console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
         }
+        // Empty means receive-only: assignJob reverts for every caller.
+        if (_addressArrayEmpty(_config, ".sendLibs")) {
+            console2.log("WARNING: no send libraries configured - this DVN cannot sell jobs");
+        }
 
         address dvnImplementation = address(new FdcVerifierDVN());
         FdcVerifierDVNProxy dvnProxy = new FdcVerifierDVNProxy(

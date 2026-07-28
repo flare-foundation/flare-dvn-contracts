@@ -119,6 +119,16 @@ keystore or hardware wallet works in place of a raw key. `local` targets
 Anvil. A receive-only chain still gets a fee lib with no destination
 configs, so its outbound quotes fail closed instead of quoting zero.
 
+A chain can only be a **source** if FDC can attest it and an `fdcSourceId`
+exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
+(Coston2). `base-sepolia` therefore ships `"sendLibs": []` and is
+receive-only: no source id for it exists, so no DVN could verify a packet
+that left it. Should FDC gain a source for it, re-enabling the send side
+takes **both** halves — restore its `sendLibs` entry *and* add
+`srcEid: 40245` sources carrying the new `fdcSourceId` to every chain meant
+to receive from it. Allowlisting a send library on its own would sell jobs
+for a route nothing can verify.
+
 Config gates fail a malformed manifest loudly rather than deploying a stack
 wired to the wrong values: a duplicate-`dstEid` `dstConfigs` reverts, and
 when the store is the fee lib's USD source its `feedId` must equal the fee
@@ -245,7 +255,11 @@ requires the ULN DVN-count ceiling below.
   A zero, stale, or future-dated USD price reverts the quote; size
   `maxSrcUsdAgeSeconds` to the selected feed's actual cadence (block latency
   applies only to core fast-update feeds; the store adds anchor round +
-  finalization + mirroring + publication latency).
+  finalization + mirroring + publication latency). **Every tracked config
+  ships `86400` — a deliberately loose testnet value, not a sized one.** A
+  day-old rate still passes the freshness gate, and `fixedUsd` is the only
+  term covering the Relay fee, FDC fee and margin, so on a real network it
+  must be tightened per feed before the first deploy.
 - **`FtsoV2PriceStore`** (chains without FTSO): `publishPrices` is
   permissionless — it accepts the configured anchor feed after checking a
   finished, strictly-newer round, turnout, and value, then verifying the
