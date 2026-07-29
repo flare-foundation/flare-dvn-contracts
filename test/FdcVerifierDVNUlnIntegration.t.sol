@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console2} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
@@ -91,6 +91,30 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         endpoint.registerLibrary(address(uln));
         _setDefaultUlnConfirmations(REQ_CONFS);
         endpoint.setDefaultReceiveLibrary(SRC_EID, address(uln), 0);
+    }
+
+    // ── Gas budget ────────────────────────────────────────────────────────────
+
+    // What the tracked configs set for verifyGasUnits. The measurement below
+    // must fit it, so a change to our code or to the pinned LayerZero
+    // contracts that blows the budget fails CI instead of surfacing as an
+    // under-quote in production.
+    uint256 private constant VERIFY_GAS_BUDGET = 450_000;
+
+    function testVerifyPacketGasFitsTheConfiguredBudget() public {
+        // solhint-disable-next-line no-console
+        uint256 before = gasleft();
+        dvn.verifyPacket(_validProof());
+        uint256 used = before - gasleft();
+
+        // Reported so the number is visible when tuning the configs. The Relay
+        // here is a mock, so this excludes the real Relay's signing-policy
+        // signature verification and is a LOWER bound: the configured value
+        // needs margin above it. What it does catch is a regression in our own
+        // execution or in the real ULN write.
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket gas (mock Relay, real ReceiveUln302):", used);
+        assertLt(used, VERIFY_GAS_BUDGET, "verifyPacket no longer fits verifyGasUnits");
     }
 
     // ── Lifecycle: verify -> commit -> execute ────────────────────────────────

@@ -13,7 +13,10 @@ contract MockLayerZeroPriceFeed {
         uint32 gasPerByte;
     }
 
-    uint128 public constant PRICE_RATIO_DENOMINATOR = 1e20;
+    // Settable, as it is on the real PriceFeed (setPriceRatioDenominator), so
+    // a fee lib that hardcoded 1e20 instead of reading the returned value is
+    // detectable.
+    uint128 public priceRatioDenominator = 1e20;
 
     mapping(uint32 eid => MockPrice) public prices;
     uint128 public nativePriceUSD;
@@ -53,6 +56,10 @@ contract MockLayerZeroPriceFeed {
         zeroRatioForGas = _gas;
     }
 
+    function setPriceRatioDenominator(uint128 _denominator) external {
+        priceRatioDenominator = _denominator;
+    }
+
     function estimateFeeByEid(
         uint32 _dstEid,
         uint256 _callDataSize,
@@ -63,12 +70,12 @@ contract MockLayerZeroPriceFeed {
     {
         MockPrice memory price = prices[_dstEid % 30_000];
         uint256 remoteFee = (_callDataSize * price.gasPerByte + _gas) * price.gasPriceInUnit;
-        uint256 fee = (remoteFee * price.priceRatio) / PRICE_RATIO_DENOMINATOR + perCallFeeWei;
+        uint256 fee = (remoteFee * price.priceRatio) / priceRatioDenominator + perCallFeeWei;
         if (zeroFeeForGas != 0 && _gas == zeroFeeForGas) {
             fee = 0;
         }
         uint128 ratio = (zeroRatioForGas != 0 && _gas == zeroRatioForGas) ? 0 : price.priceRatio;
-        uint128 denominator = returnZeroDenominator ? 0 : PRICE_RATIO_DENOMINATOR;
+        uint128 denominator = returnZeroDenominator ? 0 : priceRatioDenominator;
         return (fee, ratio, denominator, nativePriceUSD);
     }
 }

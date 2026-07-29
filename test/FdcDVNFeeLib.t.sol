@@ -369,6 +369,31 @@ contract FdcDVNFeeLibTest is Test {
         );
     }
 
+    function testGetFeeIsInvariantToTheDenominatorScale() public {
+        // priceRatio and nativeTokenPriceUSD are both defined against the
+        // PriceFeed's denominator, which is owner-settable. Rescaling all three
+        // together describes identical prices, so the quote must not move. A
+        // fee lib that hardcoded 1e20 instead of reading the returned value
+        // would double the fixed term here.
+        uint256 before = feeLib.getFee(DST_EID, 2, address(0), "");
+
+        priceFeed.setPriceRatioDenominator(0.5e20);
+        priceFeed.setPrice(DST_EID, PRICE_RATIO / 2, GAS_PRICE, GAS_PER_BYTE);
+        priceFeed.setNativePriceUSD(SRC_NATIVE_USD / 2);
+
+        assertEq(
+            feeLib.getFee(DST_EID, 2, address(0), ""),
+            before,
+            "quote moved under a consistent rescale"
+        );
+    }
+
+    function testFlareEidMatchesAnIndependentLiteral() public view {
+        // Asserting feeLib.FLARE_EID() against itself is a tautology; this is
+        // the literal read from eid() on Flare's EndpointV2.
+        assertEq(feeLib.FLARE_EID(), 30295, "Flare's LayerZero endpoint id");
+    }
+
     function testGetFeeRevertZeroVerifyLegOnly() public {
         // The root-relay leg still quotes; only the verify estimate is zeroed.
         // Round 5 asserted both directions and the round-6 rewrite kept one.
