@@ -104,9 +104,9 @@ interface IFdcDVNFeeLib {
     error PriceFeedNotSet();
 
     /**
-     * @notice Reverts when either gas leg returns a zero fee, a zero price
-     *         ratio, or a zero ratio denominator — an unconfigured or broken
-     *         destination entry that must not be quoted as free.
+     * @notice Reverts when a gas leg returns a zero fee or a zero price ratio,
+     *         or when the shared ratio denominator is zero — an unconfigured or
+     *         broken destination entry that must not be quoted as free.
      * @param dstEid The destination endpoint id.
      */
     error InvalidGasQuote(

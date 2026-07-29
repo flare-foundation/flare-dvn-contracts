@@ -3,10 +3,9 @@ pragma solidity ^0.8.27;
 
 /**
  * @title MockRelay
- * @notice Minimal stand-in for the Flare `Relay` used by the DVN and price
- *         store tests. It does not inherit `IRelay`: the consumers dispatch
- *         by selector at runtime, so a contract exposing the same signatures
- *         is a valid target.
+ * @notice Minimal stand-in for the Flare `Relay`. It does not inherit
+ *         `IRelay`: the consumers dispatch by selector at runtime, so a
+ *         contract exposing the same signatures is a valid target.
  */
 contract MockRelay {
     bool public verifyReturn = true;
@@ -22,12 +21,10 @@ contract MockRelay {
     mapping(uint256 protocolId => uint256) public feeByProtocol;
     mapping(uint256 protocolId => mapping(uint256 votingRound => bool)) public finalizedByProtocolRound;
 
-    // When set, `verify` reenters `reenterTarget` with `reenterData` once
-    // (reentrancy-guard tests).
+    // When set, `verify` reenters `reenterTarget` with `reenterData` once, for
+    // the tests that drive the live-vote guard through a reentrant submission.
     address public reenterTarget;
     bytes public reenterData;
-
-    // initialization).
 
     // Everything the last `verify` call received, so tests can assert the
     // exact tuple forwarded to the Relay (protocol id, round, leaf, proof,

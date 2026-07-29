@@ -20,8 +20,9 @@ import {MockOApp} from "./utils/MockOApp.sol";
  * @title FdcVerifierDVNUlnIntegrationTest
  * @notice Lifecycle tests against the REAL pinned `EndpointV2` and
  *         `ReceiveUln302`, not mocks: vote storage and deletion, commit,
- *         execution, nilify recovery, confirmation upgrades, and the
- *         vote-survives-removal property the incident runbook documents.
+ *         execution, nilify recovery, confirmation upgrades, the
+ *         vote-survives-removal property the incident runbook documents, and
+ *         the verify-leg gas budget.
  */
 contract FdcVerifierDVNUlnIntegrationTest is Test {
     // Deployment parameters.
@@ -102,16 +103,14 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     uint256 private constant VERIFY_GAS_BUDGET = 450_000;
 
     function testVerifyPacketGasFitsTheConfiguredBudget() public {
-        // solhint-disable-next-line no-console
         uint256 before = gasleft();
         dvn.verifyPacket(_validProof());
         uint256 used = before - gasleft();
 
-        // Reported so the number is visible when tuning the configs. The Relay
-        // here is a mock, so this excludes the real Relay's signing-policy
-        // signature verification and is a LOWER bound: the configured value
-        // needs margin above it. What it does catch is a regression in our own
-        // execution or in the real ULN write.
+        // Reported so the number is visible when tuning the configs. A LOWER
+        // bound: the real Relay.verify walks a Merkle proof against its stored
+        // root, which this mock skips. Signing-policy signatures are checked at
+        // relay() time, so that cost is outside this path either way.
         // solhint-disable-next-line no-console
         console2.log("verifyPacket gas (mock Relay, real ReceiveUln302):", used);
         assertLt(used, VERIFY_GAS_BUDGET, "verifyPacket no longer fits verifyGasUnits");

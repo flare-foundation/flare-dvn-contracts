@@ -36,9 +36,8 @@ forge test --mc <ContractName>
 # specific test function
 forge test --mt <testName>
 
-# coverage report (lcov); skips the ULN integration suite and the commit-gas
-# harness, whose real EndpointV2 cannot compile without via_ir (coverage
-# disables via_ir)
+# coverage report (lcov); skips the ULN integration suite, whose real
+# EndpointV2 cannot compile without via_ir (coverage disables via_ir)
 pnpm coverage
 ```
 

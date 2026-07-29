@@ -15,18 +15,19 @@ signing-policy voter set, the weighted data providers whose signatures the
 Governance can upgrade these contracts on any chain. Upgrades traverse the
 owner timelock only while a nonzero duration is configured; every proxy
 initializes at zero (immediate execution), so production deployments must set
-one explicitly. A non-Flare destination reads from a mirror `Relay`: relaying
-roots to it is permissionless and an accepted root is still authenticated by
-those same signatures, so the mirror adds a liveness dependency (it must be
-kept current), trust that it was initialized with Flare's genuine signing
-policy, and trust in its own proxy admin, which can replace the verifying code
-outright.
+one explicitly.
+
+A non-Flare destination reads from a mirror `Relay`. Relaying roots to it is
+permissionless and an accepted root still carries those same signatures, so
+authenticity reduces to the voter set — but the mirror adds three things to
+trust: its liveness, its initial signing policy, and its proxy admin, which
+can replace the verifying code outright.
 
 ## Contracts
 
 | Contract | Role |
 | --- | --- |
-| `FdcVerifierDVN.sol` | Deployed once per destination chain, as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
+| `FdcVerifierDVN.sol` | Deployed once per chain, as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
 | `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's owner-timelock `upgradeToAndCall` path. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per chain), set on the DVN via `setFeeLib`. |
 | `FdcDVNFeeLibProxy.sol` | The `ERC1967` proxy that fronts the fee lib. |

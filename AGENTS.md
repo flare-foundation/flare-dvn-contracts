@@ -14,7 +14,7 @@ dependency, trust in its initialization, and trust in its proxy admin, and
 UUPS upgrades add governance to the trust model (see Trust model).
 Flare-family chains can themselves be LayerZero endpoints.
 
-`FdcVerifierDVN` is one UUPS proxy per destination chain. Its receive side
+`FdcVerifierDVN` is one UUPS proxy per chain. Its receive side
 authenticates source `PacketSent` logs through FDC and records this DVN's
 vote in `ReceiveUln302`; a later successful `commitVerification` passes the
 packet to EndpointV2. Its send side implements `ILayerZeroDVN`
@@ -103,14 +103,19 @@ optionally deploys (or reuses, via `feeLib.address`) the fee lib, applies
 deploys the DVN with its fee/message-library wiring, adds sources and pause
 roles, then arms the timelock and starts the two-step ownership transfer for
 the contracts created by that run — **each step only if the config asks for
-it**. A zero `timelockDurationSeconds` leaves the timelock off, and a zero
-`owner` skips the transfer entirely, so the **deployer keeps immediate
-control of every proxy** until someone calls `transferOwnership` by hand —
-recoverable, but nothing reports that it was missed. Every tracked config
-currently ships both as zero, so a pre-flight check rejects a zero owner
-outside `local` and warns on a zero timelock or empty pause-role sets, before
-anything is deployed. Reused contracts are validated (code + wiring-critical
-getters) but keep their existing governance and are not reconfigured. Deployed
+it**. A zero `timelockDurationSeconds` leaves the timelock off; a zero
+`owner`, or one equal to the deploying key, leaves the **deployer holding
+immediate control of every proxy**. That is a legitimate testnet posture but
+must be declared, so a pre-flight check rejects it outside `local` unless the
+config sets **`"keepDeployerAsOwner": true`** — which then warns instead, and
+itself rejects an `owner` naming anyone else, since the handover would happen
+regardless and the flag would be a lie. No tracked config sets it yet, and all
+of them ship a bare zero `owner`, so none deploys outside `local` until it
+either names governance or declares the flag. The pre-flight also warns on a
+zero timelock or empty pause-role sets, all before anything is deployed. Reused
+contracts
+are validated (code + wiring-critical getters) but keep their existing
+governance and are not reconfigured. Deployed
 and reused addresses are recorded in `deployment/deploys/<network>.json`,
 proxies and their implementations separately — the latter under
 `<Contract>Implementation`, for source verification and upgrade baselines. A
@@ -119,7 +124,7 @@ wrapper loads `.env` when present; `<NETWORK>_RPC_URL` (dashes as
 underscores) and `DEPLOYER_PRIVATE_KEY` may also come from the environment.
 The initial owner of every proxy is the account forge signs with. Arguments
 after `<network>` pass through to `forge script`, so
-`pnpm deploy_dvn flare --account <name> --sender <address>` (or `--ledger`)
+`pnpm deploy_dvn coston2 --account <name> --sender <address>` (or `--ledger`)
 signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is then
 neither required nor used, and the address record is still written because the
 wrapper is not bypassed. `local` targets Anvil. A receive-only chain still gets
@@ -253,10 +258,11 @@ and its presence is what marks a destination configured at all.
   destination transactions are estimated separately because L2-style fee
   models charge per-transaction overhead. An unconfigured destination can
   return a zero fee and price ratio instead of reverting; `getFee` rejects a
-  zero fee, ratio, or denominator **on each leg** (`InvalidGasQuote`), so
-  missing pricing is never quoted as free. Both are needed: the OP-stack model
-  prices the L1 leg from Ethereum's entry, so it can return a nonzero fee
-  alongside a zero ratio when the destination's own entry was never pushed.
+  zero fee or ratio **on each leg**, and a zero shared denominator
+  (`InvalidGasQuote`), so missing pricing is never quoted as free. Both the fee
+  and the ratio are needed: the OP-stack model prices the L1 leg from
+  Ethereum's entry, so it can return a nonzero fee alongside a zero ratio when
+  the destination's own entry was never pushed.
 - The **root-relay leg** covers pushing one FDC Merkle root to the
   destination's mirror `Relay`, dominated by signing-policy signature
   verification and so tracking destination gas price. Skipped for `FLARE_EID`
@@ -270,38 +276,31 @@ and its presence is what marks a destination configured at all.
   there. `srcNativeDecimals` is load-bearing only here — set it wrong and
   this term mis-scales by orders of magnitude while the gas legs stay right.
   **A zero price reverts (`InvalidSrcUsdPrice`), and that is the only
-  detectable failure:** the value carries no timestamp, so a stale nonzero
-  price cannot be caught on-chain, and no staleness gate remains in pricing.
-- **There is no oracle in pricing.** Every input — destination gas price,
-  calldata rate, cross-chain price ratio, and the source native USD price —
-  comes from LayerZero's PriceFeed, pushed by its price updaters. FTSO is not
-  read, and no price store is deployed. The trade is deliberate: it removes a
-  contract, its permissionless `publishPrices` operations, and a mirror-Relay
-  dependency for pricing, at the cost of the staleness detection FTSO's
-  timestamps provided and of LayerZero's updater setting the denominator of
-  our USD margin. The mirror `Relay` is still required on non-Flare chains —
-  `verifyPacket` needs it regardless.
+  detectable failure**, because no PriceFeed value carries a timestamp.
 - The fee lib is a UUPS proxy with a stable consumer address; upgrade
   handling lives in Governance. Pricing setters are immediate on purpose —
   `setPriceFeed(0)` is the fail-closed incident lever, and the gas setters
   are how an under- or over-quote is corrected without an upgrade. The deploy
   script aligns owner and timelock only for contracts it deploys; a reused
   fee lib needs its own governance/timelock preflight.
-- **Every price is pushed by LayerZero's updater.** A quote is one or two
-  PriceFeed estimates (the second skipped for a Flare destination) plus the
-  USD term from the same contract. Nothing is read live from chain state and
-  nothing carries a timestamp: `setPrice` and `setNativeTokenPriceUSD` emit no
+- **Every input is pushed by LayerZero's price updater** — destination gas
+  price, calldata rate, cross-chain price ratio, and the source native USD
+  price. Nothing is read live from chain state, no FTSO feed is read, and no
+  price store is deployed; `setPrice` and `setNativeTokenPriceUSD` emit no
   event, so staleness is detectable **only off-chain** — monitor the updater
-  per destination and compare quotes against verification receipts. A price
-  updater compromise therefore moves our fee directly. Fail closed with
+  per destination and compare quotes against verification receipts. An updater
+  compromise therefore moves our fee directly. Fail closed with
   `setPriceFeed(0)` — **never** `setFeeLib(0)`, which accepts jobs quoted at
   zero. A chain that is never an FDC source simply has no dst configs, so its
   outbound quotes revert.
 - The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
   `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured. The
-  tracked configs currently carry **placeholders** — the verify pair is
-  inherited from earlier per-destination values and the root-relay pair has
-  never been measured at all. Measure both during the testnet rollout.
+  tracked configs currently carry **placeholders** inherited from earlier
+  per-destination values. `testVerifyPacketGasFitsTheConfiguredBudget` pins the
+  verify leg under the configured 450,000 and logs what it actually costs —
+  roughly half that, against a mock Relay — so retune it against a real
+  destination during the testnet rollout. The root-relay pair has never been
+  measured at all.
 - **Packet-size ceiling (worker-enforced)**: verification cost — FDC proof,
   calldata, memory, hashing, and destination gas — grows with packet size,
   but the DVN quote is fixed and the `getFee` interface has no message-size
@@ -323,8 +322,10 @@ The contracts use two-step ownership (`Ownable2StepUpgradeable`) with
 renunciation disabled. For newly deployed proxies, `DeployDvnStack` uses the
 deployer as temporary owner, configures the stack, and then — **only when the
 config supplies a nonzero duration and owner** — arms the timelock and
-nominates governance, which must call `acceptOwnership`. With the zeros the
-tracked configs ship, neither happens and the deployer stays owner.
+nominates governance, which must call `acceptOwnership`. A zero `owner`, or one
+equal to the deploying key, is rejected outside `local` unless the config
+declares `keepDeployerAsOwner` — so a stack either names real governance or
+says out loud that the deploying key keeps it; a zero duration only warns.
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls:
 
@@ -424,10 +425,9 @@ same applies to `UnknownDestination`, `PriceFeedNotSet`,
 Affected OApps can only escape by changing their on-chain send config.
 
 **Never** respond by clearing the DVN's fee lib —
-`setFeeLib(0)` makes the DVN accept jobs quoted at zero. If the USD source
-breaks, quotes do **not** fail safe — the PriceFeed carries no timestamp, so
-a stale price is undetectable on-chain. There is no graceful mitigation: the
-only lever is `setPriceFeed(0)`, which halts every quote on the chain, so
+`setFeeLib(0)` makes the DVN accept jobs quoted at zero. There is no graceful
+mitigation short of `setPriceFeed(0)`, which halts every quote on the chain,
+and no on-chain signal to trigger it: the PriceFeed carries no timestamp, so
 detection has to come from off-chain monitoring of LayerZero's price updater.
 
 ### Trust model
@@ -517,6 +517,5 @@ authoritative for the exact symbols used.
 - `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2
   machinery exercised by integration tests
 - `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` —
-  two-step upgradeable ownership, ERC1967/UUPS proxies, `Math`,
-  `EnumerableSet`, `ReentrancyGuardTransient`
+  two-step upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
 - `forge-std` — Foundry test utilities

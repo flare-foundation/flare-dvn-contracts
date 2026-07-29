@@ -11,7 +11,7 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
 
 /**
  * @title FdcDVNFeeLib
- * @notice Prices FDC DVN jobs from two LayerZero PriceFeed gas estimates -
+ * @notice Prices FDC DVN jobs from LayerZero PriceFeed gas estimates - the
  *         destination `verifyPacket` and FDC root relaying - plus a fixed USD
  *         term converted at the PriceFeed's own source-native USD price.
  *         Detectably missing or invalid inputs revert; `IFdcDVNFeeLib`
@@ -158,10 +158,9 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         // per-transaction overhead.
         (uint256 verifyFee, uint128 priceRatio, uint128 ratioDenominator, uint128 srcNativeUsd) =
             ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, verifyCallDataSize, verifyGasUnits);
-        // An unconfigured PriceFeed entry returns zero instead of reverting, so
-        // fail closed rather than quote the work as free. A zero ratio with a
-        // nonzero fee is reachable: the OP-stack model prices the L1 leg from
-        // Ethereum's entry while returning the destination's own ratio.
+        // An unconfigured entry returns zero rather than reverting, so fail
+        // closed. A zero ratio with a nonzero fee is reachable: the OP-stack
+        // model prices the L1 leg from Ethereum's entry, not the destination's.
         require(verifyFee != 0 && priceRatio != 0 && ratioDenominator != 0, InvalidGasQuote(_dstEid));
         _fee = verifyFee;
 

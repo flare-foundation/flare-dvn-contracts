@@ -113,8 +113,7 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
 
     /**
      * @notice Disabled to prevent permanently frozen administration; rotate
-     *         governance through two-step ownership transfer. Declared here so
-     *         every contract built on this base inherits the guarantee.
+     *         governance through two-step ownership transfer.
      */
     function renounceOwnership()
         public
@@ -145,10 +144,8 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
     {
         State storage state = getState();
         _checkOwner();
-        // Execution replays only calldata via a zero-value self-call, so any
-        // value sent when queuing (e.g. a payable upgradeToAndCall) would be
-        // trapped. Reject it; immediate execution (duration 0) still forwards
-        // value normally.
+        // Execution replays only calldata via a zero-value self-call, so value
+        // sent when queuing would be trapped; duration 0 still forwards it.
         require(msg.value == 0, TimelockValueNotAllowed());
         bytes32 encodedCallHash = keccak256(_encodedCall);
         uint256 allowedAt = block.timestamp + state.timelockDurationSeconds;

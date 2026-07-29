@@ -6,22 +6,17 @@ pragma solidity >=0.8.4 <0.9;
  * @notice Generic interface for ownable timelocked call execution.
  * @dev Two properties callers must plan around, neither visible in the ABI.
  *
- *      A guarded call **either applies or queues**, and both return success with
- *      no state change to distinguish them. Any return value of a queued call is
- *      the zero value. A multisig or script cannot tell which happened without a
- *      second read - `getExecuteTimelockedCallTimestamp` or the target's own
- *      getter - so treat a successful transaction as "applied or queued" until
- *      confirmed.
+ *      A guarded call **either applies or queues**, returning success and a
+ *      zero return value either way. Read back
+ *      `getExecuteTimelockedCallTimestamp` or the target's own getter to tell
+ *      which happened.
  *
- *      Execution self-calls the proxy, so `msg.sender` is the contract. The
- *      `executing` flag is consumed by the outer call, which means **a queued
- *      call whose migration data invokes another guarded function is not
- *      executable**: the nested call sees `executing == false`, tries to queue,
- *      and reverts because the caller is the proxy rather than the owner. It
- *      matters because a zero duration takes the immediate branch, so the same
- *      migration data can rehearse green on a testnet and fail on a timelocked
- *      mainnet. Guard migration entry points on owner-or-self rather than on the
- *      timelock.
+ *      **A queued call whose migration data invokes another guarded function is
+ *      not executable**: execution self-calls the proxy and consumes the
+ *      `executing` flag, so the nested call tries to queue and reverts on the
+ *      owner check. A zero duration takes the immediate branch instead, so the
+ *      same data rehearses green on testnet and fails on a timelocked mainnet.
+ *      Guard migration entry points on owner-or-self, not on the timelock.
  */
 interface IOwnableWithTimelock {
 

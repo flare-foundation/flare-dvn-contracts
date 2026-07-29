@@ -16,10 +16,10 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
  * @title FdcVerifierDVN
- * @notice FDC-backed LayerZero V2 DVN, deployed once per destination chain.
- *         It proves source `PacketSent` logs against the local Relay,
- *         submits votes to `ReceiveUln302`, and implements send-side job
- *         quoting and assignment.
+ * @notice FDC-backed LayerZero V2 DVN, deployed once per chain and serving
+ *         both roles: it proves source `PacketSent` logs against the local
+ *         Relay, submits votes to `ReceiveUln302`, and implements send-side
+ *         job quoting and assignment.
  * @dev UUPS proxy. Source additions and upgrades use the owner-timelock
  *      path; source removal and the role-gated pause are immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
@@ -117,7 +117,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         bytes32 payloadHash = packet.payloadHash();
         _validatePacketHeader(packet);
 
-        // not written to locals to avoid stack-too-deep
+        // Header fields are re-read at each use rather than hoisted: stack-too-deep.
         SourceConfig memory config = sourceConfigs[packet.srcEid()];
         require(config.fdcSourceId != bytes32(0), SourceNotConfigured(packet.srcEid()));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
