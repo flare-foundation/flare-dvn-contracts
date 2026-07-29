@@ -21,14 +21,12 @@
       "requiredConfirmations": 2
     }
   ],
-  "store": {
-    "feedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
-    "minTurnoutBIPS": 5000
-  },
   "feeLib": {
     "priceFeed": "0x6098E96a28E02f27B1e6BD381f870F1C8Bd169d3",
     "srcNativeDecimals": 18,
-    "srcNativeFeedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
-    "maxSrcUsdAgeSeconds": 86400
+    "verifyGasUnits": 450000,
+    "verifyCallDataSize": 8000,
+    "rootRelayGasUnits": 500000,
+    "rootRelayCallDataSize": 5000
   }
 }

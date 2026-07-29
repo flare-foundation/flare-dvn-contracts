@@ -22,23 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immediate; `renounceOwnership` reverts (disabled in the ownership base, so
   every contract built on it inherits the guarantee).
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding `verifyPacket`.
-- `FdcDVNFeeLib` — send-side pricing from LayerZero's on-chain PriceFeed (gas
-  legs) plus FTSO (USD leg), with fail-closed guards on detectably broken
-  inputs (zero gas quotes, stale or future-dated USD prices). Initialized
-  with its full global pricing configuration; per-destination configs added
-  per route.
-- `FtsoV2PriceStore` — proof-backed single-feed FTSO price store for chains
-  without FTSO (UUPS): permissionless publishing verified against the
-  chain's `Relay` for its protocol fee, round schedule read from the Relay
-  itself, values served through FtsoV2's `getFeedByIdInWei` selector and
-  return shape (declared `view` where the real one is `payable`).
+- `FdcDVNFeeLib` — send-side pricing entirely from LayerZero's on-chain
+  PriceFeed: a destination `verifyPacket` gas leg, an FDC Merkle-root relaying
+  gas leg (skipped for a Flare destination, whose canonical `Relay` already
+  holds the root), and a per-destination fixed-USD term converted at the
+  PriceFeed's own `nativeTokenPriceUSD`. Gas inputs are global, since the same
+  work runs wherever the packet lands; `fixedUsd` is per destination and must be
+  nonzero, being the only margin over modelled cost. Fail-closed on zero gas
+  quotes and a zero USD price; every PriceFeed input is an updater-pushed
+  snapshot with no timestamp, so staleness is not detectable on-chain.
 - Public interfaces under `contracts/userInterfaces`; contracts organized
-  into `dvn/` and `ftso/` domain folders.
-- Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (store +
-  fee lib + DVN + pricing/source configs + roles + timelock + governance
+  into a `dvn/` domain folder.
+- Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (fee lib +
+  DVN + pricing/source configs + roles + timelock + governance
   handover in one run, with reuse of existing contracts), and a TypeScript
   deployment helper toolchain.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/
-  `ReceiveUln302` and an FTSO view projection).
+  `ReceiveUln302`).

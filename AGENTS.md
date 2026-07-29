@@ -98,8 +98,8 @@ aborts when the two disagree, so an RPC URL pasted under the wrong key
 cannot deploy another chain's stack and overwrite its address record.
 
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
-optionally deploys (or reuses, via `store.address`/`feeLib.address`) the
-price store and fee lib, applies `dstConfigs` to a newly deployed fee lib,
+optionally deploys (or reuses, via `feeLib.address`) the fee lib, applies
+`dstConfigs` to a newly deployed fee lib,
 deploys the DVN with its fee/message-library wiring, adds sources and pause
 roles, then arms the timelock and starts the two-step ownership transfer for
 the contracts created by that run — **each step only if the config asks for
@@ -133,9 +133,9 @@ to receive from it. Allowlisting a send library on its own would sell jobs
 for a route nothing can verify.
 
 Config gates fail a malformed manifest loudly rather than deploying a stack
-wired to the wrong values: a duplicate-`dstEid` `dstConfigs` reverts, and
-when the store is the fee lib's USD source its `feedId` must equal the fee
-lib's `srcNativeFeedId`. Empty `dstConfigs` and a source-less DVN are both
+wired to the wrong values: a duplicate-`dstEid` `dstConfigs` reverts, and a
+destination's `fixedUsd` must be nonzero. Empty `dstConfigs` and a
+source-less DVN are both
 allowed but warned — the first leaves outbound quotes failing closed (valid
 for a receive-only chain), the second leaves inbound verification off
 (valid for a send-only chain, or one adding sources later via
@@ -161,8 +161,6 @@ contracts/
   dvn/                the DVN verifier + pricing hook and their proxies,
                       split implementation/ + interface/ (II* internal
                       interfaces)
-  ftso/               FTSO price plumbing for chains without FTSO
-                      (FtsoV2PriceStore + proxy), same split
   userInterfaces/     public interfaces (I* prefix), e.g. IFdcVerifierDVN
   utils/              shared base contracts (OwnableWithTimelock,
                       PausableWithRoles), same split
@@ -229,16 +227,20 @@ every network except the local dev chain. Fees a message library accrues to
 this DVN are collected with `withdrawFee(lib, to, amount)` (owner-only).
 
 `FdcDVNFeeLib` is initialized with its global pricing fields
-(`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, USD source, feed
-id, staleness tolerance); destinations are configured separately
+(`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, and the gas
+inputs for both priced transactions); destinations are configured separately
 (`setDstConfig`), and every field except the decimals keeps an owner setter
 validating identically to initialization. It quotes
-`fee = (verifyFee + commitFee) * gasPremiumBps / 10000
-+ fixedUsd * 10^srcNativeDecimals / srcUsd` in source-native wei, rounding
-both of its divisions up (the PriceFeed's internal math floors);
-`IFdcDVNFeeLib` documents each field. The commit leg uses measured constants
-(`COMMIT_GAS_UNITS` = 150k, `COMMIT_CALL_DATA_SIZE` = 200) and therefore
-requires the ULN DVN-count ceiling below.
+`fee = verifyFee + rootRelayFee
++ fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`
+in source-native wei, rounding its division up (the PriceFeed's internal math
+floors); `IFdcDVNFeeLib` documents each field.
+
+The gas inputs are **global, not per destination** — the same `verifyPacket`
+and root relay run wherever the packet lands, so only the destination's own
+gas price and calldata rate differ. `DstConfig` therefore holds `fixedUsd`
+alone, which must be nonzero: it is the only margin over modelled gas cost,
+and its presence is what marks a destination configured at all.
 
 - The gas legs come live from **LayerZero's on-chain `PriceFeed`**
   (`setPriceFeed`) — the same contract LayerZero's own DVN and executor fee
@@ -248,79 +250,61 @@ requires the ULN DVN-count ceiling below.
   return a zero fee and price ratio instead of reverting; `getFee` rejects a
   zero fee, ratio, or denominator (`InvalidGasQuote`), so missing pricing is
   never quoted as free.
-- The USD leg is read **only when the destination's `fixedUsd` is nonzero**,
-  through the FtsoV2 `getFeedByIdInWei` signature declared `view` in
-  `IFtsoV2PriceStore`: the STATICCALL succeeds when the selected feed path
-  performs no state write or fee transfer (core fast-update feeds are
-  expected to be fee-free) and otherwise fails closed. With `ftsoV2Source`
-  unset (Flare chains, the default) the real FtsoV2 resolves via the
-  ContractRegistry; on chains without FTSO it points at the
-  `FtsoV2PriceStore`, and the fee lib's `srcNativeFeedId` must equal the
-  store's `feedId` — coordinate a feed rename across every consumer
-  (`setSrcNativeFeedId`), since a mismatch halts nonzero-`fixedUsd` quotes.
-  A zero, stale, or future-dated USD price reverts the quote; size
-  `maxSrcUsdAgeSeconds` to the selected feed's actual cadence (block latency
-  applies only to core fast-update feeds; the store adds anchor round +
-  finalization + mirroring + publication latency). **Every tracked config
-  ships `86400` — a deliberately loose testnet value, not a sized one.** A
-  day-old rate still passes the freshness gate, and `fixedUsd` is the only
-  term covering the Relay fee, FDC fee and margin, so on a real network it
-  must be tightened per feed before the first deploy.
-- **`FtsoV2PriceStore`** (chains without FTSO): `publishPrices` is
-  permissionless — it accepts the configured anchor feed after checking a
-  finished, strictly-newer round, turnout, and value, then verifying the
-  paid Relay proof (`nonReentrant`; all cheap checks precede the paid call).
-  Round timestamps derive from the Relay's `stateData()`, never
-  deployer-supplied — a wrong schedule could serve old rounds as fresh.
-  Values normalize to 1e18; consumer freshness is measured from the
-  canonical round-end timestamp, never the publication block. Publishers add
-  no trust; a non-Flare mirror adds a liveness dependency and initialization
-  trust. Attach
-  exactly the Relay fee: all `msg.value` is forwarded and excess is not
-  refunded. Reads reject wrong feed ids and unpublished state, so a
-  misconfigured consumer fails loudly.
-- The fee lib and store are UUPS proxies with stable consumer/publisher
-  addresses; upgrade handling lives in Governance. Pricing and store setters
-  are immediate on purpose — `setMaxSrcUsdAgeSeconds` and `setPriceFeed(0)`
-  are incident levers; `setFeedId` is a same-feed rename only (price and round
-  watermark are kept). A relay change is a store upgrade — the mirror
-  `Relay` is planned to sit behind a proxy. The deploy script aligns owner
-  and timelock only for contracts it deploys; a reused store or fee lib
-  needs its own governance/timelock preflight. On Flare deployments keep
-  `ftsoV2Source` unset (live FtsoV2); anywhere else the deploy rejects a fee
-  lib with neither a store nor an explicit `ftsoV2Source`, because the
-  registry fallback has no code there.
-- **There is no updater role and no pushed price.** Pricing performs two
-  live PriceFeed estimates and, when `fixedUsd` is nonzero, one USD-source
-  read. Price-updater, FtsoV2, or publisher failures affect pricing only —
-  but on non-Flare chains the Relay mirror is shared with packet
-  verification, so mirror failure or compromise hits both. PriceFeed entries
-  carry no timestamp and `setPrice` emits no event, so staleness is
-  detectable only off-chain: monitor the updater per destination and compare
-  quotes against verification receipts. Fail closed with `setPriceFeed(0)` —
-  **never** `setFeeLib(0)`, which accepts jobs quoted at zero. A broken USD
-  source already fails via `maxSrcUsdAgeSeconds`. A chain that is never an FDC
-  source simply has no dst configs, so its outbound quotes revert.
-- `gasUnits` has no default: every destination config must supply a measured
-  value (no tracked config sets `dstConfigs` yet, so measure during the
-  testnet rollout); re-measure the commit constants only if the pinned
-  LayerZero contracts change.
+- The **root-relay leg** covers pushing one FDC Merkle root to the
+  destination's mirror `Relay`, dominated by signing-policy signature
+  verification and so tracking destination gas price. Skipped for `FLARE_EID`
+  (30295), whose canonical `Relay` already holds the root. **Known margin:**
+  one root serves every packet in its ~90s voting round and the worker
+  batches per round, so charging per packet over-recovers as volume grows;
+  lower `rootRelayGasUnits` to amortize.
+- The **USD leg** converts `fixedUsd` at the PriceFeed's own
+  `nativeTokenPriceUSD`, scaled by its `priceRatioDenominator` — read from
+  the same call rather than hardcoded to 1e20, since it is owner-settable
+  there. `srcNativeDecimals` is load-bearing only here — set it wrong and
+  this term mis-scales by orders of magnitude while the gas legs stay right.
+  **A zero price reverts (`InvalidSrcUsdPrice`), and that is the only
+  detectable failure:** the value carries no timestamp, so a stale nonzero
+  price cannot be caught on-chain, and no staleness gate remains in pricing.
+- **There is no oracle in pricing.** Every input — destination gas price,
+  calldata rate, cross-chain price ratio, and the source native USD price —
+  comes from LayerZero's PriceFeed, pushed by its price updaters. FTSO is not
+  read, and no price store is deployed. The trade is deliberate: it removes a
+  contract, its permissionless `publishPrices` operations, and a mirror-Relay
+  dependency for pricing, at the cost of the staleness detection FTSO's
+  timestamps provided and of LayerZero's updater setting the denominator of
+  our USD margin. The mirror `Relay` is still required on non-Flare chains —
+  `verifyPacket` needs it regardless.
+- The fee lib is a UUPS proxy with a stable consumer address; upgrade
+  handling lives in Governance. Pricing setters are immediate on purpose —
+  `setPriceFeed(0)` is the fail-closed incident lever, and the gas setters
+  are how an under- or over-quote is corrected without an upgrade. The deploy
+  script aligns owner and timelock only for contracts it deploys; a reused
+  fee lib needs its own governance/timelock preflight.
+- **Every price is pushed by LayerZero's updater.** A quote is one or two
+  PriceFeed estimates (the second skipped for a Flare destination) plus the
+  USD term from the same contract. Nothing is read live from chain state and
+  nothing carries a timestamp: `setPrice` and `setNativeTokenPriceUSD` emit no
+  event, so staleness is detectable **only off-chain** — monitor the updater
+  per destination and compare quotes against verification receipts. A price
+  updater compromise therefore moves our fee directly. Fail closed with
+  `setPriceFeed(0)` — **never** `setFeeLib(0)`, which accepts jobs quoted at
+  zero. A chain that is never an FDC source simply has no dst configs, so its
+  outbound quotes revert.
+- The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
+  `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured. The
+  tracked configs currently carry **placeholders** — the verify pair is
+  inherited from earlier per-destination values and the root-relay pair has
+  never been measured at all. Measure both during the testnet rollout.
 - **Packet-size ceiling (worker-enforced)**: verification cost — FDC proof,
   calldata, memory, hashing, and destination gas — grows with packet size,
   but the DVN quote is fixed and the `getFee` interface has no message-size
   input. So the worker must refuse packets above a maximum supported size
   **before** purchasing the FDC proof (an on-chain reject at `verifyPacket`
-  would not refund the already-bought proof), `callDataSize` and `gasUnits`
-  must be priced against that worst-case size, and the DVN must not be
+  would not refund the already-bought proof), `verifyCallDataSize` and
+  `verifyGasUnits` must be priced against that worst-case size, and the DVN
+  must not be
   advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
   Enforcement lives in the off-chain worker, not these contracts.
-- **ULN DVN-count ceiling (worker-enforced)**: the fixed 150k commit budget
-  is measured for up to 8 total required+optional ULN DVNs (worst measured
-  ~144k, at 5 required + 3 optional; `test/CommitVerificationGas.t.sol`).
-  `getFee` cannot see the receiver's config, and OApps can change it after
-  onboarding, so enforce the ceiling at onboarding AND before every proof
-  purchase by reading the receiver's effective receive-ULN config; reject
-  larger routes, or measure them and raise `COMMIT_GAS_UNITS` first.
 - The source native's decimals are fixed at proxy initialization
   (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas
   term needs no decimals handling because the PriceFeed's price ratio
@@ -345,7 +329,7 @@ security-sensitive calls:
   zero it executes immediately. Lowering a nonzero duration itself traverses
   the current timelock.
 - Immediate `onlyOwner`: `removeSourceConfig` (incident lever), message-lib
-  and fee-lib wiring, fee withdrawal, and all pricing and store setters.
+  and fee-lib wiring, fee withdrawal, and all pricing setters.
 - `pause`/`unpause` are immediate and role-gated; only `verifyPacket` is
   pause-guarded (it blocks before the Relay fee is spent; stop the send side
   granularly via `removeMessageLibs`). Production must provision nonzero
@@ -428,8 +412,8 @@ Affected OApps can only escape by changing their on-chain send config.
 
 **Never** respond by clearing the DVN's fee lib —
 `setFeeLib(0)` makes the DVN accept jobs quoted at zero. If the USD source
-breaks on a chain without FTSO (e.g. a price-store publisher outage), quotes
-already fail safe via `maxSrcUsdAgeSeconds`; the temporary mitigation is
+breaks, quotes do **not** fail safe — the PriceFeed carries no timestamp, so
+a stale price is undetectable on-chain; the temporary mitigation is
 raising the tolerance (`setMaxSrcUsdAgeSeconds`) to accept older proven prices
 while the publisher recovers.
 
@@ -513,7 +497,7 @@ Four facts govern duplicates:
 Managed through Soldeer (`foundry.toml [dependencies]`); imports are
 authoritative for the exact symbols used.
 
-- `flare-periphery` — FDC, FTSO, and Relay interfaces plus the
+- `flare-periphery` — FDC and Relay interfaces plus the
   ContractRegistry library
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real

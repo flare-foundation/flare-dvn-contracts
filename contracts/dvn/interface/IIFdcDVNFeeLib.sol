@@ -17,12 +17,16 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *        fixed for the lifetime of the deployment (no setter).
      * @param priceFeed The LayerZero PriceFeed on this chain; zero disables
      *        quoting (fail closed). Settable later (`setPriceFeed`).
-     * @param ftsoV2Source The FtsoV2-compatible USD source; zero means Flare
-     *        ContractRegistry resolution. Settable later (`setFtsoV2Source`).
-     * @param srcNativeFeedId FTSO feed id of the source native token (e.g.
-     *        FLR/USD); must be nonzero. Settable later (`setSrcNativeFeedId`).
-     * @param maxSrcUsdAgeSeconds Maximum accepted age of the source USD price in
-     *        seconds; must be nonzero. Settable later (`setMaxSrcUsdAgeSeconds`).
+     * @param verifyGasUnits Execution gas of one destination `verifyPacket`,
+     *        including the 21,000 transaction overhead and excluding calldata
+     *        gas. Settable later (`setVerifyGas`).
+     * @param verifyCallDataSize Worst-case `verifyPacket(proof)` calldata size
+     *        in bytes. Settable later (`setVerifyGas`).
+     * @param rootRelayGasUnits Execution gas of relaying one FDC Merkle root
+     *        to a destination mirror `Relay`. Settable later
+     *        (`setRootRelayGas`).
+     * @param rootRelayCallDataSize Calldata size in bytes of one root relay.
+     *        Settable later (`setRootRelayGas`).
      */
     // Initialization calldata only, never stored; field order follows the
     // storage variables it initializes rather than struct packing.
@@ -30,9 +34,10 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
     struct FeeLibConfig {
         uint8 srcNativeDecimals;
         address priceFeed;
-        address ftsoV2Source;
-        bytes21 srcNativeFeedId;
-        uint64 maxSrcUsdAgeSeconds;
+        uint64 verifyGasUnits;
+        uint32 verifyCallDataSize;
+        uint64 rootRelayGasUnits;
+        uint32 rootRelayCallDataSize;
     }
 
     /**
@@ -53,8 +58,9 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
     /**
      * @notice Sets (or updates) the pricing config for a destination chain.
      * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @param _config The configuration. `gasUnits` and `callDataSize` must
-     *        be nonzero; `gasPremiumBps` must be >= 10000 (1x).
+     * @param _config The configuration. `fixedUsd` must be nonzero: it is the
+     *        only margin over modelled gas cost, and its presence is what
+     *        marks the destination as configured.
      */
     function setDstConfig(
         uint32 _dstEid,
@@ -83,35 +89,28 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
         external;
 
     /**
-     * @notice Sets the FtsoV2-compatible source the USD price is read from;
-     *         zero clears it and switches back to the Flare ContractRegistry
-     *         resolution (Flare chains).
-     * @param _source The source address (e.g. the `FtsoV2PriceStore` on a
-     *        chain without FTSO).
+     * @notice Sets the gas inputs for one destination `verifyPacket`. Same for
+     *         every destination; only the destination's gas price differs.
+     * @param _gasUnits Execution gas; must be nonzero.
+     * @param _callDataSize Worst-case calldata size in bytes; must be nonzero.
      */
-    function setFtsoV2Source(
-        address _source
+    function setVerifyGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         external;
 
     /**
-     * @notice Sets the FTSO feed id for the source native token.
-     * @param _feedId The feed id (e.g. FLR/USD); must be nonzero.
+     * @notice Sets the gas inputs for relaying one FDC Merkle root to a
+     *         destination mirror `Relay`. One root serves every packet in its
+     *         voting round, so charging it per packet over-recovers as volume
+     *         grows; lower these to amortize.
+     * @param _gasUnits Execution gas; must be nonzero.
+     * @param _callDataSize Calldata size in bytes; must be nonzero.
      */
-    function setSrcNativeFeedId(
-        bytes21 _feedId
-    )
-        external;
-
-    /**
-     * @notice Sets the maximum accepted age of the source USD price.
-     * @param _maxAgeSeconds The tolerance in seconds; must be nonzero. Size it to
-     *        the USD source's cadence: block latency for live FtsoV2, the
-     *        publish cadence (round + finalization + mirroring + publication
-     *        latency) for a proof store.
-     */
-    function setMaxSrcUsdAgeSeconds(
-        uint64 _maxAgeSeconds
+    function setRootRelayGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         external;
 }

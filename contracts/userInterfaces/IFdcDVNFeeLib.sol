@@ -4,39 +4,31 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IFdcDVNFeeLib
  * @notice Quotes one FDC DVN job in source-native wei as
- * `(verifyFee + commitFee) * gasPremiumBps / 10000
- *  + fixedUsd * 10^srcNativeDecimals / srcUsd`.
- * Gas fees are LayerZero PriceFeed estimates already converted to source
- * native. `srcUsd` comes from the registry FtsoV2 or an owner-configured
- * compatible source (`setFtsoV2Source`, e.g. the `FtsoV2PriceStore` on
- * chains without FTSO) and is read only when `fixedUsd` is nonzero.
- * Unconfigured destinations, unset/zero gas inputs, and zero, stale, or
- * future-dated USD prices revert; a stale-but-nonzero PriceFeed entry is
- * not detectable on-chain.
+ * `verifyFee + rootRelayFee
+ *  + fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`.
+ * Both gas terms are LayerZero PriceFeed estimates already converted to
+ * source native: one for the destination `verifyPacket`, one for relaying an
+ * FDC Merkle root to the destination.
+ * The root-relay term is skipped for a Flare destination, whose canonical
+ * `Relay` already holds the FDC root.
+ * `srcNativeUsd` is the PriceFeed's own `nativeTokenPriceUSD`, scaled by its
+ * `priceRatioDenominator`.
+ * Unconfigured destinations, zero gas quotes, and a zero USD price revert.
+ * Every PriceFeed input is an updater-pushed snapshot carrying no timestamp,
+ * so staleness is not detectable on-chain.
  */
 interface IFdcDVNFeeLib {
 
     /**
      * @notice Pricing parameters for one destination chain.
-     * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the
-     *        destination Relay protocol fee, operational overhead, and base
-     *        margin. Converted to source native at quote time. Zero allowed.
-     * @param gasUnits Destination execution gas of one `verifyPacket`
-     *        transaction, including the 21,000 transaction overhead and
-     *        excluding calldata gas (the PriceFeed prices calldata separately
-     *        from `callDataSize`). The paired `commitVerification` is priced
-     *        from the constants `COMMIT_GAS_UNITS`/`COMMIT_CALL_DATA_SIZE`
-     *        (see their docs for the supported ULN DVN bound).
-     * @param callDataSize Worst-case ABI-encoded `verifyPacket(proof)`
-     *        calldata size in bytes (the worker's proof-size ceiling).
-     * @param gasPremiumBps Proportional premium on the gas term in basis
-     *        points; must be >= 10000 (1x), i.e. a margin, never a discount.
+     * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the FDC
+     *        attestation fee, operational overhead, and margin. Converted to
+     *        source native at quote time. Must be nonzero: it is the only
+     *        margin over modelled gas cost, and doubles as the marker that
+     *        this destination is configured at all.
      */
     struct DstConfig {
         uint128 fixedUsd;
-        uint64 gasUnits;
-        uint32 callDataSize;
-        uint16 gasPremiumBps;
     }
 
     /**
@@ -66,28 +58,23 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Emitted when the FTSO source override is set or cleared.
-     * @param source The FtsoV2-compatible source; zero switches back to the
-     *        Flare ContractRegistry resolution.
+     * @notice Emitted when the destination `verifyPacket` gas inputs are set.
+     * @param gasUnits Execution gas of one `verifyPacket`.
+     * @param callDataSize Worst-case `verifyPacket(proof)` calldata bytes.
      */
-    event FtsoV2SourceSet(
-        address source
+    event VerifyGasSet(
+        uint64 gasUnits,
+        uint32 callDataSize
     );
 
     /**
-     * @notice Emitted when the source native FTSO feed id is set.
-     * @param feedId The feed id (e.g. FLR/USD).
+     * @notice Emitted when the Merkle-root relaying gas inputs are set.
+     * @param gasUnits Execution gas of one root relay.
+     * @param callDataSize Root-relay calldata bytes.
      */
-    event SrcNativeFeedIdSet(
-        bytes21 feedId
-    );
-
-    /**
-     * @notice Emitted when the source USD price staleness tolerance is set.
-     * @param maxAge Maximum accepted age of the source USD price in seconds.
-     */
-    event MaxSrcUsdAgeSecondsSet(
-        uint64 maxAge
+    event RootRelayGasSet(
+        uint64 gasUnits,
+        uint32 callDataSize
     );
 
     /**
@@ -99,8 +86,9 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Reverts when a destination config has a zero eid, gas units,
-     *         or calldata size, or a premium below 10000.
+     * @notice Reverts when a destination config has a zero eid or a zero
+     *         `fixedUsd`, or when a gas config has zero gas units or calldata
+     *         size.
      */
     error InvalidConfig();
 
@@ -116,9 +104,9 @@ interface IFdcDVNFeeLib {
     error PriceFeedNotSet();
 
     /**
-     * @notice Reverts when the LayerZero PriceFeed returns a zero fee, price
-     *         ratio, or ratio denominator — an unconfigured or broken
-     *         destination entry that must not be quoted as free.
+     * @notice Reverts when the LayerZero PriceFeed returns a zero fee or a
+     *         zero ratio denominator — an unconfigured or broken destination
+     *         entry that must not be quoted as free.
      * @param dstEid The destination endpoint id.
      */
     error InvalidGasQuote(
@@ -126,20 +114,11 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Reverts when the source USD price is zero, future-dated, or
-     *         older than `maxSrcUsdAgeSeconds`.
+     * @notice Reverts when the PriceFeed's source-native USD price is zero,
+     *         i.e. its price updater has never set one. The value carries no
+     *         timestamp, so a stale nonzero price is not detectable.
      */
-    error StaleSrcUsdPrice();
-
-    /**
-     * @notice Reverts when setting a zero source USD staleness tolerance.
-     */
-    error InvalidAge();
-
-    /**
-     * @notice Reverts when setting a zero source native feed id.
-     */
-    error InvalidFeedId();
+    error InvalidSrcUsdPrice();
 
     /**
      * @notice Reverts when DVN options are attached; no option type is
@@ -176,10 +155,7 @@ interface IFdcDVNFeeLib {
     )
         external view
         returns (
-            uint128 fixedUsd,
-            uint64 gasUnits,
-            uint32 callDataSize,
-            uint16 gasPremiumBps
+            uint128 fixedUsd
         );
 
     /**
@@ -189,21 +165,30 @@ interface IFdcDVNFeeLib {
     function priceFeed() external view returns (address);
 
     /**
-     * @notice The FtsoV2-compatible source the USD price is read from, or the
-     *         zero address when the Flare ContractRegistry resolution is used.
+     * @notice Execution gas of one destination `verifyPacket`, including the
+     *         21,000 transaction overhead and excluding calldata gas (the
+     *         PriceFeed prices calldata separately). Same for every
+     *         destination; only the destination's gas price differs.
      */
-    function ftsoV2Source() external view returns (address);
+    function verifyGasUnits() external view returns (uint64);
 
     /**
-     * @notice FTSO feed id of the source native token (e.g. FLR/USD).
+     * @notice Worst-case ABI-encoded `verifyPacket(proof)` calldata size in
+     *         bytes — the worker's proof-size ceiling.
      */
-    function srcNativeFeedId() external view returns (bytes21);
+    function verifyCallDataSize() external view returns (uint32);
 
     /**
-     * @notice Maximum accepted age of the source USD price in seconds; older
-     *         prices make quotes revert.
+     * @notice Execution gas of relaying one FDC Merkle root to a destination
+     *         mirror `Relay`, whose cost is dominated by signing-policy
+     *         signature verification.
      */
-    function maxSrcUsdAgeSeconds() external view returns (uint64);
+    function rootRelayGasUnits() external view returns (uint64);
+
+    /**
+     * @notice Calldata size in bytes of one root relay.
+     */
+    function rootRelayCallDataSize() external view returns (uint32);
 
     /**
      * @notice Decimals of the source chain's native token, fixed at

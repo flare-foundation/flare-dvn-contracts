@@ -30,8 +30,6 @@ outright.
 | `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's owner-timelock `upgradeToAndCall` path. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per chain), set on the DVN via `setFeeLib`. |
 | `FdcDVNFeeLibProxy.sol` | The `ERC1967` proxy that fronts the fee lib. |
-| `FtsoV2PriceStore.sol` | On non-Flare chains, a Merkle-proven store of the source-native/USD FTSO price that the fee lib's fixed-USD term reads. |
-| `FtsoV2PriceStoreProxy.sol` | The `ERC1967` proxy that fronts the price store. |
 
 `FdcVerifierDVN`'s receive side answers one question: *does this FDC proof prove
 that this exact LayerZero packet was emitted by a configured source chain's
@@ -41,9 +39,9 @@ destination chain covers all inbound pathways. The off-chain attestation, the
 relayer, and message delivery live in other repositories.
 
 On the send side, `FdcDVNFeeLib` prices each job from LayerZero's on-chain
-`PriceFeed` (the destination-gas legs) plus a per-destination fixed-USD term
-converted at a source-native/USD FTSO price — read live on Flare chains, or
-from `FtsoV2PriceStore` on non-Flare chains.
+`PriceFeed`: a `verifyPacket` gas leg, an FDC root-relaying gas leg (skipped
+for a Flare destination), and a per-destination fixed-USD term converted at
+the PriceFeed's own source-native USD price.
 
 ## Development and contribution
 

@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
-import {FtsoV2PriceStore} from "../contracts/ftso/implementation/FtsoV2PriceStore.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
@@ -23,10 +22,6 @@ contract DeployHarness is DeployDvnStack {
         return _dstConfigExists(_config, _index);
     }
 
-    function getDeployedStore() external view returns (FtsoV2PriceStore) {
-        return deployedStore;
-    }
-
     function getDeployedFeeLib() external view returns (FdcDVNFeeLib) {
         return deployedFeeLib;
     }
@@ -35,16 +30,12 @@ contract DeployHarness is DeployDvnStack {
         return deployedDvn;
     }
 
-    function getWiredStoreAddr() external view returns (address) {
-        return storeAddr;
-    }
-
     function getWiredFeeLibAddr() external view returns (address) {
         return feeLibAddr;
     }
 
-    function getImplementations() external view returns (address, address, address) {
-        return (storeImplementation, feeLibImplementation, dvnImplementation);
+    function getImplementations() external view returns (address, address) {
+        return (feeLibImplementation, dvnImplementation);
     }
 
     function toUint8(uint256 _value) external pure returns (uint8) {
@@ -184,11 +175,8 @@ contract DeployDvnStackTest is Test {
     address private constant UNPAUSER = address(0xA2);
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
-    string private constant FLR_ID = "0x01464c522f555344000000000000000000000000000000000000000000000000";
-    string private constant ETH_ID = "0x014554482f555344000000000000000000000000000000000000000000000000";
     string private constant DST_ONE =
-        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\","
-        "\"gasUnits\":450000,\"callDataSize\":8000,\"gasPremiumBps\":12000}]";
+        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]";
 
     function _fullConfig(address _relay) internal pure returns (string memory) {
         return string.concat(
@@ -205,23 +193,19 @@ contract DeployDvnStackTest is Test {
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
             "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
-            "\"store\":{\"feedId\":\"", FLR_ID, "\",\"minTurnoutBIPS\":100},",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
-            "\"srcNativeFeedId\":\"", FLR_ID, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400},",
-            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",",
-            "\"gasUnits\":450000,\"callDataSize\":8000,\"gasPremiumBps\":12000}]",
+            "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},",
+            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
             "}"
         );
     }
 
-    // Full stack config parameterized on the store/fee-lib feed ids and the
-    // dstConfigs fragment, for exercising the config-validation gates.
+    // Full stack config parameterized on the dstConfigs fragment, for
+    // exercising the config-validation gates.
     function _stackConfig(
         address _relay,
-        string memory _storeFeedId,
-        string memory _feeLibFeedId,
         string memory _dstConfigs
     )
         internal pure
@@ -239,11 +223,11 @@ contract DeployDvnStackTest is Test {
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
             "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
-            "\"store\":{\"feedId\":\"", _storeFeedId, "\",\"minTurnoutBIPS\":100},",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
-            "\"srcNativeFeedId\":\"", _feeLibFeedId, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400},",
+            "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},",
+
             "\"dstConfigs\":", _dstConfigs,
             "}"
         );
@@ -259,25 +243,16 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
 
-        FtsoV2PriceStore store = harness.getDeployedStore();
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         FdcVerifierDVN dvn = harness.getDeployedDvn();
 
-        // Store wired to the relay, schedule read from it.
-        assertEq(store.relay(), address(relay), "store relay");
-        assertEq(store.firstVotingRoundStartTs(), 100_000, "schedule not read from relay");
-        assertEq(store.minTurnoutBIPS(), 100);
-
-        // Fee lib wired to the store and PriceFeed, dst config applied.
-        assertEq(feeLib.ftsoV2Source(), address(store), "USD source not defaulted to store");
+        // Fee lib wired to the PriceFeed, gas inputs and dst config applied.
         assertEq(feeLib.priceFeed(), PRICE_FEED);
-        assertEq(feeLib.maxSrcUsdAgeSeconds(), 86400);
-        (uint128 fixedUsd, uint64 gasUnits, uint32 callDataSize, uint16 gasPremiumBps) =
-            feeLib.dstConfigs(40161);
-        assertEq(fixedUsd, 0.3e18, "dst fixedUsd");
-        assertEq(gasUnits, 450_000, "dst gasUnits");
-        assertEq(callDataSize, 8_000, "dst callDataSize");
-        assertEq(gasPremiumBps, 12_000, "dst premium");
+        assertEq(feeLib.verifyGasUnits(), 450_000, "verify gasUnits");
+        assertEq(feeLib.verifyCallDataSize(), 8_000, "verify callDataSize");
+        assertEq(feeLib.rootRelayGasUnits(), 500_000, "root relay gasUnits");
+        assertEq(feeLib.rootRelayCallDataSize(), 5_000, "root relay callDataSize");
+        assertEq(feeLib.dstConfigs(40161), 0.3e18, "dst fixedUsd");
 
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
@@ -291,11 +266,8 @@ contract DeployDvnStackTest is Test {
 
         // Timelock armed and governance nominated on all three (two-step:
         // the deployer remains owner until governance accepts).
-        assertEq(store.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "store timelock");
         assertEq(feeLib.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "fee lib timelock");
         assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "DVN timelock");
-        assertEq(store.owner(), address(harness));
-        assertEq(store.pendingOwner(), GOV, "store governance not nominated");
         assertEq(feeLib.pendingOwner(), GOV, "fee lib governance not nominated");
         assertEq(dvn.pendingOwner(), GOV, "DVN governance not nominated");
     }
@@ -304,12 +276,11 @@ contract DeployDvnStackTest is Test {
         // Same status as empty pause-role sets: a placeholder, not an error.
         // The stack comes up receive-only and every quote fails closed.
         MockRelay relay = _relayForStack();
-        harness.runWith(_stackConfig(address(relay), FLR_ID, FLR_ID, "[]"), "unit", address(harness));
+        harness.runWith(_stackConfig(address(relay), "[]"), "unit", address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
-        (, uint64 gasUnits, , ) = feeLib.dstConfigs(40161);
-        assertEq(gasUnits, 0, "no destination should be priced");
+        assertEq(feeLib.dstConfigs(40161), 0, "no destination should be priced");
     }
 
     function testEmptyDstConfigsWithReusedFeeLibDoesNotTouchIt() public {
@@ -335,65 +306,22 @@ contract DeployDvnStackTest is Test {
         second.runWith(json, "unit", address(second));
 
         assertEq(second.getWiredFeeLibAddr(), address(existingFeeLib), "reused fee lib not wired");
-        (, uint64 gasUnits, , ) = existingFeeLib.dstConfigs(40161);
-        assertEq(gasUnits, 450_000, "reused fee lib's existing config was disturbed");
+        assertEq(existingFeeLib.dstConfigs(40161), 0.3e18, "reused fee lib's config was disturbed");
     }
 
     function testDuplicateDstEidReverts() public {
         MockRelay relay = _relayForStack();
-        // Both entries carry fee-lib-valid values (gasUnits/callDataSize
-        // nonzero, gasPremiumBps >= 10000) so the first setDstConfig succeeds
-        // and the duplicate eid is what trips the guard.
-        string memory dup = string.concat(
-            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"gasUnits\":100000,\"callDataSize\":100,\"gasPremiumBps\":10000},",
-            "{\"dstEid\":40161,\"fixedUsd\":\"2\",\"gasUnits\":200000,\"callDataSize\":200,\"gasPremiumBps\":11000}]"
-        );
+        // Both entries carry a nonzero fixedUsd so the first setDstConfig
+        // succeeds and the duplicate eid is what trips the guard.
+        string memory dup =
+            "[{\"dstEid\":40161,\"fixedUsd\":\"1\"},{\"dstEid\":40161,\"fixedUsd\":\"2\"}]";
         vm.expectRevert(bytes("duplicate dstEid in dstConfigs"));
-        harness.runWith(_stackConfig(address(relay), FLR_ID, FLR_ID, dup), "unit", address(harness));
-    }
-
-    function testFeedIdMismatchWithDeployedStoreReverts() public {
-        // Store publishes FLR/USD but the fee lib expects ETH/USD; every
-        // nonzero-fixedUsd quote would later revert WrongFeedId.
-        MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("feeLib.srcNativeFeedId does not match the store feedId"));
-        harness.runWith(_stackConfig(address(relay), FLR_ID, ETH_ID, DST_ONE), "unit", address(harness));
-    }
-
-    function testReuseStoreWithFreshFeeLibChecksFeedCoherence() public {
-        // Regression: a fresh fee lib defaulting its USD source to a REUSED
-        // store must read the store's feedId through its address, not the
-        // zero deployed-this-run handle (which would revert the deploy).
-        MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
-
-        DeployHarness second = new DeployHarness();
-        string memory json = string.concat(
-            "{",
-            "\"relay\":\"", vm.toString(address(relay)), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
-            "\"localEid\":40294,",
-            "\"owner\":\"", vm.toString(GOV), "\",",
-            "\"timelockDurationSeconds\":0,",
-            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[],",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"},",
-            "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
-            "\"srcNativeDecimals\":18,\"srcNativeFeedId\":\"", FLR_ID, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400}",
-            "}"
-        );
-        second.runWith(json, "unit", address(second));
-
-        assertEq(second.getDeployedFeeLib().ftsoV2Source(), existingStore, "USD source not the reused store");
-        assertEq(second.getWiredStoreAddr(), existingStore, "store not wired");
+        harness.runWith(_stackConfig(address(relay), dup), "unit", address(harness));
     }
 
     function testReusePathsValidateAndWire() public {
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
         address existingFeeLib = address(harness.getDeployedFeeLib());
 
         // Second run reuses both; nothing is redeployed or reconfigured.
@@ -407,14 +335,11 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[],",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"},",
             "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
         second.runWith(json, "unit", address(second));
 
-        assertEq(address(second.getDeployedStore()), address(0), "store redeployed");
-        assertEq(second.getWiredStoreAddr(), existingStore, "store not wired");
         assertEq(second.getWiredFeeLibAddr(), existingFeeLib, "fee lib not wired");
         assertEq(address(second.getDeployedDvn().feeLib()), existingFeeLib, "DVN not wired to reused fee lib");
         // Reused contracts keep their governance from the first run.
@@ -436,7 +361,6 @@ contract DeployDvnStackTest is Test {
         vm.expectRevert(bytes("owner missing: ownership would never be handed over"));
         harness.runWith(json, "unit", address(harness));
 
-        assertEq(address(harness.getDeployedStore()), address(0), "store deployed despite a bad config");
         assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed despite a bad config");
     }
 
@@ -452,45 +376,15 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner on local");
     }
 
-    // Config with a fee lib but nothing to price against: no store, no
-    // explicit ftsoV2Source, so the source falls back to zero.
-    function _sourcelessFeeLibConfig(address _relay) internal pure returns (string memory) {
-        return vm.replace(
-            _fullConfig(_relay),
-            string.concat("\"store\":{\"feedId\":\"", FLR_ID, "\",\"minTurnoutBIPS\":100},"),
-            ""
-        );
-    }
-
-    function testFeeLibWithoutUsdSourceRevertsOffFlare() public {
-        // Zero resolves through Flare's ContractRegistry, which has no code
-        // here, so every fixedUsd quote would revert on the empty response.
-        MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("feeLib has no USD source: add a store or feeLib.ftsoV2Source"));
-        harness.runWith(_sourcelessFeeLibConfig(address(relay)), "unit", address(harness));
-
-        assertEq(address(harness.getDeployedFeeLib()), address(0), "fee lib deployed despite a bad config");
-    }
-
-    function testFeeLibWithoutUsdSourceAllowedOnFlareChain() public {
-        // On Flare the registry is the intended source, so zero is correct.
-        MockRelay relay = _relayForStack();
-        harness.runWith(_sourcelessFeeLibConfig(address(relay)), "coston2", address(harness));
-
-        assertEq(harness.getDeployedFeeLib().ftsoV2Source(), address(0), "USD source should stay registry-resolved");
-    }
-
     function testImplementationsAreRecordedSeparatelyFromProxies() public {
         // Needed for source verification and as upgrade baselines, so they
         // must be captured, not just the proxies in front of them.
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
 
-        (address storeImpl, address feeLibImpl, address dvnImpl) = harness.getImplementations();
-        assertTrue(storeImpl != address(0), "store implementation not recorded");
+        (address feeLibImpl, address dvnImpl) = harness.getImplementations();
         assertTrue(feeLibImpl != address(0), "fee lib implementation not recorded");
         assertTrue(dvnImpl != address(0), "DVN implementation not recorded");
-        assertTrue(storeImpl != address(harness.getDeployedStore()), "store impl equals its proxy");
         assertTrue(feeLibImpl != address(harness.getDeployedFeeLib()), "fee lib impl equals its proxy");
         assertTrue(dvnImpl != address(harness.getDeployedDvn()), "DVN impl equals its proxy");
     }
@@ -516,8 +410,7 @@ contract DeployDvnStackTest is Test {
         );
         second.runWith(json, "unit", address(second));
 
-        (address storeImpl, address feeLibImpl, address dvnImpl) = second.getImplementations();
-        assertEq(storeImpl, address(0), "no store was deployed");
+        (address feeLibImpl, address dvnImpl) = second.getImplementations();
         assertEq(feeLibImpl, address(0), "fee lib was reused, not deployed");
         assertTrue(dvnImpl != address(0), "the DVN is always deployed");
     }
@@ -568,21 +461,6 @@ contract DeployDvnStackTest is Test {
         );
         vm.expectRevert(bytes("feeLib.address has no code"));
         harness.runWith(json, "unit", address(harness));
-    }
-
-    function testReuseRevertStoreRelayMismatch() public {
-        MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
-
-        DeployHarness second = new DeployHarness();
-        string memory json = string.concat(
-            "{\"relay\":\"", vm.toString(address(0xBAD)), "\",",
-            "\"owner\":\"", vm.toString(GOV), "\",\"timelockDurationSeconds\":0,",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"}}"
-        );
-        vm.expectRevert(bytes("store.address relay mismatch"));
-        second.runWith(json, "unit", address(second));
     }
 
     function testMalformedSourceElementRevertsLoudly() public {
