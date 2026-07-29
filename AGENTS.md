@@ -117,10 +117,15 @@ proxies and their implementations separately — the latter under
 reused proxy records no implementation, since this run did not deploy one. The
 wrapper loads `.env` when present; `<NETWORK>_RPC_URL` (dashes as
 underscores) and `DEPLOYER_PRIVATE_KEY` may also come from the environment.
-The initial owner of every proxy is the account forge signs with, so a
-keystore or hardware wallet works in place of a raw key. `local` targets
-Anvil. A receive-only chain still gets a fee lib with no destination
-configs, so its outbound quotes fail closed instead of quoting zero.
+The initial owner of every proxy is the account forge signs with. Arguments
+after `<network>` pass through to `forge script`, so
+`pnpm deploy_dvn flare --account <name> --sender <address>` (or `--ledger`)
+signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is then
+neither required nor used, and the address record is still written because the
+wrapper is not bypassed. `local` targets Anvil. A receive-only chain still gets
+a fee lib with no destination configs, so its outbound quotes fail closed
+instead of quoting zero; allowlisting a send library while pricing nothing is
+rejected outside `local`, since the two settings contradict each other.
 
 A chain can only be a **source** if FDC can attest it and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
