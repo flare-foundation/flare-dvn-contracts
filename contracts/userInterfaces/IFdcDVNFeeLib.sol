@@ -22,10 +22,10 @@ interface IFdcDVNFeeLib {
     /**
      * @notice Pricing parameters for one destination chain.
      * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the FDC
-     *        attestation fee, operational overhead, and margin. Converted to
-     *        source native at quote time. Must be nonzero: it is the only
-     *        margin over modelled gas cost, and doubles as the marker that
-     *        this destination is configured at all.
+     *        attestation fee, the destination `Relay`'s protocol fee, the
+     *        per-epoch signing-policy relay, and margin. Converted to source
+     *        native at quote time. Must be nonzero: it is the only margin over
+     *        modelled gas cost, and marks the destination as configured.
      */
     struct DstConfig {
         uint128 fixedUsd;
