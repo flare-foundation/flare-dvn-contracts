@@ -3,7 +3,6 @@ pragma solidity ^0.8.27;
 
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
-import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "../../userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
@@ -153,7 +152,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
     }
 
-    /// @inheritdoc ILayerZeroDVN
+    /**
+     * @notice Buys a verification job for one outbound packet. Callable only by
+     *         an allowlisted message library, which is what makes the quote
+     *         binding rather than advisory.
+     * @dev Written out rather than inherited: `ILayerZeroDVN` is a vendored
+     *      interface documented with `//` comments, so inheriting its docs
+     *      resolves to nothing and leaves this absent from devdoc and userdoc.
+     * @param _param The job, whose `dstEid` selects the destination priced.
+     * @param _options Must be empty; no option type is supported.
+     * @return _fee Fee in source-chain native wei, from the fee lib.
+     */
     function assignJob(
         AssignJobParam calldata _param,
         bytes calldata _options
@@ -273,7 +282,19 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
     }
 
-    /// @inheritdoc ILayerZeroDVN
+    /**
+     * @notice Quotes a verification job without buying it. Permissionless, so
+     *         it is also how an OApp discovers whether a route is served: an
+     *         unpriced destination reverts rather than quoting zero.
+     * @dev NatSpec is written out rather than inherited, for the reason given
+     *      on `assignJob`.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _confirmations Requested source confirmations (unused; the fee
+     *        does not vary with them).
+     * @param _sender The source OApp (unused).
+     * @param _options Must be empty; no option type is supported.
+     * @return _fee Fee in source-chain native wei.
+     */
     function getFee(
         uint32 _dstEid,
         uint64 _confirmations,

@@ -132,9 +132,11 @@ interface IFdcDVNFeeLib {
      * @param _confirmations Source-chain confirmations requested for the job
      *        (unused by the current pricing model).
      * @param _sender The source OApp requesting the job (unused).
-     * @param _options DVN options; must be empty. LayerZero routes these per
-     *        DVN index, so a non-empty value means the caller addressed an
-     *        option to this DVN — rejected rather than silently discarded.
+     * @param _options DVN options; must be empty. LayerZero routes these by
+     *        the DVN's *index* in the OApp's config, so a non-empty value means
+     *        an option reached this position - not that it was addressed to this
+     *        DVN by identity. Rejected either way rather than silently
+     *        discarded, since no option type is supported.
      * @return _fee Fee in source-chain native wei.
      */
     function getFee(

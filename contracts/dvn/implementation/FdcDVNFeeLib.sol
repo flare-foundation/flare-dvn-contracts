@@ -145,10 +145,8 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         external view
         returns (uint256 _fee)
     {
-        // Options are routed per DVN index, so a non-empty value was addressed
-        // to this DVN. Reject it as LayerZero's reference fee lib does (it
-        // supports no option type either) rather than charge for an
-        // instruction that would be discarded.
+        // No option type is supported, so reject rather than charge for an
+        // instruction that would be discarded, as LayerZero's own fee lib does.
         require(_options.length == 0, UnsupportedOptions());
 
         uint128 fixedUsd = dstConfigs[_dstEid].fixedUsd;

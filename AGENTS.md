@@ -330,13 +330,16 @@ security-sensitive calls:
 
 - `onlyOwnerWithTimelock`: `addSourceConfig` (adding a source can weaken
   verification), pause-role management, `setTimelockDuration` (max 7 days),
-  and `upgradeToAndCall` on all three contracts. With a nonzero duration the
+  and `upgradeToAndCall` on both contracts. With a nonzero duration the
   owner's call only queues (`CallTimelocked`), anyone executes it after its
   ETA (`executeTimelockedCall`), and the owner can cancel; with duration
   zero it executes immediately. Lowering a nonzero duration itself traverses
   the current timelock.
 - Immediate `onlyOwner`: `removeSourceConfig` (incident lever), message-lib
-  and fee-lib wiring, fee withdrawal, and all pricing setters.
+  and fee-lib wiring, fee withdrawal, all pricing setters, and
+  `transferOwnership` — the two-step accept is its only friction, because
+  `Ownable2StepUpgradeable`'s storage accessor is `private` and a subclass
+  cannot set `_pendingOwner` without reimplementing the two-step.
 - `pause`/`unpause` are immediate and role-gated; only `verifyPacket` is
   pause-guarded (it blocks before the Relay fee is spent; stop the send side
   granularly via `removeMessageLibs`). Production must provision nonzero
@@ -351,9 +354,12 @@ security-sensitive calls:
   configuration must set a nonzero duration explicitly. The tracked testnet
   configs use zero, so upgrades there execute immediately.
 
-Storage in all three implementations must be preserved across upgrades:
+Storage in both implementations must be preserved across upgrades:
 append only to sequential storage, append only within each existing ERC-7201
-namespace schema, and give any new namespaced module a unique derived slot.
+namespace schema, and give any new namespaced module a unique derived slot. The
+rule binds once an implementation is live: the layout was last rewritten in
+`bf36598`, before any deployment, and `test/SequentialStorageLayout.t.sol` now
+pins every slot and offset so a later change has to be deliberate.
 The blocking CI job `validate-upgrade` currently runs the OpenZeppelin
 validator **without a reference build**: it checks present-version hazards
 (constructor/initializer, unsafe operations, UUPS shape) but does not yet
@@ -414,15 +420,15 @@ Listing this DVN as *optional* provides no insulation: `optionalDVNThreshold`
 is consulted only at commit time, never at pricing time, so a 1-of-3-optional
 OApp that could tolerate this DVN being down still cannot send at all. The
 same applies to `UnknownDestination`, `PriceFeedNotSet`,
-`ConfirmationsExceedFdcMax`, `UnsupportedOptions` and a stale USD source.
+`ConfirmationsExceedFdcMax`, `UnsupportedOptions` and `InvalidSrcUsdPrice`.
 Affected OApps can only escape by changing their on-chain send config.
 
 **Never** respond by clearing the DVN's fee lib —
 `setFeeLib(0)` makes the DVN accept jobs quoted at zero. If the USD source
 breaks, quotes do **not** fail safe — the PriceFeed carries no timestamp, so
-a stale price is undetectable on-chain; the temporary mitigation is
-raising the tolerance (`setMaxSrcUsdAgeSeconds`) to accept older proven prices
-while the publisher recovers.
+a stale price is undetectable on-chain. There is no graceful mitigation: the
+only lever is `setPriceFeed(0)`, which halts every quote on the chain, so
+detection has to come from off-chain monitoring of LayerZero's price updater.
 
 ### Trust model
 
@@ -460,7 +466,7 @@ as emitter and therefore trusts that Endpoint's send-library registration
 governance.
 
 **Upgradeability is part of the trust model.** The verifier is a UUPS proxy,
-so verification authenticity trusts the Flare validator set (+
+so verification authenticity trusts Flare's signing-policy voter set (+
 relayer/mirror) **and** governance's ability to replace the verifier logic —
 bounded to a governance-only, publicly-visible upgrade that is delayed
 whenever a nonzero timelock duration is configured. This is a deliberate
@@ -504,8 +510,7 @@ Four facts govern duplicates:
 Managed through Soldeer (`foundry.toml [dependencies]`); imports are
 authoritative for the exact symbols used.
 
-- `flare-periphery` — FDC and Relay interfaces plus the
-  ContractRegistry library
+- `flare-periphery` — FDC and Relay interfaces
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real
   `ReceiveUln302`)
