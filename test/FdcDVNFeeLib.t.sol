@@ -37,9 +37,11 @@ contract FdcDVNFeeLibTest is Test {
     uint32 private constant GAS_PER_BYTE = 12;
     uint128 private constant PRICE_RATIO = 2.96e25;
 
-    // Source native USD price (FLR-like), at the PriceFeed's own 1e20 scale:
-    // $0.015 x 1e20.
-    uint128 private constant SRC_NATIVE_USD = 0.015e20;
+    // Source native USD price at the PriceFeed's own 1e20 scale. $0.0067 is
+    // FLR as read from `nativeTokenPriceUSD()` on Flare's live PriceFeed
+    // (2026-07-29); the gas price and ratio below stay round, since those move
+    // continuously and roundness keeps the worked example legible.
+    uint128 private constant SRC_NATIVE_USD = 0.0067e20;
 
     FdcDVNFeeLib private feeLib;
     MockLayerZeroPriceFeed private priceFeed;
@@ -234,8 +236,8 @@ contract FdcDVNFeeLibTest is Test {
         // Worked example so the formula can't silently drift:
         // verify = (8000*12 + 450000) * 0.25 gwei * 296000 = 40.404e18
         // root   = (5000*12 + 500000) * 0.25 gwei * 296000 = 41.44e18
-        // fixed  = $0.30 / $0.015 = 20 FLR                 = 20e18
-        assertEq(fee, 101.844e18, "worked example drifted");
+        // fixed  = $0.30 / $0.0067 = 44.776119... FLR
+        assertEq(fee, 126620119402985074627, "worked example drifted");
     }
 
     function testGetFeeMakesTwoSeparateEstimates() public {
@@ -368,6 +370,48 @@ contract FdcDVNFeeLibTest is Test {
             _rootRelayFee(),
             "the two destinations should differ by exactly the root relay leg"
         );
+    }
+
+    function testGetFeeRevertZeroVerifyLegOnly() public {
+        // The root-relay leg still quotes; only the verify estimate is zeroed.
+        // Round 5 asserted both directions and the round-6 rewrite kept one.
+        priceFeed.setZeroFeeForGas(VERIFY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroVerifyLegOnlyForFlareDestination() public {
+        // On the Flare branch the root-relay leg is skipped, so the verify
+        // guard is the only gas guard on the path.
+        uint32 flareEid = feeLib.FLARE_EID();
+        feeLib.setDstConfig(flareEid, _config());
+        // No PriceFeed entry for this eid at all: gasPriceInUnit defaults to 0.
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, flareEid)
+        );
+        feeLib.getFee(flareEid, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroPriceRatio() public {
+        // Reachable with a nonzero fee: the OP-stack model prices the L1 leg
+        // from Ethereum's entry while returning the destination's own ratio.
+        // Zeroed on the verify leg only, or the root leg's guard would catch it.
+        priceFeed.setZeroRatioForGas(VERIFY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroRootRelayRatioOnly() public {
+        // The verify leg's ratio is fine; only the root-relay estimate's is zero.
+        priceFeed.setZeroRatioForGas(ROOT_RELAY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
     function testGetFeeRevertZeroRootRelayLegOnly() public {

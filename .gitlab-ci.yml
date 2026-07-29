@@ -237,7 +237,7 @@ coverage:
   # EndpointV2, which cannot build without via_ir; forge coverage disables
   # via_ir, so skip those files to keep accurate (non-IR) coverage
   # instrumentation for the unit suites.
-  - forge coverage --skip FdcVerifierDVNUlnIntegration --skip CommitVerificationGas --report summary --report lcov
+  - forge coverage --skip FdcVerifierDVNUlnIntegration --report summary --report lcov
   # Captures the "% Lines" value from the forge summary "Total" row.
   coverage: '/^\| Total\s+\| (\d+\.\d+)%/'
   artifacts:

@@ -248,8 +248,10 @@ and its presence is what marks a destination configured at all.
   destination transactions are estimated separately because L2-style fee
   models charge per-transaction overhead. An unconfigured destination can
   return a zero fee and price ratio instead of reverting; `getFee` rejects a
-  zero fee, ratio, or denominator (`InvalidGasQuote`), so missing pricing is
-  never quoted as free.
+  zero fee, ratio, or denominator **on each leg** (`InvalidGasQuote`), so
+  missing pricing is never quoted as free. Both are needed: the OP-stack model
+  prices the L1 leg from Ethereum's entry, so it can return a nonzero fee
+  alongside a zero ratio when the destination's own entry was never pushed.
 - The **root-relay leg** covers pushing one FDC Merkle root to the
   destination's mirror `Relay`, dominated by signing-policy signature
   verification and so tracking destination gas price. Skipped for `FLARE_EID`

@@ -160,17 +160,19 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
 
         // Price each transaction separately because L2 fee models charge
         // per-transaction overhead.
-        (uint256 verifyFee, , uint128 ratioDenominator, uint128 srcNativeUsd) =
+        (uint256 verifyFee, uint128 priceRatio, uint128 ratioDenominator, uint128 srcNativeUsd) =
             ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, verifyCallDataSize, verifyGasUnits);
         // An unconfigured PriceFeed entry returns zero instead of reverting, so
-        // fail closed rather than quote the work as free.
-        require(verifyFee != 0 && ratioDenominator != 0, InvalidGasQuote(_dstEid));
+        // fail closed rather than quote the work as free. A zero ratio with a
+        // nonzero fee is reachable: the OP-stack model prices the L1 leg from
+        // Ethereum's entry while returning the destination's own ratio.
+        require(verifyFee != 0 && priceRatio != 0 && ratioDenominator != 0, InvalidGasQuote(_dstEid));
         _fee = verifyFee;
 
         if (_dstEid != FLARE_EID) {
-            (uint256 rootRelayFee, , , ) =
+            (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
                 ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
-            require(rootRelayFee != 0, InvalidGasQuote(_dstEid));
+            require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
             _fee += rootRelayFee;
         }
 

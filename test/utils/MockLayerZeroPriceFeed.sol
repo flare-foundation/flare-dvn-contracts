@@ -26,6 +26,9 @@ contract MockLayerZeroPriceFeed {
     // Forces a zero fee for the estimate whose `_gas` equals this value, so
     // each leg's fail-closed guard can be exercised independently.
     uint256 public zeroFeeForGas;
+    // Same, for the price ratio: the OP-stack model can return a nonzero fee
+    // with a zero ratio, and each leg guards the ratio separately.
+    uint256 public zeroRatioForGas;
 
     function setPrice(uint32 _dstEid, uint128 _priceRatio, uint64 _gasPriceInUnit, uint32 _gasPerByte) external {
         prices[_dstEid % 30_000] = MockPrice(_priceRatio, _gasPriceInUnit, _gasPerByte);
@@ -51,6 +54,10 @@ contract MockLayerZeroPriceFeed {
         zeroFeeForGas = _gas;
     }
 
+    function setZeroRatioForGas(uint256 _gas) external {
+        zeroRatioForGas = _gas;
+    }
+
     function estimateFeeByEid(
         uint32 _dstEid,
         uint256 _callDataSize,
@@ -65,7 +72,9 @@ contract MockLayerZeroPriceFeed {
         if (zeroFeeForGas != 0 && _gas == zeroFeeForGas) {
             fee = 0;
         }
-        uint128 ratio = returnZeroRatio ? 0 : price.priceRatio;
+        uint128 ratio = (returnZeroRatio || (zeroRatioForGas != 0 && _gas == zeroRatioForGas))
+            ? 0
+            : price.priceRatio;
         uint128 denominator = returnZeroDenominator ? 0 : PRICE_RATIO_DENOMINATOR;
         return (fee, ratio, denominator, nativePriceUSD);
     }
