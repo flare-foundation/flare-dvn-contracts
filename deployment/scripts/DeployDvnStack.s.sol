@@ -80,7 +80,7 @@ contract DeployDvnStack is Script {
     )
         internal
     {
-        _validateGovernanceConfig(_config, _networkName);
+        _validateGovernanceConfig(_config, _networkName, _deployer);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _networkName, _deployer);
@@ -94,19 +94,19 @@ contract DeployDvnStack is Script {
     //    only after three proxies are already on chain.
     function _validateGovernanceConfig(
         string memory _config,
-        string memory _networkName
+        string memory _networkName,
+        address _deployer
     )
         internal
     {
-        // Without an owner `_handOver` silently skips the transfer, so the
-        // handover never happens and the deployer keeps immediate control of
-        // every proxy. Recoverable by calling transferOwnership later — the
-        // hazard is that nothing says it was missed.
-        require(
-            vm.parseJsonAddress(_config, ".owner") != address(0) ||
-            keccak256(bytes(_networkName)) == keccak256(bytes("local")),
-            "owner missing: ownership would never be handed over"
-        );
+        // `_handOver` skips the transfer for a zero owner and for one equal to
+        // the deployer alike, so both leave the deployer holding immediate
+        // control of every proxy while the run reports success. `owner` names
+        // the target governance, which a signing key never is.
+        address owner = vm.parseJsonAddress(_config, ".owner");
+        bool isLocal = keccak256(bytes(_networkName)) == keccak256(bytes("local"));
+        require(owner != address(0) || isLocal, "owner missing: ownership would never be handed over");
+        require(owner != _deployer || isLocal, "owner is the deployer: ownership would never be handed over");
         // Warnings, not requires: both are legitimate while bringing a stack
         // up, but neither should reach production unnoticed.
         uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
@@ -211,8 +211,13 @@ contract DeployDvnStack is Script {
             );
             console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
         }
+        // Absent and empty both mean receive-only, and the constructor needs a
+        // concrete array either way, so read it once here rather than twice.
+        address[] memory sendLibs = vm.keyExistsJson(_config, ".sendLibs")
+            ? vm.parseJsonAddressArray(_config, ".sendLibs")
+            : new address[](0);
         // Empty means receive-only: assignJob reverts for every caller.
-        if (_addressArrayEmpty(_config, ".sendLibs")) {
+        if (sendLibs.length == 0) {
             console2.log("WARNING: no send libraries configured - this DVN cannot sell jobs");
         } else {
             // The two fields contradict each other: allowlisting a send library
@@ -234,7 +239,7 @@ contract DeployDvnStack is Script {
             _toUint32(vm.parseJsonUint(_config, ".localEid")),
             _deployer,
             feeLibAddr,
-            vm.parseJsonAddressArray(_config, ".sendLibs")
+            sendLibs
         );
         deployedDvn = FdcVerifierDVN(address(dvnProxy));
     }
@@ -481,9 +486,11 @@ contract DeployDvnStack is Script {
         if (_addr == address(0)) {
             return;
         }
+        // The recorded source file is the proxy's, not the implementation's:
+        // this address is a proxy, and the record exists for verification.
         console2.log(
             string.concat(
-                _deployedHere ? "DEPLOYED: " : "WIRED: ", _name, ", ", _name, ".sol: ", vm.toString(_addr)
+                _deployedHere ? "DEPLOYED: " : "WIRED: ", _name, ", ", _name, "Proxy.sol: ", vm.toString(_addr)
             )
         );
     }
