@@ -157,12 +157,10 @@ contract DeployDvnStack is Script {
     )
         internal
     {
-        if (!vm.keyExistsJson(_config, ".dstConfigs")) {
-            return;
-        }
-        // Before the reuse branch, whose message would otherwise mask this.
+        // Absent and empty are the same state, and `_dstConfigExists` reports
+        // both. Before the reuse branch, whose message would otherwise mask it.
         if (!_dstConfigExists(_config, 0)) {
-            console2.log("WARNING: dstConfigs is empty - no destination can be quoted");
+            console2.log("WARNING: no dstConfigs - no destination can be quoted");
             return;
         }
         // Only a fee lib deployed this run can be configured here (setDstConfig
@@ -216,6 +214,16 @@ contract DeployDvnStack is Script {
         // Empty means receive-only: assignJob reverts for every caller.
         if (_addressArrayEmpty(_config, ".sendLibs")) {
             console2.log("WARNING: no send libraries configured - this DVN cannot sell jobs");
+        } else {
+            // The two fields contradict each other: allowlisting a send library
+            // advertises a send side that cannot price anything, so every
+            // getFee reverts UnknownDestination and no OApp can quote or send.
+            // Declare receive-only with "sendLibs": [] instead.
+            require(
+                _dstConfigExists(_config, 0) ||
+                keccak256(bytes(_networkName)) == keccak256(bytes("local")),
+                "sendLibs set but no dstConfigs: declare receive-only or price a destination"
+            );
         }
 
         dvnImplementation = address(new FdcVerifierDVN());

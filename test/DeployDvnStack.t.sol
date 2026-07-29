@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
+import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {PartialFeeLibStub} from "./utils/PartialFeeLibStub.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
@@ -231,6 +232,15 @@ contract DeployDvnStackTest is Test {
         );
     }
 
+    // Declares receive-only, the honest shape for a config that prices nothing.
+    function _receiveOnly(string memory _json) internal pure returns (string memory) {
+        return vm.replace(
+            _json,
+            string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"]"),
+            "\"sendLibs\":[]"
+        );
+    }
+
     function _relayForStack() internal returns (MockRelay relay) {
         vm.warp(1_000_000);
         relay = new MockRelay();
@@ -269,11 +279,59 @@ contract DeployDvnStackTest is Test {
         assertEq(dvn.pendingOwner(), GOV, "DVN governance not nominated");
     }
 
+    function testAbsentDstConfigsBehavesLikeEmpty() public {
+        // Every tracked config omits the key rather than setting [], and the
+        // absent path used to return before the warning. Both must reach the
+        // same state: the stack comes up with nothing priced.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            ""
+        );
+        harness.runWith(_receiveOnly(json), "unit", address(harness));
+
+        FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
+        assertTrue(address(feeLib) != address(0), "fee lib should still deploy");
+        assertEq(feeLib.dstConfigs(40161), 0, "no destination should be priced");
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(40161))
+        );
+        feeLib.getFee(40161, 2, address(0), "");
+    }
+
+    function testSendLibsWithoutDstConfigsReverts() public {
+        // The shape all three non-base configs ship: a send library allowlisted
+        // while nothing is priced, so every getFee reverts UnknownDestination
+        // and no OApp can quote or send. Contradictory, not merely incomplete.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            ""
+        );
+        vm.expectRevert(
+            bytes("sendLibs set but no dstConfigs: declare receive-only or price a destination")
+        );
+        harness.runWith(json, "unit", address(harness));
+    }
+
+    function testSendLibsWithoutDstConfigsAllowedOnLocal() public {
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            ""
+        );
+        harness.runWith(json, "local", address(harness));
+        assertTrue(address(harness.getDeployedDvn()) != address(0), "should deploy on local");
+    }
+
     function testDstConfigsDeclaredButEmptyIsAllowed() public {
         // Same status as empty pause-role sets: a placeholder, not an error.
         // The stack comes up receive-only and every quote fails closed.
         MockRelay relay = _relayForStack();
-        harness.runWith(_stackConfig(address(relay), "[]"), "unit", address(harness));
+        harness.runWith(_receiveOnly(_stackConfig(address(relay), "[]")), "unit", address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
@@ -300,7 +358,7 @@ contract DeployDvnStackTest is Test {
             "\"dstConfigs\":[]",
             "}"
         );
-        second.runWith(json, "unit", address(second));
+        second.runWith(_receiveOnly(json), "unit", address(second));
 
         assertEq(second.getWiredFeeLibAddr(), address(existingFeeLib), "reused fee lib not wired");
         assertEq(existingFeeLib.dstConfigs(40161), 0.3e18, "reused fee lib's config was disturbed");
@@ -335,7 +393,7 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
-        second.runWith(json, "unit", address(second));
+        second.runWith(_receiveOnly(json), "unit", address(second));
 
         assertEq(second.getWiredFeeLibAddr(), existingFeeLib, "fee lib not wired");
         assertEq(address(second.getDeployedDvn().feeLib()), existingFeeLib, "DVN not wired to reused fee lib");
@@ -405,7 +463,7 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
-        second.runWith(json, "unit", address(second));
+        second.runWith(_receiveOnly(json), "unit", address(second));
 
         (address feeLibImpl, address dvnImpl) = second.getImplementations();
         assertEq(feeLibImpl, address(0), "fee lib was reused, not deployed");
