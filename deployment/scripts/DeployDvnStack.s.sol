@@ -46,9 +46,6 @@ contract DeployDvnStack is Script {
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
 
-    /// @notice Reverts unless a bytes32 JSON feed id is a zero-padded bytes21.
-    error InvalidFeedIdPadding(bytes32 value);
-
     // `_expectedNetwork` is the deployer's intent; the chain id behind
     // --rpc-url picks the config. A mismatch means the wrong RPC URL.
     function run(string calldata _expectedNetwork) external {
@@ -533,13 +530,4 @@ contract DeployDvnStack is Script {
         return uint128(_value);
     }
 
-    function _toBytes21(
-        bytes32 _value
-    )
-        internal pure
-        returns (bytes21)
-    {
-        require(uint256(_value) % (1 << 88) == 0, InvalidFeedIdPadding(_value));
-        return bytes21(_value);
-    }
 }

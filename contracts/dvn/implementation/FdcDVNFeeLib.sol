@@ -20,8 +20,6 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
  *      path (immediate while the duration is zero).
  */
 contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
-    uint256 public constant BPS_DENOMINATOR = 10000;
-
     // Caps `10 ** decimals` and rejects mistyped values; covers realistic
     // native tokens.
     uint8 public constant MAX_NATIVE_DECIMALS = 36;

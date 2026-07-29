@@ -58,9 +58,6 @@ contract DeployHarness is DeployDvnStack {
         return _toUint128(_value);
     }
 
-    function toBytes21(bytes32 _value) external pure returns (bytes21) {
-        return _toBytes21(_value);
-    }
 }
 
 contract DeployDvnStackTest is Test {
@@ -136,21 +133,6 @@ contract DeployDvnStackTest is Test {
             )
         );
         harness.toUint128(uint256(type(uint128).max) + 1);
-    }
-
-    function testToBytes21AcceptsPaddedFeedId() public view {
-        // FLR/USD, zero-padded to bytes32.
-        bytes32 padded = 0x01464c522f555344000000000000000000000000000000000000000000000000;
-        assertEq(harness.toBytes21(padded), bytes21(padded));
-    }
-
-    function testToBytes21RevertsOnDirtyPadding() public {
-        // A nonzero byte in the low 11 bytes means the id was mistyped.
-        bytes32 dirty = 0x01464c522f555344000000000000000000000000000000000000000000000001;
-        vm.expectRevert(
-            abi.encodeWithSelector(DeployDvnStack.InvalidFeedIdPadding.selector, dirty)
-        );
-        harness.toBytes21(dirty);
     }
 
     function testArrayElementSentinel() public view {
@@ -236,7 +218,6 @@ contract DeployDvnStackTest is Test {
     function _relayForStack() internal returns (MockRelay relay) {
         vm.warp(1_000_000);
         relay = new MockRelay();
-        relay.setSchedule(100_000, 90);
     }
 
     function testFullStackDeployment() public {

@@ -27,10 +27,7 @@ contract MockRelay {
     address public reenterTarget;
     bytes public reenterData;
 
-    // Round schedule served by `stateData` (the store reads it at
     // initialization).
-    uint32 public firstVotingRoundStartTs;
-    uint8 public votingEpochDurationSeconds;
 
     // Everything the last `verify` call received, so tests can assert the
     // exact tuple forwarded to the Relay (protocol id, round, leaf, proof,
@@ -77,16 +74,6 @@ contract MockRelay {
         external
     {
         verifyShouldRevert = _r;
-    }
-
-    function setSchedule(
-        uint32 _firstVotingRoundStartTs,
-        uint8 _votingEpochDurationSeconds
-    )
-        external
-    {
-        firstVotingRoundStartTs = _firstVotingRoundStartTs;
-        votingEpochDurationSeconds = _votingEpochDurationSeconds;
     }
 
     function setReenter(
@@ -153,22 +140,4 @@ contract MockRelay {
         return finalizedByProtocolRound[_protocolId][_votingRound];
     }
 
-    function stateData()
-        external view
-        returns (
-            uint8,
-            uint32,
-            uint8,
-            uint32,
-            uint16,
-            uint16,
-            uint32,
-            bool,
-            uint32,
-            bool,
-            uint32
-        )
-    {
-        return (0, firstVotingRoundStartTs, votingEpochDurationSeconds, 0, 0, 0, 0, false, 0, false, 0);
-    }
 }

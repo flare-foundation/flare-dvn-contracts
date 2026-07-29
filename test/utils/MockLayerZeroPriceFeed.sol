@@ -17,8 +17,7 @@ contract MockLayerZeroPriceFeed {
 
     mapping(uint32 eid => MockPrice) public prices;
     uint128 public nativePriceUSD;
-    // Forces zeroed return values to exercise the fee lib's fail-closed guards.
-    bool public returnZeroRatio;
+    // Forces a zeroed denominator to exercise the fee lib's fail-closed guard.
     bool public returnZeroDenominator;
     // Flat fee added to every estimate; distinguishes the required two
     // per-transaction estimates from one collapsed aggregate estimate.
@@ -36,10 +35,6 @@ contract MockLayerZeroPriceFeed {
 
     function setNativePriceUSD(uint128 _usd) external {
         nativePriceUSD = _usd;
-    }
-
-    function setReturnZeroRatio(bool _zero) external {
-        returnZeroRatio = _zero;
     }
 
     function setReturnZeroDenominator(bool _zero) external {
@@ -72,9 +67,7 @@ contract MockLayerZeroPriceFeed {
         if (zeroFeeForGas != 0 && _gas == zeroFeeForGas) {
             fee = 0;
         }
-        uint128 ratio = (returnZeroRatio || (zeroRatioForGas != 0 && _gas == zeroRatioForGas))
-            ? 0
-            : price.priceRatio;
+        uint128 ratio = (zeroRatioForGas != 0 && _gas == zeroRatioForGas) ? 0 : price.priceRatio;
         uint128 denominator = returnZeroDenominator ? 0 : PRICE_RATIO_DENOMINATOR;
         return (fee, ratio, denominator, nativePriceUSD);
     }
