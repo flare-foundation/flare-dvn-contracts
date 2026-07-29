@@ -37,10 +37,7 @@ contract FdcDVNFeeLibTest is Test {
     uint32 private constant GAS_PER_BYTE = 12;
     uint128 private constant PRICE_RATIO = 2.96e25;
 
-    // Source native USD price at the PriceFeed's own 1e20 scale. $0.0067 is
-    // FLR as read from `nativeTokenPriceUSD()` on Flare's live PriceFeed
-    // (2026-07-29); the gas price and ratio below stay round, since those move
-    // continuously and roundness keeps the worked example legible.
+    // Source native USD price at the PriceFeed's own 1e20 scale.
     uint128 private constant SRC_NATIVE_USD = 0.0067e20;
 
     FdcDVNFeeLib private feeLib;
