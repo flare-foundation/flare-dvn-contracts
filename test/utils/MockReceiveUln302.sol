@@ -6,11 +6,17 @@ pragma solidity ^0.8.27;
  * @notice Records the arguments of the last `verify` call so DVN tests can
  *         assert what was forwarded to LayerZero's `ReceiveUln302`.
  */
+import {UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+
 contract MockReceiveUln302 {
     struct Verification {
         bool submitted;
         uint64 confirmations;
     }
+
+    // Default ULN confirmations served to the deploy script's onboarding
+    // check; zero until set, matching an unconfigured pathway.
+    uint64 public defaultConfirmations;
 
     bytes public lastHeader;
     bytes32 public lastPayloadHash;
@@ -20,6 +26,10 @@ contract MockReceiveUln302 {
     // Mirrors ReceiveUlnBase.hashLookup so needsVerification can be exercised.
     mapping(bytes32 headerHash => mapping(bytes32 payloadHash => mapping(address dvn => Verification)))
         public hashLookup;
+
+    function setDefaultConfirmations(uint64 _confirmations) external {
+        defaultConfirmations = _confirmations;
+    }
 
     function verify(
         bytes calldata _header,
@@ -45,5 +55,10 @@ contract MockReceiveUln302 {
         external
     {
         delete hashLookup[_headerHash][_payloadHash][_dvn];
+    }
+
+    /// @dev Only `confirmations` is meaningful; the rest stays zeroed.
+    function getUlnConfig(address, uint32) external view returns (UlnConfig memory config) {
+        config.confirmations = defaultConfirmations;
     }
 }

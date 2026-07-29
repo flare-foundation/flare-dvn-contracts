@@ -6,6 +6,8 @@ import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
+import {PartialFeeLibStub} from "./utils/PartialFeeLibStub.sol";
+import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
@@ -32,6 +34,20 @@ contract DeployHarness is DeployDvnStack {
 
     function getWiredFeeLibAddr() external view returns (address) {
         return feeLibAddr;
+    }
+
+    function network() external view returns (string memory) {
+        return _network();
+    }
+
+    function validateFeeLib(address _feeLib) external view {
+        _validateFeeLib(_feeLib);
+    }
+
+    function checkDefaultUlnConfirmations(address _receiveUln302, uint32 _srcEid, uint16 _required)
+        external view
+    {
+        _checkDefaultUlnConfirmations(_receiveUln302, _srcEid, _required);
     }
 
     function getImplementations() external view returns (address, address) {
@@ -411,6 +427,112 @@ contract DeployDvnStackTest is Test {
         assertTrue(address(dvn) != address(0), "DVN should still deploy");
         assertEq(dvn.getMessageLibs().length, 0, "no message lib should be allowlisted");
         assertFalse(dvn.isMessageLib(SEND_LIB), "send lib must not be allowlisted");
+    }
+
+    function testMissingFeeLibRevertsOffLocal() public {
+        // Without the gate the DVN deploys with feeLib == address(0), and
+        // _quote returns 0, so every OApp job is quoted at 0 wei.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat(
+                "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
+                "\"srcNativeDecimals\":18,",
+                "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},"
+            ),
+            ""
+        );
+        vm.expectRevert(bytes("feeLib missing: a DVN without a fee lib quotes jobs at zero"));
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed with no fee lib");
+    }
+
+    function testMissingFeeLibAllowedOnLocal() public {
+        // The local dev chain is the one place quoting at zero is acceptable.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat(
+                "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
+                "\"srcNativeDecimals\":18,",
+                "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},"
+            ),
+            ""
+        );
+        harness.runWith(json, "local", address(harness));
+
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        assertTrue(address(dvn) != address(0), "DVN should still deploy on local");
+        assertEq(address(dvn.feeLib()), address(0), "fee lib should be unset");
+    }
+
+    // ── _network(): the chain-id map ─────────────────────────────────────────
+
+    function testNetworkMapsEverySupportedChainId() public {
+        // Only the sepolia branch was exercised, so a wrong mapping would load
+        // another chain's config: its relay, receiveUln302 and localEid.
+        vm.chainId(114);
+        assertEq(harness.network(), "coston2");
+        vm.chainId(11155111);
+        assertEq(harness.network(), "sepolia");
+        vm.chainId(84532);
+        assertEq(harness.network(), "base-sepolia");
+        vm.chainId(31337);
+        assertEq(harness.network(), "local");
+    }
+
+    function testNetworkRevertsOnUnsupportedChainId() public {
+        // Resolving to a name instead would also disable the zero-owner and
+        // missing-feeLib gates, both of which exempt "local".
+        vm.chainId(999);
+        vm.expectRevert(bytes("Unsupported chain id: 999"));
+        harness.network();
+    }
+
+    // ── _validateFeeLib(): the reuse gates ───────────────────────────────────
+
+    function testValidateFeeLibRejectsUninitializedDecimals() public {
+        // Gas inputs present so only the decimals require can fire; a bare
+        // implementation has both zero and would be caught by either.
+        address stub = address(new PartialFeeLibStub(0, 450_000));
+        vm.expectRevert(bytes("feeLib.address not initialized"));
+        harness.validateFeeLib(stub);
+    }
+
+    function testValidateFeeLibRejectsMissingGasInputs() public {
+        // The mirror: decimals set, gas inputs absent. Reusing this would wire
+        // a fee lib whose every getFee reverts, then hand over governance
+        // reporting success.
+        address stub = address(new PartialFeeLibStub(18, 0));
+        vm.expectRevert(bytes("feeLib.address not initialized"));
+        harness.validateFeeLib(stub);
+    }
+
+    function testValidateFeeLibAcceptsAnInitializedOne() public {
+        // Both present: the gates must not reject a healthy reuse target.
+        harness.validateFeeLib(address(new PartialFeeLibStub(18, 450_000)));
+    }
+
+    // ── _checkDefaultUlnConfirmations() ──────────────────────────────────────
+
+    function testUlnConfirmationsCheckSkipsCodelessReceiveUln() public {
+        // Every other deploy test uses a code-less receiveUln302, so this is
+        // the path they all take and the only one previously executed.
+        harness.checkDefaultUlnConfirmations(address(0xBEEF), 40161, 2);
+    }
+
+    function testUlnConfirmationsCheckRunsAgainstALiveUln() public {
+        // With code present the try/getUlnConfig path executes. Both the
+        // below-default and at-or-above cases must complete; the warning
+        // itself is console output, so only execution is asserted here.
+        MockReceiveUln302 uln = new MockReceiveUln302();
+        uln.setDefaultConfirmations(15);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 2);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 15);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 20);
     }
 
     function testNetworkArgMismatchReverts() public {
