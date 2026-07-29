@@ -201,8 +201,11 @@ interface. Tests reference errors through the interface, e.g.
    returned log with matching index, transaction status is success, and the
    log is not removed.
 4. Confirms the single event is `PacketSent`.
-5. Decodes the LayerZero packet header (PacketV1Codec layout) and checks
-   packet version and that the destination EID is this chain (`localEid`).
+5. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
+   from calldata, and checks the packet version and that the destination EID
+   is this chain (`localEid`). Using their library rather than replicating the
+   offsets keeps one definition of the wire format — the same one
+   `ReceiveUln302` parses the header with.
 6. Loads the `SourceConfig` for the header's source EID (must be configured)
    and checks the attestation source id, that the requested confirmations
    meet the config's floor (stronger proofs are accepted), and the

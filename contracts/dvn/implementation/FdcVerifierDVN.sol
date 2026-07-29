@@ -7,6 +7,7 @@ import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/i
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "../../userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
+import {PacketV1Codec} from "@layerzerolabs/lz-evm-protocol-v2/contracts/messagelib/libs/PacketV1Codec.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
@@ -27,23 +28,11 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
-
-    // Decoded LayerZero packet header; memory-only, so field order follows the
-    // wire layout rather than storage packing.
-    // solhint-disable-next-line gas-struct-packing
-    struct PacketHeader {
-        uint8 version;
-        uint64 nonce;
-        uint32 srcEid;
-        bytes32 sender;
-        uint32 dstEid;
-        bytes32 receiver;
-    }
+    using PacketV1Codec for bytes;
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
     bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
     bytes32 public constant PACKET_SENT_SIG = keccak256("PacketSent(bytes,bytes,address)");
-    uint256 public constant PACKET_HEADER_LENGTH = 81;
     uint256 public constant PACKET_MIN_LENGTH = 113;
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
@@ -123,12 +112,13 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
         IEVMTransaction.Event calldata packetSent = _findPacketSent(_proof.data.responseBody.events);
 
-        (bytes memory encodedPayload, , ) = abi.decode(packetSent.data, (bytes, bytes, address));
-        (bytes memory packetHeader, bytes32 payloadHash) = _splitPacket(encodedPayload);
-        PacketHeader memory decodedHeader = _decodePacketHeader(packetHeader);
+        bytes calldata packet = _packetFromEventData(packetSent.data);
+        bytes32 payloadHash = packet.payloadHash();
+        _validatePacketHeader(packet);
 
-        SourceConfig memory config = sourceConfigs[decodedHeader.srcEid];
-        require(config.fdcSourceId != bytes32(0), SourceNotConfigured(decodedHeader.srcEid));
+        // not written to locals to avoid stack-too-deep
+        SourceConfig memory config = sourceConfigs[packet.srcEid()];
+        require(config.fdcSourceId != bytes32(0), SourceNotConfigured(packet.srcEid()));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
         // FDC proves at least the requested confirmation count. Treat the
         // config as a floor and forward the proven value, serving OApps that
@@ -144,7 +134,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // a new or stronger vote. commitVerification clears it, allowing
         // legitimate re-verification (e.g. nilify recovery). Redundant
         // submissions revert atomically, including the Relay fee.
-        bytes32 headerHash = keccak256(packetHeader);
+        bytes32 headerHash = keccak256(packet.header());
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
             payloadHash,
@@ -153,21 +143,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(!submitted || provenConfirmations > storedConfirmations, AlreadyVerified(storedConfirmations));
 
         IReceiveUlnE2(receiveUln302).verify(
-            packetHeader,
+            packet.header(),
             payloadHash,
             uint64(provenConfirmations)
         );
 
-        emit Verified(
-            keccak256(abi.encode(headerHash, payloadHash)),
-            _proof.data.votingRound,
-            decodedHeader.receiver,
-            decodedHeader.srcEid,
-            decodedHeader.dstEid,
-            decodedHeader.sender,
-            decodedHeader.nonce,
-            payloadHash
-        );
+        _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
     }
 
     /// @inheritdoc ILayerZeroDVN
@@ -375,6 +356,27 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         }
     }
 
+    // separate function to avoid stack-too-deep in coverage
+    function _emitVerified(
+        bytes calldata _packet,
+        uint64 _votingRound,
+        bytes32 _headerHash,
+        bytes32 _payloadHash
+    )
+        internal
+    {
+        emit Verified(
+            keccak256(abi.encode(_headerHash, _payloadHash)),
+            _votingRound,
+            _packet.receiver(),
+            _packet.srcEid(),
+            _packet.dstEid(),
+            _packet.sender(),
+            _packet.nonce(),
+            _payloadHash
+        );
+    }
+
     // Pricing is delegated so the model can evolve without redeploying the
     // DVN. While no fee lib is configured, jobs are accepted and quoted at
     // zero.
@@ -400,26 +402,30 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         return lib.getFee(_dstEid, _confirmations, _sender, _options);
     }
 
-    function _decodePacketHeader(
-        bytes memory _packetHeader
+    function _validatePacketHeader(
+        bytes calldata _packet
     )
         internal view
-        returns (PacketHeader memory _decoded)
     {
-        // Unreachable defence in depth: the only caller passes the buffer
-        // `_splitPacket` allocates, which is always exactly
-        // PACKET_HEADER_LENGTH. Kept so the offset reads below cannot become
-        // unchecked if a future caller appears.
-        require(_packetHeader.length == PACKET_HEADER_LENGTH, PacketTooShort(_packetHeader.length));
-        _decoded.version = uint8(_packetHeader[0]);
-        _decoded.nonce = _readUint64(_packetHeader, 1);
-        _decoded.srcEid = _readUint32(_packetHeader, 9);
-        _decoded.sender = _readBytes32(_packetHeader, 13);
-        _decoded.dstEid = _readUint32(_packetHeader, 45);
-        _decoded.receiver = _readBytes32(_packetHeader, 49);
+        require(_packet.version() == PACKET_VERSION, WrongPacketVersion(_packet.version()));
+        require(_packet.dstEid() == localEid, WrongPacketDestinationEid(_packet.dstEid()));
+    }
 
-        require(_decoded.version == PACKET_VERSION, WrongPacketVersion(_decoded.version));
-        require(_decoded.dstEid == localEid, WrongPacketDestinationEid(_decoded.dstEid));
+    // `PacketSent(bytes encodedPayload, bytes options, address sendLibrary)`
+    // has no indexed parameters, so the log data is the ABI tuple. Slicing out
+    // the first member keeps the packet in calldata, which PacketV1Codec and
+    // `IReceiveUlnE2.verify` both take; abi.decode would copy it to memory.
+    // Every slice below is bounds-checked, so a malformed envelope reverts.
+    function _packetFromEventData(
+        bytes calldata _data
+    )
+        internal pure
+        returns (bytes calldata)
+    {
+        uint256 offset = uint256(bytes32(_data[0:32]));
+        uint256 length = uint256(bytes32(_data[offset:offset + 32]));
+        require(length >= PACKET_MIN_LENGTH, PacketTooShort(length));
+        return _data[offset + 32:offset + 32 + length];
     }
 
     function _validateResponseShape(
@@ -460,74 +466,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             PacketSentLogMissing()
         );
         return _events[0];
-    }
-
-    function _splitPacket(
-        bytes memory _encodedPayload
-    )
-        internal pure
-        returns (bytes memory _header, bytes32 _payloadHash)
-    {
-        require(_encodedPayload.length >= PACKET_MIN_LENGTH, PacketTooShort(_encodedPayload.length));
-        _header = new bytes(PACKET_HEADER_LENGTH);
-        // Cancun MCOPY copies the exact 81-byte header without over-copy.
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            mcopy(add(_header, 0x20), add(_encodedPayload, 0x20), PACKET_HEADER_LENGTH)
-        }
-
-        // Hash the tail in place to avoid a size-dependent allocation and
-        // copy; the PACKET_MIN_LENGTH check makes the subtraction safe.
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            let payloadLength := mload(_encodedPayload)
-            _payloadHash := keccak256(
-                add(_encodedPayload, add(0x20, PACKET_HEADER_LENGTH)),
-                sub(payloadLength, PACKET_HEADER_LENGTH)
-            )
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readUint64(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (uint64 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := shr(192, mload(add(add(_data, 0x20), _offset)))
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readUint32(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (uint32 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := shr(224, mload(add(add(_data, 0x20), _offset)))
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readBytes32(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (bytes32 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := mload(add(add(_data, 0x20), _offset))
-        }
     }
 
 }
