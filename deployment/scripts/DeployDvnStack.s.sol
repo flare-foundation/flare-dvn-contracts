@@ -17,6 +17,9 @@ import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableW
 /**
  * Deploys one chain's stack from `deployment/chain-config/<network>.json`:
  *
+ *   0. Governance pre-flight, before anything is deployed: a config that
+ *      could never hand ownership over is rejected outside `local`, unless it
+ *      declares `keepDeployerAsOwner`.
  *   1. Optional fee lib, or `feeLib.address`.
  *   2. Destination configs for a newly deployed fee lib.
  *   3. DVN wired to the fee and send libraries.
@@ -49,9 +52,8 @@ contract DeployDvnStack is Script {
     // `_expectedNetwork` is the deployer's intent; the chain id behind
     // --rpc-url picks the config. A mismatch means the wrong RPC URL.
     function run(string calldata _expectedNetwork) external {
-        // Whatever forge signs with: --private-key, --account, --ledger or
-        // the default sender. Deriving it from a raw environment key instead
-        // would rule out the keystore and hardware-wallet paths.
+        // Whatever forge signs with: --private-key, --account, --ledger or the
+        // default sender, so the keystore and hardware-wallet paths both work.
         address deployer = msg.sender;
 
         string memory network = _network();
@@ -100,17 +102,26 @@ contract DeployDvnStack is Script {
         internal
     {
         // `_handOver` skips the transfer for a zero owner and for one equal to
-        // the deployer alike, so both leave the deployer holding immediate
-        // control of every proxy while the run reports success. `owner` names
-        // the target governance, which a signing key never is.
+        // the deployer alike, leaving the deployer holding immediate control of
+        // every proxy. Legitimate where the deploying key *is* governance, but
+        // it has to be declared rather than inferred from an unfilled field.
         address owner = vm.parseJsonAddress(_config, ".owner");
         bool isLocal = keccak256(bytes(_networkName)) == keccak256(bytes("local"));
-        require(owner != address(0) || isLocal, "owner missing: ownership would never be handed over");
-        require(owner != _deployer || isLocal, "owner is the deployer: ownership would never be handed over");
-        // Warnings, not requires: both are legitimate while bringing a stack
-        // up, but neither should reach production unnoticed.
+        if (_keepDeployerAsOwner(_config)) {
+            // Otherwise the flag lies: _handOver would hand over anyway.
+            require(
+                owner == address(0) || owner == _deployer,
+                "keepDeployerAsOwner set but owner names someone else"
+            );
+            console2.log("WARNING: keepDeployerAsOwner - the deployer keeps immediate control of every proxy");
+        } else {
+            require(owner != address(0) || isLocal, "owner missing: set it, or declare keepDeployerAsOwner");
+            require(owner != _deployer || isLocal, "owner is the deployer: declare keepDeployerAsOwner instead");
+        }
         uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
         require(timelockDurationSeconds <= MAX_TIMELOCK_DURATION_SECONDS, "timelockDurationSeconds exceeds 7 days");
+        // Warnings, not requires: both are legitimate while bringing a stack
+        // up, but neither should reach production unnoticed.
         if (timelockDurationSeconds == 0) {
             console2.log("WARNING: timelockDurationSeconds is 0 - every owner call executes immediately");
         }
@@ -211,12 +222,11 @@ contract DeployDvnStack is Script {
             );
             console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
         }
-        // Absent and empty both mean receive-only, and the constructor needs a
-        // concrete array either way, so read it once here rather than twice.
+        // Absent and empty both mean receive-only (assignJob then reverts for
+        // every caller), and the constructor needs a concrete array either way.
         address[] memory sendLibs = vm.keyExistsJson(_config, ".sendLibs")
             ? vm.parseJsonAddressArray(_config, ".sendLibs")
             : new address[](0);
-        // Empty means receive-only: assignJob reverts for every caller.
         if (sendLibs.length == 0) {
             console2.log("WARNING: no send libraries configured - this DVN cannot sell jobs");
         } else {
@@ -338,22 +348,29 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // A reused fee lib must exist and be initialized — a non-contract or
-    // uninitialized address fails here, not at first quote. A
-    // coincidentally-initialized wrong address is not caught; the address is a
-    // reviewed governance parameter.
+    // A reused fee lib must exist and be initialized, failing here rather than
+    // at first quote. A wrong but initialized address is not caught.
     function _validateFeeLib(
         address _feeLib
     )
         internal view
     {
         require(_feeLib.code.length > 0, "feeLib.address has no code");
-        // decimals and the gas inputs are set at init and never zeroed, so they
-        // are reliable "initialized" proxies. priceFeed is intentionally NOT
-        // checked: zero is the valid fail-closed incident state
-        // (setPriceFeed(0)), not an uninitialized fee lib.
+        // Decimals and gas inputs are set at init and never zeroed. priceFeed is
+        // not checked: zero is the fail-closed incident state, not uninitialized.
         require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
         require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "feeLib.address not initialized");
+    }
+
+    // Absent reads false: a config must opt in to keeping the deployer as owner.
+    function _keepDeployerAsOwner(
+        string memory _config
+    )
+        internal view
+        returns (bool)
+    {
+        return vm.keyExistsJson(_config, ".keepDeployerAsOwner")
+            && vm.parseJsonBool(_config, ".keepDeployerAsOwner");
     }
 
     // True when the key is absent or holds an empty array; both mean "no roles".

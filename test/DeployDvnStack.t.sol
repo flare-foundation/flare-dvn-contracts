@@ -232,6 +232,21 @@ contract DeployDvnStackTest is Test {
         );
     }
 
+    // Declares the deployer as final owner, with `owner` set to `_owner`.
+    function _keepDeployerAsOwner(
+        string memory _json,
+        address _owner
+    )
+        internal pure
+        returns (string memory)
+    {
+        return vm.replace(
+            _json,
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(_owner), "\",\"keepDeployerAsOwner\":true,")
+        );
+    }
+
     // Declares receive-only, the honest shape for a config that prices nothing.
     function _receiveOnly(string memory _json) internal pure returns (string memory) {
         return vm.replace(
@@ -430,7 +445,7 @@ contract DeployDvnStackTest is Test {
             string.concat("\"owner\":\"", vm.toString(GOV), "\""),
             string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
         );
-        vm.expectRevert(bytes("owner missing: ownership would never be handed over"));
+        vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
         harness.runWith(json, "unit", address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed despite a bad config");
@@ -446,7 +461,63 @@ contract DeployDvnStackTest is Test {
             string.concat("\"owner\":\"", vm.toString(GOV), "\""),
             string.concat("\"owner\":\"", vm.toString(address(harness)), "\"")
         );
-        vm.expectRevert(bytes("owner is the deployer: ownership would never be handed over"));
+        vm.expectRevert(bytes("owner is the deployer: declare keepDeployerAsOwner instead"));
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testKeepDeployerAsOwnerAllowsZeroOwnerOffLocal() public {
+        // The posture a testnet wants: no governance address exists yet and the
+        // deploying key is governance. Declared, so it deploys and warns.
+        MockRelay relay = _relayForStack();
+        string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(0));
+
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
+        assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
+    }
+
+    function testKeepDeployerAsOwnerAllowsOwnerEqualToDeployer() public {
+        // The same intent spelled the other way: `owner` names the deploying
+        // key rather than being left unfilled.
+        MockRelay relay = _relayForStack();
+        string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(harness));
+
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
+        assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
+    }
+
+    function testKeepDeployerAsOwnerSetFalseStillRequiresAnOwner() public {
+        // Present-and-false must read as "not declared". Testing the key's
+        // presence alone would let an explicit `false` open the gate.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(address(0)), "\",\"keepDeployerAsOwner\":false,")
+        );
+
+        vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testKeepDeployerAsOwnerRejectsAThirdPartyOwner() public {
+        // Contradiction: the flag says the deployer keeps control while `owner`
+        // names governance, and _handOver would nominate it regardless.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\",\"keepDeployerAsOwner\":true,")
+        );
+
+        vm.expectRevert(bytes("keepDeployerAsOwner set but owner names someone else"));
         harness.runWith(json, "unit", address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
