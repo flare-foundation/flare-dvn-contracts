@@ -247,6 +247,16 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts when the proven `PacketSent` data does not begin at the
+     *         offset Solidity's encoder emits, i.e. the envelope was crafted
+     *         rather than encoded.
+     * @param offset The observed offset of the first tuple member.
+     */
+    error MalformedPacketSentData(
+        uint256 offset
+    );
+
+    /**
      * @notice Reverts when a source config's required confirmations is zero.
      */
     error InvalidConfirmations();

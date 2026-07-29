@@ -1505,6 +1505,27 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertCraftedEnvelopeOffset() public {
+        // A hand-built PacketSent envelope whose head word points past the
+        // canonical three words. Bounds checks accept it - the slice is in
+        // range - so without the offset pin the DVN would hash and vote on a
+        // byte range the encoder never produced. Pins the offset, not the
+        // bounds.
+        IEVMTransaction.Proof memory proof = _proofWithPayload(
+            _encodedPayload(_defaultHeader(), GUID, _message())
+        );
+        bytes memory good = proof.data.responseBody.events[0].data;
+        // Shift the first member's offset one word forward and pad so the
+        // relocated length/payload still land inside the buffer.
+        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x80)), good);
+        proof.data.responseBody.events[0].data = crafted;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.MalformedPacketSentData.selector, 0x80)
+        );
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongPacketVersion() public {
         bytes memory header = _header(2, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(

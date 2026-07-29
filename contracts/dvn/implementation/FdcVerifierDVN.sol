@@ -34,6 +34,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
     bytes32 public constant PACKET_SENT_SIG = keccak256("PacketSent(bytes,bytes,address)");
     uint256 public constant PACKET_MIN_LENGTH = 113;
+
+    // `PacketSent`'s ABI head is three words, so the first member always
+    // starts here. Any other value is a crafted envelope, not an encoding.
+    uint256 public constant PACKET_SENT_DATA_OFFSET = 0x60;
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
@@ -409,11 +413,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(_packet.dstEid() == localEid, WrongPacketDestinationEid(_packet.dstEid()));
     }
 
-    // `PacketSent(bytes encodedPayload, bytes options, address sendLibrary)`
-    // has no indexed parameters, so the log data is the ABI tuple. Slicing out
-    // the first member keeps the packet in calldata, which PacketV1Codec and
-    // `IReceiveUlnE2.verify` both take; abi.decode would copy it to memory.
-    // Every slice below is bounds-checked, so a malformed envelope reverts.
+    // Slices the packet out of the log's ABI tuple, keeping it in calldata for
+    // PacketV1Codec and verify(); abi.decode would copy to memory. The offset
+    // is pinned because an in-bounds crafted one would select other bytes
+    // rather than revert.
     function _packetFromEventData(
         bytes calldata _data
     )
@@ -421,6 +424,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         returns (bytes calldata)
     {
         uint256 offset = uint256(bytes32(_data[0:32]));
+        require(offset == PACKET_SENT_DATA_OFFSET, MalformedPacketSentData(offset));
         uint256 length = uint256(bytes32(_data[offset:offset + 32]));
         require(length >= PACKET_MIN_LENGTH, PacketTooShort(length));
         return _data[offset + 32:offset + 32 + length];
