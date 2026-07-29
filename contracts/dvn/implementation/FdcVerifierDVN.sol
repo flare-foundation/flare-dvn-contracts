@@ -108,9 +108,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             InvalidProof()
         );
 
-        _validateResponseShape(_proof.data);
-
-        IEVMTransaction.Event calldata packetSent = _findPacketSent(_proof.data.responseBody.events);
+        IEVMTransaction.Event calldata packetSent = _validatePacketSentLog(_proof.data);
 
         bytes calldata packet = _packetFromEventData(packetSent.data);
         bytes32 payloadHash = packet.payloadHash();
@@ -428,10 +426,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         return _data[offset + 32:offset + 32 + length];
     }
 
-    function _validateResponseShape(
+    // Also returns the log, so the single-event bound is not asserted twice.
+    function _validatePacketSentLog(
         IEVMTransaction.Response calldata _response
     )
         internal pure
+        returns (IEVMTransaction.Event calldata)
     {
         require(_response.attestationType == EVM_TRANSACTION_ATTESTATION_TYPE, InvalidAttestationType());
         require(_response.requestBody.listEvents, MissingRequestedLog());
@@ -444,28 +444,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             _response.responseBody.events.length == 1,
             UnexpectedRequestedLogCount(_response.responseBody.events.length)
         );
-        require(
-            _response.responseBody.events[0].logIndex == _response.requestBody.logIndices[0],
-            MissingRequestedLog()
-        );
-        require(!_response.responseBody.events[0].removed, LogRemoved());
-    }
-
-    function _findPacketSent(
-        IEVMTransaction.Event[] calldata _events
-    )
-        internal pure
-        returns (IEVMTransaction.Event calldata)
-    {
-        require(_events.length == 1, UnexpectedRequestedLogCount(_events.length));
+        IEVMTransaction.Event calldata packetSent = _response.responseBody.events[0];
+        require(packetSent.logIndex == _response.requestBody.logIndices[0], MissingRequestedLog());
+        require(!packetSent.removed, LogRemoved());
         require(
             // PacketSent has no indexed parameters, so a genuine emission
             // carries exactly its signature.
-            _events[0].topics.length == 1 &&
-            _events[0].topics[0] == PACKET_SENT_SIG,
+            packetSent.topics.length == 1 &&
+            packetSent.topics[0] == PACKET_SENT_SIG,
             PacketSentLogMissing()
         );
-        return _events[0];
+        return packetSent;
     }
 
 }
