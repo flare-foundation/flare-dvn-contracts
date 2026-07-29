@@ -2,11 +2,13 @@
 set -euo pipefail
 
 # Usage: deployment/scripts/deploy-dvn.sh <network> [forge args...]
-# Example: deployment/scripts/deploy-dvn.sh coston2
-           deployment/scripts/deploy-dvn.sh flare
-#          deployment/scripts/deploy-dvn.sh flare --account dvn-deployer --sender 0x...
-#          deployment/scripts/deploy-dvn.sh flare --ledger --sender 0x...
 # Networks: coston2 | sepolia | base-sepolia | local
+#
+# Examples:
+#   deployment/scripts/deploy-dvn.sh coston2
+#   deployment/scripts/deploy-dvn.sh flare
+#   deployment/scripts/deploy-dvn.sh coston2 --account dvn-deployer --sender 0x...
+#   deployment/scripts/deploy-dvn.sh coston2 --ledger --sender 0x...
 #
 # Extra arguments are passed through to `forge script`. Supply your own signer
 # flag and DEPLOYER_PRIVATE_KEY is neither required nor used, so a keystore or
