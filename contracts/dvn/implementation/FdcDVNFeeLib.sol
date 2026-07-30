@@ -27,13 +27,10 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     // `fixedUsd` is 1e18-scaled USD.
     uint256 public constant USD_SCALE = 1e18;
 
-    // Needs no root relaying: its canonical Relay already holds the FDC root.
-    uint32 public constant FLARE_EID = 30295;
-
-    // Sequential proxy storage (initialized, not immutable). Append-only:
-    // never reorder/remove; add new state only at the end. Ownership,
-    // initialization, and timelock use ERC-7201 namespaces; the
-    // implementation pointer uses ERC-1967.
+    // Sequential proxy storage (initialized, not immutable). Append-only once
+    // an implementation is live: never reorder/remove; add new state only at
+    // the end. Ownership, initialization, and timelock use ERC-7201
+    // namespaces; the implementation pointer uses ERC-1967.
 
     // Decimals of this (source) chain's native token.
     uint8 public srcNativeDecimals;
@@ -43,6 +40,10 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     uint32 public verifyCallDataSize;
     uint64 public rootRelayGasUnits;
     uint32 public rootRelayCallDataSize;
+
+    // The destination whose canonical Relay already holds this deployment's FDC
+    // roots, so nothing is relayed to it. Zero exempts no destination.
+    uint32 public fdcHomeEid;
 
     mapping(uint32 dstEid => DstConfig) public dstConfigs;
 
@@ -71,6 +72,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         );
         __Ownable_init(_initialOwner);
         srcNativeDecimals = _config.srcNativeDecimals;
+        fdcHomeEid = _config.fdcHomeEid;
         _setPriceFeed(_config.priceFeed);
         _setVerifyGas(_config.verifyGasUnits, _config.verifyCallDataSize);
         _setRootRelayGas(_config.rootRelayGasUnits, _config.rootRelayCallDataSize);
@@ -164,7 +166,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         require(verifyFee != 0 && priceRatio != 0 && ratioDenominator != 0, InvalidGasQuote(_dstEid));
         _fee = verifyFee;
 
-        if (_dstEid != FLARE_EID) {
+        if (_dstEid != fdcHomeEid) {
             (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
                 ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
             require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));

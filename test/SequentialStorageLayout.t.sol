@@ -30,6 +30,7 @@ contract SequentialStorageLayoutTest is Test {
     uint32 private constant VERIFY_CDS = 0xAABBCCDD;
     uint64 private constant ROOT_GAS = 0x99AABBCCDDEEFF00;
     uint32 private constant ROOT_CDS = 0x11223344;
+    uint32 private constant HOME_EID = 0x55667788;
     address private constant PRICE_FEED = address(0xFEED);
 
     uint32 private constant LOCAL_EID = 0xCAFEBABE;
@@ -53,12 +54,13 @@ contract SequentialStorageLayoutTest is Test {
                     verifyGasUnits: VERIFY_GAS,
                     verifyCallDataSize: VERIFY_CDS,
                     rootRelayGasUnits: ROOT_GAS,
-                    rootRelayCallDataSize: ROOT_CDS
+                    rootRelayCallDataSize: ROOT_CDS,
+                    fdcHomeEid: HOME_EID
                 })
             )
         );
 
-        // Slot 0 packs all five scalars; the offsets are what an upgrade must
+        // Slot 0 packs all six scalars; the offsets are what an upgrade must
         // preserve, and what a width change to any one of them would shift.
         uint256 slot0 = _load(proxy, 0);
         assertEq(_field(slot0, 0, 1), DECIMALS, "srcNativeDecimals: slot 0 offset 0");
@@ -66,9 +68,10 @@ contract SequentialStorageLayoutTest is Test {
         assertEq(_field(slot0, 9, 4), VERIFY_CDS, "verifyCallDataSize: slot 0 offset 9");
         assertEq(_field(slot0, 13, 8), ROOT_GAS, "rootRelayGasUnits: slot 0 offset 13");
         assertEq(_field(slot0, 21, 4), ROOT_CDS, "rootRelayCallDataSize: slot 0 offset 21");
-        // Nothing may occupy the remaining 7 bytes; an appended field must not
+        assertEq(_field(slot0, 25, 4), HOME_EID, "fdcHomeEid: slot 0 offset 25");
+        // Nothing may occupy the remaining 3 bytes; an appended field must not
         // silently land inside this slot.
-        assertEq(_field(slot0, 25, 7), 0, "slot 0 must have 7 free trailing bytes");
+        assertEq(_field(slot0, 29, 3), 0, "slot 0 must have 3 free trailing bytes");
 
         // Slot 1 is the dstConfigs mapping root: never written directly, so it
         // stays zero while an entry lives at keccak256(key . slot).

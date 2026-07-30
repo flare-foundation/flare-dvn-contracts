@@ -24,11 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `verifyPacket`.
 - `FdcDVNFeeLib` — send-side pricing entirely from LayerZero's on-chain
   PriceFeed: a destination `verifyPacket` gas leg, an FDC Merkle-root relaying
-  gas leg (skipped for a Flare destination, whose canonical `Relay` already
-  holds the root), and a per-destination fixed-USD term converted at the
-  PriceFeed's own `nativeTokenPriceUSD`. Gas inputs are global, since the same
-  work runs wherever the packet lands; `fixedUsd` is per destination and must
-  be nonzero, being the only margin over modelled cost. Fail-closed on zero gas
+  gas leg (skipped for the configured `fdcHomeEid`, whose canonical `Relay`
+  already holds the root), and a per-destination fixed-USD term converted at
+  the PriceFeed's own `nativeTokenPriceUSD`. `fdcHomeEid` is a config field,
+  not a constant: the exempt chain follows whichever FDC instance the mesh
+  reads, and the deploy script cross-checks it against
+  `Relay.signingPolicySetter()`. Gas inputs are global, since the same work
+  runs wherever the packet lands; `fixedUsd` is per destination and must be
+  nonzero, being the only margin over modelled cost. Fail-closed on zero gas
   quotes and a zero USD price; every PriceFeed input is an updater-pushed
   snapshot with no timestamp, so staleness is not detectable on-chain.
 - Public interfaces under `contracts/userInterfaces`; contracts organized

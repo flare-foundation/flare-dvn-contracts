@@ -21,6 +21,11 @@ contract MockRelay {
     mapping(uint256 protocolId => uint256) public feeByProtocol;
     mapping(uint256 protocolId => mapping(uint256 votingRound => bool)) public finalizedByProtocolRound;
 
+    // Zero marks a pure mirror, matching the canonical Relay: only the chain
+    // whose voter set signs the roots has a signing-policy setter. The deploy
+    // script reads this to tell the FDC home chain from a mirror.
+    address public signingPolicySetter;
+
     // When set, `verify` reenters `reenterTarget` with `reenterData` once, for
     // the tests that drive the live-vote guard through a reentrant submission.
     address public reenterTarget;
@@ -44,6 +49,14 @@ contract MockRelay {
         external
     {
         verifyReturn = _v;
+    }
+
+    function setSigningPolicySetter(
+        address _setter
+    )
+        external
+    {
+        signingPolicySetter = _setter;
     }
 
     function setFee(

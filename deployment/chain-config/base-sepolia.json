@@ -27,6 +27,7 @@
     "verifyGasUnits": 450000,
     "verifyCallDataSize": 8000,
     "rootRelayGasUnits": 500000,
-    "rootRelayCallDataSize": 5000
+    "rootRelayCallDataSize": 5000,
+    "fdcHomeEid": 40294
   }
 }

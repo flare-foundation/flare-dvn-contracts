@@ -27,6 +27,12 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *        (`setRootRelayGas`).
      * @param rootRelayCallDataSize Calldata size in bytes of one root relay.
      *        Settable later (`setRootRelayGas`).
+     * @param fdcHomeEid LayerZero endpoint id of the chain whose canonical
+     *        `Relay` already holds this deployment's FDC roots, exempting it
+     *        from the root-relay term. Not this chain's own eid: it is the FDC
+     *        instance's home, the same value across every fee lib in a mesh.
+     *        Zero exempts no destination. Fixed for the lifetime of the
+     *        deployment (no setter).
      */
     // Initialization calldata only, never stored; field order follows the
     // storage variables it initializes rather than struct packing.
@@ -38,13 +44,14 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
         uint32 verifyCallDataSize;
         uint64 rootRelayGasUnits;
         uint32 rootRelayCallDataSize;
+        uint32 fdcHomeEid;
     }
 
     /**
      * @notice Initializes the proxy's owner and the pricing configuration.
-     *         Callable once (UUPS). Every field except `srcNativeDecimals`
-     *         keeps its setter for later tuning; initialization and the
-     *         setters share the same validation.
+     *         Callable once. Every field except `srcNativeDecimals` and
+     *         `fdcHomeEid` keeps its setter for later tuning; initialization
+     *         and the setters share the same validation.
      * @param _initialOwner The initial owner (governance; deployer during
      *        setup).
      * @param _config The pricing configuration.

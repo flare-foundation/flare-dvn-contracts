@@ -41,8 +41,9 @@ relayer, and message delivery live in other repositories.
 
 On the send side, `FdcDVNFeeLib` prices each job from LayerZero's on-chain
 `PriceFeed`: a `verifyPacket` gas leg, an FDC root-relaying gas leg (skipped
-for a Flare destination), and a per-destination fixed-USD term converted at
-the PriceFeed's own source-native USD price.
+for the configured FDC home chain, whose canonical `Relay` already holds the
+root), and a per-destination fixed-USD term converted at the PriceFeed's own
+source-native USD price.
 
 ## Development and contribution
 

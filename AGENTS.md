@@ -151,6 +151,27 @@ for a receive-only chain), the second leaves inbound verification off
 (valid for a send-only chain, or one adding sources later via
 `addSourceConfig`).
 
+Pre-deploy rule: **confirm `fdcHomeEid` against the chain it names.** The
+script checks the local half — `Relay.signingPolicySetter()` is zero on a
+mirror and set on the chain whose voter set signs the roots — so it rejects a
+config claiming to be home on a mirror, or naming another chain while standing
+on the home. It cannot check that a *remote* value is right: on a mirror chain
+any endpoint id but the local one passes. A wrong one charges the genuinely
+exempt destination for a relay that never happens, and silently exempts
+whichever chain was named if anyone later prices it. So read the claimed home
+chain directly first:
+
+```bash
+cast call <Relay> "signingPolicySetter()(address)" --rpc-url <RPC>  # non-zero
+cast call <EndpointV2> "eid()(uint32)" --rpc-url <RPC>             # fdcHomeEid
+```
+
+For the tracked configs that chain is Coston2: its Relay returns
+`0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52`, and both testnet mirrors return
+zero (checked 2026-07-30). One value per mesh, not per chain — every fee lib in
+a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base Sepolia
+whose own endpoint ids differ.
+
 Operational rule: a source config's `requiredConfirmations` is a security
 floor. Before buying each proof, the worker must resolve the receiver's
 **current effective** receive library and ULN config (OApps can change them
@@ -237,10 +258,12 @@ every network except the local dev chain. Fees a message library accrues to
 this DVN are collected with `withdrawFee(lib, to, amount)` (owner-only).
 
 `FdcDVNFeeLib` is initialized with its global pricing fields
-(`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, and the gas
-inputs for both priced transactions); destinations are configured separately
-(`setDstConfig`), and every field except the decimals keeps an owner setter
-validating identically to initialization. It quotes
+(`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, the gas inputs for
+both priced transactions, and `fdcHomeEid`); destinations are configured
+separately (`setDstConfig`). Every field except the decimals and `fdcHomeEid`
+keeps an owner setter validating identically to initialization — those two are
+deployment identity, so correcting either means a new fee lib and a `setFeeLib`.
+It quotes
 `fee = verifyFee + rootRelayFee
 + fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`
 in source-native wei, rounding its division up (the PriceFeed's internal math
@@ -265,8 +288,17 @@ and its presence is what marks a destination configured at all.
   the destination's own entry was never pushed.
 - The **root-relay leg** covers pushing one FDC Merkle root to the
   destination's mirror `Relay`, dominated by signing-policy signature
-  verification and so tracking destination gas price. Skipped for `FLARE_EID`
-  (30295), whose canonical `Relay` already holds the root. **Known margin:**
+  verification and so tracking destination gas price. Skipped for the one
+  destination equal to `fdcHomeEid` — the chain whose canonical `Relay` already
+  holds this deployment's FDC roots, so nothing is relayed to it. That is a
+  config field, not a constant: the exempt chain follows whichever FDC instance
+  the mesh reads (Coston2 at `40294` for the tracked configs, Flare at `30295`
+  for a mainnet mesh), and it is **not** the chain the fee lib sits on — a
+  Sepolia fee lib in the Coston2 mesh carries `40294` while its own eid is
+  `40161`. The
+  deploy script cross-checks it against `Relay.signingPolicySetter()`, which is
+  zero on a mirror and set on the chain whose voter set signs the roots.
+  **Known margin:**
   one root serves every packet in its ~90s voting round and the worker
   batches per round, so charging per packet over-recovers as volume grows;
   lower `rootRelayGasUnits` to amortize.

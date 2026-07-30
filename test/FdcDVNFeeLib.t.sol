@@ -22,6 +22,10 @@ import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 contract FdcDVNFeeLibTest is Test {
     // Destination under test (Ethereum-like: expensive dst native).
     uint32 private constant DST_EID = 30101;
+    // The chain whose canonical Relay holds this deployment's FDC roots, so it
+    // is the one destination charged no root relay. Coston2 for the tracked
+    // configs; an arbitrary distinct eid is enough for the unit tests.
+    uint32 private constant HOME_EID = 40294;
 
     // Default pricing config: 450k verify gas over 8kB of worst-case proof
     // calldata, 500k root-relay gas over 5kB, $0.30 fixed component.
@@ -349,24 +353,64 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testGetFeeSkipsRootRelayForFlareDestination() public {
-        // Flare's canonical Relay already holds the FDC root, so there is no
-        // mirror to push to and nothing to charge for.
-        uint32 flareEid = feeLib.FLARE_EID();
-        priceFeed.setPrice(flareEid, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
-        feeLib.setDstConfig(flareEid, _config());
+    function testGetFeeSkipsRootRelayForTheFdcHomeDestination() public {
+        // The home chain's canonical Relay already holds the FDC root, so there
+        // is no mirror to push to and nothing to charge for.
+        priceFeed.setPrice(HOME_EID, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
+        feeLib.setDstConfig(HOME_EID, _config());
 
         assertEq(
-            feeLib.getFee(flareEid, 2, address(0), ""),
+            feeLib.getFee(HOME_EID, 2, address(0), ""),
             _verifyFee() + _fixedTerm(SRC_NATIVE_USD, 18),
-            "root relay charged to a Flare destination"
+            "root relay charged to the FDC home destination"
         );
         // Same inputs elsewhere do pay it, so the skip is the only difference.
         assertEq(
-            feeLib.getFee(DST_EID, 2, address(0), "") - feeLib.getFee(flareEid, 2, address(0), ""),
+            feeLib.getFee(DST_EID, 2, address(0), "") - feeLib.getFee(HOME_EID, 2, address(0), ""),
             _rootRelayFee(),
             "the two destinations should differ by exactly the root relay leg"
         );
+    }
+
+    function testGetFeeChargesRootRelayToANonHomeFlareFamilyDestination() public {
+        // Coston2 is the home chain here, so Flare mainnet is charged like any
+        // other mirror destination. A hardcoded Flare-only skip got this wrong:
+        // whether a relay happens depends on which FDC this deployment reads,
+        // not on the destination being a Flare-family chain.
+        uint32 flareMainnetEid = 30295;
+        priceFeed.setPrice(flareMainnetEid, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
+        feeLib.setDstConfig(flareMainnetEid, _config());
+
+        assertEq(
+            feeLib.getFee(flareMainnetEid, 2, address(0), ""),
+            _verifyFee() + _rootRelayFee() + _fixedTerm(SRC_NATIVE_USD, 18),
+            "a non-home destination must pay the root relay leg"
+        );
+    }
+
+    function testZeroFdcHomeEidExemptsNoDestination() public {
+        // Documented behavior with no coverage until now: zero means "no
+        // destination is exempt", not "every destination is". A guard reading
+        // `fdcHomeEid != 0 && _dstEid != fdcHomeEid` would skip the leg for
+        // everything and no other test would notice.
+        IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
+        config.fdcHomeEid = 0;
+        FdcDVNFeeLib lib = FdcDVNFeeLib(
+            address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), config))
+        );
+        lib.setDstConfig(DST_EID, _config());
+
+        assertEq(
+            lib.getFee(DST_EID, 2, address(0), ""),
+            _verifyFee() + _rootRelayFee() + _fixedTerm(SRC_NATIVE_USD, 18),
+            "a zero home eid must leave every destination paying the root relay"
+        );
+    }
+
+    function testFdcHomeEidIsTheConfiguredValue() public view {
+        // Reading it back from the contract would be a tautology; this is the
+        // value the fixture initialized it with.
+        assertEq(feeLib.fdcHomeEid(), HOME_EID, "fdcHomeEid should come from the config");
     }
 
     function testGetFeeIsInvariantToTheDenominatorScale() public {
@@ -388,11 +432,6 @@ contract FdcDVNFeeLibTest is Test {
         );
     }
 
-    function testFlareEidMatchesAnIndependentLiteral() public view {
-        // Asserting feeLib.FLARE_EID() against itself is a tautology; this is
-        // the literal read from eid() on Flare's EndpointV2.
-        assertEq(feeLib.FLARE_EID(), 30295, "Flare's LayerZero endpoint id");
-    }
 
     function testGetFeeRevertZeroVerifyLegOnly() public {
         // The root-relay leg still quotes; only the verify estimate is zeroed.
@@ -404,10 +443,10 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testGetFeeRevertZeroVerifyLegOnlyForFlareDestination() public {
-        // On the Flare branch the root-relay leg is skipped, so the verify
-        // guard is the only gas guard on the path.
-        uint32 flareEid = feeLib.FLARE_EID();
+    function testGetFeeRevertZeroVerifyLegOnlyForHomeDestination() public {
+        // On the home branch the root-relay leg is skipped, so the verify guard
+        // is the only gas guard on the path.
+        uint32 flareEid = HOME_EID;
         feeLib.setDstConfig(flareEid, _config());
         // No PriceFeed entry for this eid at all: gasPriceInUnit defaults to 0.
         vm.expectRevert(
@@ -547,7 +586,8 @@ contract FdcDVNFeeLibTest is Test {
                 verifyGasUnits: VERIFY_GAS_UNITS,
                 verifyCallDataSize: VERIFY_CALL_DATA_SIZE,
                 rootRelayGasUnits: ROOT_RELAY_GAS_UNITS,
-                rootRelayCallDataSize: ROOT_RELAY_CALL_DATA_SIZE
+                rootRelayCallDataSize: ROOT_RELAY_CALL_DATA_SIZE,
+                fdcHomeEid: HOME_EID
             });
     }
 

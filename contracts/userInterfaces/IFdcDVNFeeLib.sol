@@ -9,8 +9,9 @@ pragma solidity >=0.8.4 <0.9;
  * Both gas terms are LayerZero PriceFeed estimates already converted to
  * source native: one for the destination `verifyPacket`, one for relaying an
  * FDC Merkle root to the destination.
- * The root-relay term is skipped for a Flare destination, whose canonical
- * `Relay` already holds the FDC root.
+ * The root-relay term is skipped for the one destination equal to
+ * `fdcHomeEid`, whose canonical `Relay` already holds the FDC root, so nothing
+ * is relayed to it. Every other destination is assumed to need a relay.
  * `srcNativeUsd` is the PriceFeed's own `nativeTokenPriceUSD`, scaled by its
  * `priceRatioDenominator`.
  * Unconfigured destinations, zero gas quotes, and a zero USD price revert.
@@ -197,4 +198,12 @@ interface IFdcDVNFeeLib {
      *         initialization; used to convert `fixedUsd` to source native wei.
      */
     function srcNativeDecimals() external view returns (uint8);
+
+    /**
+     * @notice LayerZero endpoint id of the chain whose canonical `Relay`
+     *         already holds this deployment's FDC roots. Quotes for that
+     *         destination carry no root-relay term, since no relay happens.
+     *         Fixed at initialization; zero exempts no destination.
+     */
+    function fdcHomeEid() external view returns (uint32);
 }

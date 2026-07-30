@@ -41,8 +41,8 @@ contract DeployHarness is DeployDvnStack {
         return _network();
     }
 
-    function validateFeeLib(address _feeLib) external view {
-        _validateFeeLib(_feeLib);
+    function validateFeeLib(address _feeLib, uint32 _fdcHomeEid) external view {
+        _validateFeeLib(_feeLib, _fdcHomeEid);
     }
 
     function checkDefaultUlnConfirmations(address _receiveUln302, uint32 _srcEid, uint16 _required)
@@ -195,7 +195,8 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
             "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
-            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},",
             "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
             "}"
         );
@@ -225,7 +226,8 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
             "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
-            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},",
 
             "\"dstConfigs\":", _dstConfigs,
             "}"
@@ -268,7 +270,7 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[],",
-            "\"feeLib\":{\"address\":\"", vm.toString(_feeLib), "\"},",
+            "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(_feeLib), "\"},",
             "\"dstConfigs\":[{\"dstEid\":", vm.toString(_dstEid), ",\"fixedUsd\":\"", _fixedUsd, "\"}]",
             "}"
         );
@@ -286,6 +288,9 @@ contract DeployDvnStackTest is Test {
     function _relayForStack() internal returns (MockRelay relay) {
         vm.warp(1_000_000);
         relay = new MockRelay();
+        // The fixtures model the FDC home chain - localEid and fdcHomeEid are
+        // both 40294 - so its Relay must be the one that signs the roots.
+        relay.setSigningPolicySetter(address(0x5165));
     }
 
     function testFullStackDeployment() public {
@@ -411,7 +416,7 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[],",
-            "\"feeLib\":{\"address\":\"", vm.toString(address(existingFeeLib)), "\"},",
+            "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(address(existingFeeLib)), "\"},",
             "\"dstConfigs\":[]",
             "}"
         );
@@ -447,7 +452,7 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[],",
-            "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
+            "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
         second.runWith(_receiveOnly(json), "unit", address(second));
@@ -487,6 +492,70 @@ contract DeployDvnStackTest is Test {
             string.concat("\"owner\":\"", vm.toString(address(harness)), "\"")
         );
         vm.expectRevert(bytes("owner is the deployer: declare keepDeployerAsOwner instead"));
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testMirrorChainDeploysWithARemoteFdcHomeEid() public {
+        // The shape two of the three tracked configs actually use: a mirror
+        // Relay naming another chain as home. Every other deploy test models the
+        // home chain, so without this the check could reject every valid mirror
+        // config and the suite would stay green.
+        MockRelay relay = _relayForStack();
+        relay.setSigningPolicySetter(address(0));
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"localEid\":40294",
+            "\"localEid\":40161"
+        );
+
+        harness.runWith(json, "unit", address(harness));
+
+        assertEq(harness.getDeployedFeeLib().fdcHomeEid(), 40294, "home eid should survive the deploy");
+        assertEq(harness.getDeployedDvn().localEid(), 40161, "this chain is the mirror, not the home");
+    }
+
+    function testReusedFeeLibExemptingADifferentChainReverts() public {
+        // fdcHomeEid has no setter, so a lib from another mesh - or one predating
+        // the field - would keep exempting a chain that needs relaying, and no
+        // later governance call could correct it.
+        MockRelay relay = _relayForStack();
+        address stub = address(new PartialFeeLibStub(18, 450_000, 30295));
+
+        vm.expectRevert(bytes("feeLib.address exempts a different chain from root relaying"));
+        harness.validateFeeLib(stub, 40294);
+
+        // And through the whole run, not just the helper.
+        string memory json = _reuseConfig(address(relay), stub, 40161, "300000000000000000");
+        vm.expectRevert(bytes("feeLib.address exempts a different chain from root relaying"));
+        harness.runWith(json, "unit", address(harness));
+    }
+
+    function testFdcHomeEidClaimedOnAMirrorChainReverts() public {
+        // The dangerous direction: claiming this chain is home when its Relay is
+        // a mirror exempts a destination that really does need a root relayed,
+        // so every quote for it silently drops that cost.
+        MockRelay relay = _relayForStack();
+        relay.setSigningPolicySetter(address(0));
+
+        vm.expectRevert(bytes("fdcHomeEid must not be this chain's eid: its Relay is a mirror"));
+        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testFdcHomeEidPointingElsewhereOnTheHomeChainReverts() public {
+        // The other direction: this chain's Relay signs the roots, so its own
+        // eid is the exempt one and naming a different chain over-charges it.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"fdcHomeEid\":40294",
+            "\"fdcHomeEid\":40161"
+        );
+
+        vm.expectRevert(bytes("fdcHomeEid must be this chain's eid: its Relay signs the roots"));
         harness.runWith(json, "unit", address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
@@ -654,7 +723,7 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[],",
-            "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
+            "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
         second.runWith(_receiveOnly(json), "unit", address(second));
@@ -691,7 +760,8 @@ contract DeployDvnStackTest is Test {
                 "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
                 "\"srcNativeDecimals\":18,",
                 "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
-                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},"
+                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},"
             ),
             ""
         );
@@ -710,7 +780,8 @@ contract DeployDvnStackTest is Test {
                 "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
                 "\"srcNativeDecimals\":18,",
                 "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
-                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000},"
+                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},"
             ),
             ""
         );
@@ -749,23 +820,23 @@ contract DeployDvnStackTest is Test {
     function testValidateFeeLibRejectsUninitializedDecimals() public {
         // Gas inputs present so only the decimals require can fire; a bare
         // implementation has both zero and would be caught by either.
-        address stub = address(new PartialFeeLibStub(0, 450_000));
+        address stub = address(new PartialFeeLibStub(0, 450_000, 40294));
         vm.expectRevert(bytes("feeLib.address not initialized"));
-        harness.validateFeeLib(stub);
+        harness.validateFeeLib(stub, 40294);
     }
 
     function testValidateFeeLibRejectsMissingGasInputs() public {
         // The mirror: decimals set, gas inputs absent. Reusing this would wire
         // a fee lib whose every getFee reverts, then hand over governance
         // reporting success.
-        address stub = address(new PartialFeeLibStub(18, 0));
+        address stub = address(new PartialFeeLibStub(18, 0, 40294));
         vm.expectRevert(bytes("feeLib.address not initialized"));
-        harness.validateFeeLib(stub);
+        harness.validateFeeLib(stub, 40294);
     }
 
     function testValidateFeeLibAcceptsAnInitializedOne() public {
         // Both present: the gates must not reject a healthy reuse target.
-        harness.validateFeeLib(address(new PartialFeeLibStub(18, 450_000)));
+        harness.validateFeeLib(address(new PartialFeeLibStub(18, 450_000, 40294)), 40294);
     }
 
     // ── _checkDefaultUlnConfirmations() ──────────────────────────────────────
@@ -810,9 +881,9 @@ contract DeployDvnStackTest is Test {
     function testReuseRevertNoCode() public {
         MockRelay relay = _relayForStack();
         string memory json = string.concat(
-            "{\"relay\":\"", vm.toString(address(relay)), "\",",
+            "{\"relay\":\"", vm.toString(address(relay)), "\",\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",\"timelockDurationSeconds\":0,",
-            "\"feeLib\":{\"address\":\"", vm.toString(address(0xDEAD)), "\"}}"
+            "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(address(0xDEAD)), "\"}}"
         );
         vm.expectRevert(bytes("feeLib.address has no code"));
         harness.runWith(json, "unit", address(harness));

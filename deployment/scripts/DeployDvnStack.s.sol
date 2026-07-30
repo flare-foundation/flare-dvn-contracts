@@ -2,6 +2,7 @@
 pragma solidity ^0.8.27;
 
 import {Script, console2} from "forge-std/Script.sol";
+import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
@@ -142,9 +143,15 @@ contract DeployDvnStack is Script {
         if (!vm.keyExistsJson(_config, ".feeLib")) {
             return;
         }
+        // Read and check before branching: the exempt chain is a mesh property,
+        // so a reused lib has to agree with the manifest rather than silently
+        // keeping whatever it was initialized with. Required, not defaulted - an
+        // omitted key would charge the home chain for a relay that never happens.
+        uint32 fdcHomeEid = _toUint32(vm.parseJsonUint(_config, ".feeLib.fdcHomeEid"));
+        _checkFdcHomeEid(_config, fdcHomeEid);
         if (vm.keyExistsJson(_config, ".feeLib.address")) {
             feeLibAddr = vm.parseJsonAddress(_config, ".feeLib.address");
-            _validateFeeLib(feeLibAddr);
+            _validateFeeLib(feeLibAddr, fdcHomeEid);
             return;
         }
         console2.log("Deploying FdcDVNFeeLib...");
@@ -154,7 +161,8 @@ contract DeployDvnStack is Script {
             verifyGasUnits: _toUint64(vm.parseJsonUint(_config, ".feeLib.verifyGasUnits")),
             verifyCallDataSize: _toUint32(vm.parseJsonUint(_config, ".feeLib.verifyCallDataSize")),
             rootRelayGasUnits: _toUint64(vm.parseJsonUint(_config, ".feeLib.rootRelayGasUnits")),
-            rootRelayCallDataSize: _toUint32(vm.parseJsonUint(_config, ".feeLib.rootRelayCallDataSize"))
+            rootRelayCallDataSize: _toUint32(vm.parseJsonUint(_config, ".feeLib.rootRelayCallDataSize")),
+            fdcHomeEid: fdcHomeEid
         });
         feeLibImplementation = address(new FdcDVNFeeLib());
         FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);
@@ -349,10 +357,34 @@ contract DeployDvnStack is Script {
         }
     }
 
+    // The FDC home chain is the one destination charged no root relay, so a
+    // config naming the wrong one silently drops a real cost. The Relay says
+    // which role this chain has: a pure mirror leaves signingPolicySetter zero,
+    // while the chain whose voter set signs the roots has one. This cannot
+    // confirm a remote home eid is right, only that this chain's own role
+    // agrees - and the direction it catches is the one that undercharges.
+    function _checkFdcHomeEid(
+        string memory _config,
+        uint32 _fdcHomeEid
+    )
+        internal view
+    {
+        bool isHome = IRelay(vm.parseJsonAddress(_config, ".relay")).signingPolicySetter() != address(0);
+        bool claimsHome = _fdcHomeEid == _toUint32(vm.parseJsonUint(_config, ".localEid"));
+        if (isHome) {
+            require(claimsHome, "fdcHomeEid must be this chain's eid: its Relay signs the roots");
+        } else {
+            require(!claimsHome, "fdcHomeEid must not be this chain's eid: its Relay is a mirror");
+        }
+    }
+
     // A reused fee lib must exist and be initialized, failing here rather than
-    // at first quote. A wrong but initialized address is not caught.
+    // at first quote. A wrong but initialized address is not caught, beyond the
+    // exempt chain having to match: a lib from another mesh, or one predating
+    // the field, would otherwise keep exempting a chain that needs relaying.
     function _validateFeeLib(
-        address _feeLib
+        address _feeLib,
+        uint32 _fdcHomeEid
     )
         internal view
     {
@@ -361,6 +393,14 @@ contract DeployDvnStack is Script {
         // not checked: zero is the fail-closed incident state, not uninitialized.
         require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
         require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "feeLib.address not initialized");
+        // The exempt chain has no setter, so a lib from another mesh - or one
+        // predating the field, whose missing getter makes this revert - would
+        // keep exempting a destination that needs relaying, with no way to
+        // correct it short of a new fee lib.
+        require(
+            FdcDVNFeeLib(_feeLib).fdcHomeEid() == _fdcHomeEid,
+            "feeLib.address exempts a different chain from root relaying"
+        );
     }
 
     // Whether the wired fee lib can quote anything. For a lib deployed by this
