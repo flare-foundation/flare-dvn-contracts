@@ -7,6 +7,7 @@ import {FdcDVNFeeLibProxy} from "../contracts/dvn/implementation/FdcDVNFeeLibPro
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
+import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 
 /**
  * @title SequentialStorageLayoutTest
@@ -34,6 +35,12 @@ contract SequentialStorageLayoutTest is Test {
     uint32 private constant LOCAL_EID = 0xCAFEBABE;
     address private constant RELAY = address(0xBEEF);
     address private constant RECEIVE_ULN = address(0xC0FFEE);
+    address private constant FEE_LIB = address(0xFEEB);
+    address private constant MESSAGE_LIB = address(0x11B5);
+    uint32 private constant SRC_EID = 0x0000A1CE;
+    bytes32 private constant SOURCE_ID = bytes32("testSRC");
+    address private constant SOURCE_ENDPOINT = address(0xE7D0);
+    uint16 private constant REQ_CONFS = 7;
 
     function testFeeLibSequentialLayout() public {
         address proxy = address(
@@ -59,7 +66,7 @@ contract SequentialStorageLayoutTest is Test {
         assertEq(_field(slot0, 9, 4), VERIFY_CDS, "verifyCallDataSize: slot 0 offset 9");
         assertEq(_field(slot0, 13, 8), ROOT_GAS, "rootRelayGasUnits: slot 0 offset 13");
         assertEq(_field(slot0, 21, 4), ROOT_CDS, "rootRelayCallDataSize: slot 0 offset 21");
-        // Nothing may occupy the remaining 6 bytes; an appended field must not
+        // Nothing may occupy the remaining 7 bytes; an appended field must not
         // silently land inside this slot.
         assertEq(_field(slot0, 25, 7), 0, "slot 0 must have 7 free trailing bytes");
 
@@ -70,17 +77,33 @@ contract SequentialStorageLayoutTest is Test {
     }
 
     function testVerifierSequentialLayout() public {
-        address proxy = address(
-            new FdcVerifierDVNProxy(
-                address(new FdcVerifierDVN()),
-                RELAY,
-                RECEIVE_ULN,
-                LOCAL_EID,
-                address(this),
-                address(0),
-                new address[](0)
+        address[] memory messageLibs = new address[](1);
+        messageLibs[0] = MESSAGE_LIB;
+        FdcVerifierDVN dvn = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    RELAY,
+                    RECEIVE_ULN,
+                    LOCAL_EID,
+                    address(this),
+                    FEE_LIB,
+                    messageLibs
+                )
             )
         );
+        // Every slot from 2 up must be reachable through a value only its own
+        // declaration produces. Left empty, slots 2-5 read zero under any
+        // declaration order and no assertion over them can tell orders apart.
+        dvn.addSourceConfig(
+            SRC_EID,
+            IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: SOURCE_ID,
+                sourceEndpointV2: SOURCE_ENDPOINT,
+                requiredConfirmations: REQ_CONFS
+            })
+        );
+        address proxy = address(dvn);
 
         assertEq(_load(proxy, 0), uint256(uint160(RELAY)), "relay: slot 0");
 
@@ -89,12 +112,31 @@ contract SequentialStorageLayoutTest is Test {
         assertEq(_field(slot1, 0, 20), uint256(uint160(RECEIVE_ULN)), "receiveUln302: slot 1 offset 0");
         assertEq(_field(slot1, 20, 4), LOCAL_EID, "localEid: slot 1 offset 20");
 
+        // A mapping root is never written, so slot 2 stays zero either way; the
+        // entry at its derived slot is what pins the mapping to slot 2.
         assertEq(_load(proxy, 2), 0, "sourceConfigs mapping root must be slot 2");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(SRC_EID, uint256(2))))),
+            uint256(SOURCE_ID),
+            "sourceConfigs[SRC_EID].fdcSourceId: derived from slot 2"
+        );
+
         // EnumerableSet.AddressSet is two slots: the values array then its
-        // index mapping, so feeLib lands at 5 rather than 4.
-        assertEq(_load(proxy, 3), 0, "messageLibs values array must be slot 3");
-        assertEq(_load(proxy, 4), 0, "messageLibs index mapping must be slot 4");
-        assertEq(_load(proxy, 5), 0, "feeLib: slot 5, unset in this fixture");
+        // position mapping, so feeLib lands at 5 rather than 4.
+        assertEq(_load(proxy, 3), 1, "messageLibs values array length: slot 3");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(3))))),
+            uint256(uint160(MESSAGE_LIB)),
+            "messageLibs[0]: derived from slot 3"
+        );
+        assertEq(_load(proxy, 4), 0, "messageLibs position mapping must be slot 4");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(bytes32(uint256(uint160(MESSAGE_LIB))), uint256(4))))),
+            1,
+            "messageLibs position of MESSAGE_LIB: derived from slot 4"
+        );
+
+        assertEq(_load(proxy, 5), uint256(uint160(FEE_LIB)), "feeLib: slot 5");
     }
 
     function _load(address _proxy, uint256 _slot) private view returns (uint256) {

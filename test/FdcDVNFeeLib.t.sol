@@ -294,10 +294,10 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function testGetFeeRevertWithOptions() public {
-        // LayerZero routes options per DVN index, so a non-empty value was
-        // addressed to this DVN. No option type is supported, so it must fail
-        // loudly rather than be charged for and discarded — matching the
-        // reference DVN fee lib.
+        // LayerZero routes options by DVN index, so a non-empty value means one
+        // reached this position - not that it was addressed to this DVN by
+        // identity. No option type is supported, so it must fail loudly rather
+        // than be charged for and discarded — matching the reference fee lib.
         vm.expectRevert(IFdcDVNFeeLib.UnsupportedOptions.selector);
         feeLib.getFee(DST_EID, 2, address(0), "opts");
     }

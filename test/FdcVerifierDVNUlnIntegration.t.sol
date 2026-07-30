@@ -96,23 +96,27 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
     // ── Gas budget ────────────────────────────────────────────────────────────
 
-    // What the tracked configs set for verifyGasUnits. The measurement below
-    // must fit it, so a change to our code or to the pinned LayerZero
-    // contracts that blows the budget fails CI instead of surfacing as an
-    // under-quote in production.
+    // What the tracked configs set for verifyGasUnits: the value we bill the
+    // destination transaction at, which our own cost must fit.
     uint256 private constant VERIFY_GAS_BUDGET = 450_000;
+
+    // Regression ceiling on the measurement itself, a few percent above what it
+    // reports today. VERIFY_GAS_BUDGET alone leaves so much slack that our
+    // execution could double and still pass.
+    uint256 private constant VERIFY_GAS_CEILING = 215_000;
 
     function testVerifyPacketGasFitsTheConfiguredBudget() public {
         uint256 before = gasleft();
         dvn.verifyPacket(_validProof());
         uint256 used = before - gasleft();
 
-        // Reported so the number is visible when tuning the configs. A LOWER
-        // bound: the real Relay.verify walks a Merkle proof against its stored
-        // root, which this mock skips. Signing-policy signatures are checked at
-        // relay() time, so that cost is outside this path either way.
+        // Read the logged number with the mock in mind: MockRelay.verify writes
+        // six cold slots the production Relay does not, ~118k of this figure, so
+        // it OVERSTATES the real cost. Genuine execution is ~87k, or ~108k with
+        // the 21k intrinsic verifyGasUnits also covers.
         // solhint-disable-next-line no-console
         console2.log("verifyPacket gas (mock Relay, real ReceiveUln302):", used);
+        assertLt(used, VERIFY_GAS_CEILING, "verifyPacket execution grew");
         assertLt(used, VERIFY_GAS_BUDGET, "verifyPacket no longer fits verifyGasUnits");
     }
 
