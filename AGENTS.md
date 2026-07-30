@@ -19,12 +19,12 @@ source `PacketSent` logs through FDC and records this DVN's vote in
 `ReceiveUln302`; a later successful `commitVerification` passes the packet to
 EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
 `assignJob` callable only by allowlisted message libraries, and both reject
-non-empty per-DVN options) with a replaceable fee lib; while no fee lib is
-configured, jobs are accepted and quoted at zero. Sources are configured per
-LayerZero endpoint id. Source additions, pause-role changes, timelock-duration
-changes, and upgrades use the owner timelock; source removal and the
-send/pricing wiring are immediate owner operations. The off-chain worker lives
-in another repository; the deployment tooling is in this one (`deployment/`).
+non-empty per-DVN options) with a replaceable but never-clearable fee lib,
+which also may not quote zero. Sources are configured per LayerZero endpoint
+id. Source additions, pause-role changes, timelock-duration changes, and
+upgrades use the owner timelock; source removal and the send/pricing wiring are
+immediate owner operations. The off-chain worker lives in another repository;
+the deployment tooling is in this one (`deployment/`).
 
 ## Tech Stack
 
@@ -80,8 +80,14 @@ pnpm typecheck
   `<ContractName>.t.sol`, test contracts `<ContractName>Test`.
 - Test function naming: `testFeatureName` for success cases,
   `testFeatureNameRevertReason` for reverts, `testFuzz...` for fuzz tests.
-- Mock external interfaces (`Relay`, `ReceiveUln302`) with plain contracts
-  exposing matching signatures — the caller dispatches by selector at runtime.
+- Mock external interfaces with plain contracts exposing matching signatures —
+  the caller dispatches by selector at runtime. Judge it case by case: a
+  contract earns its keep for a stateful dependency many tests exercise
+  (`Relay`, `ReceiveUln302`, the fee lib), and there it should carry
+  per-condition hooks rather than one global switch, so each guard can be
+  reached in isolation. For a one-off return `vm.mockCall` is equally fine and
+  smaller. Prefer whichever leaves less to read, not whichever matches the
+  files already there.
 
 ### Deployment
 
@@ -252,11 +258,13 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 `SendUln302` calls `getFee`/`assignJob` on every DVN in an OApp's send config
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
 libraries (set at initialization; `addMessageLibs`/`removeMessageLibs`
-afterwards). Pricing is delegated to a fee lib (set at initialization;
-replaceable via `setFeeLib`); while none is configured, jobs are accepted and
-quoted at zero — the deploy script therefore refuses a missing `feeLib` on
-every network, with no exemption. Fees a message library accrues to this DVN
-are collected with `withdrawFee(lib, to, amount)` (owner-only).
+afterwards). Pricing is delegated to a fee lib, set at initialization and
+replaceable via `setFeeLib` but never clearable: a zero would quote every job
+at zero, so both the initializer and the setter reject it, and the deploy
+script refuses a missing `feeLib` on every network. A configured lib that
+*returns* zero is refused too (`ZeroFeeQuoted`), since a valid quote always
+carries `fixedUsd`. Fees a message library accrues to this DVN are collected
+with `withdrawFee(lib, to, amount)` (owner-only).
 
 `FdcDVNFeeLib` is initialized with its global pricing fields
 (`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, the gas inputs for
@@ -321,9 +329,9 @@ presence is what marks a destination configured at all.
   event, so staleness is detectable **only off-chain** — monitor the updater
   per destination and compare quotes against verification receipts. An updater
   compromise therefore moves our fee directly. Fail closed with
-  `setPriceFeed(0)` — **never** `setFeeLib(0)`, which accepts jobs quoted at
-  zero. A chain that is never an FDC source simply has no dst configs, so its
-  outbound quotes revert.
+  `setPriceFeed(0)`, which is the only global halt — `setFeeLib` cannot be
+  cleared. A chain that is never an FDC source simply has no dst configs, so
+  its outbound quotes revert.
 - The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
   `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured. The tracked
   configs currently carry **placeholders** inherited from earlier
@@ -450,11 +458,12 @@ applies to `UnknownDestination`, `PriceFeedNotSet`,
 `ConfirmationsExceedFdcMax`, `UnsupportedOptions` and `InvalidSrcUsdPrice`.
 Affected OApps can only escape by changing their on-chain send config.
 
-**Never** respond by clearing the DVN's fee lib — `setFeeLib(0)` makes the DVN
-accept jobs quoted at zero. There is no graceful mitigation short of
-`setPriceFeed(0)`, which halts every quote on the chain, and no on-chain signal
-to trigger it: the PriceFeed carries no timestamp, so detection has to come
-from off-chain monitoring of LayerZero's price updater.
+Clearing the DVN's fee lib is not available as a response: `setFeeLib(0)`
+reverts, because an unset fee lib would quote every job at zero. There is no
+graceful mitigation short of `setPriceFeed(0)`, which halts every quote on the
+chain, and no on-chain signal to trigger it: the PriceFeed carries no
+timestamp, so detection has to come from off-chain monitoring of LayerZero's
+price updater.
 
 ### Trust model
 

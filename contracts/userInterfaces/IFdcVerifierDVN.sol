@@ -105,9 +105,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when the pricing hook is set or cleared.
-     * @param feeLib The new fee lib (zero address clears it; jobs are then
-     *        quoted at zero).
+     * @notice Emitted when the pricing hook is set or replaced.
+     * @param feeLib The new fee lib; never zero.
      */
     event FeeLibSet(
         address feeLib
@@ -307,6 +306,16 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         is paid via `getFee` and has no native-recovery path.
      */
     error NonZeroValue();
+
+    /**
+     * @notice Reverts when the fee lib quotes zero. A configured lib returning
+     *         zero would sell verification for free, so it fails closed rather
+     *         than being forwarded; a valid quote always carries `fixedUsd`.
+     * @param dstEid The destination endpoint id quoted.
+     */
+    error ZeroFeeQuoted(
+        uint32 dstEid
+    );
 
     /**
      * @notice Verifies an FDC proof of a source `PacketSent` log and forwards

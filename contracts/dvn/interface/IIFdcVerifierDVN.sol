@@ -22,8 +22,8 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
      * @param _initialOwner The initial owner (governance; deployer during setup).
-     * @param _feeLib The pricing fee lib (`setFeeLib` afterwards). While
-     *        zero, jobs are accepted and quoted at zero.
+     * @param _feeLib The pricing fee lib (`setFeeLib` afterwards). Must be
+     *        nonzero: an unset one would quote every job at zero.
      * @param _messageLibs Message libraries allowlisted for `assignJob`
      *        (`addMessageLibs`/`removeMessageLibs` afterwards); may be empty.
      */
@@ -100,9 +100,10 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         external;
 
     /**
-     * @notice Sets or clears the pricing hook. While unset, jobs are accepted
-     *         and quoted at zero.
-     * @param _feeLib The fee lib address, or zero to clear.
+     * @notice Replaces the pricing hook. It cannot be cleared - a zero would
+     *         quote every job at zero, so there is no unpriced state to fall
+     *         back to.
+     * @param _feeLib The new fee lib address; zero reverts.
      */
     function setFeeLib(
         address _feeLib

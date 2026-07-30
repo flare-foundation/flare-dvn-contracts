@@ -82,7 +82,7 @@ contract FdcVerifierDVNTest is Test {
             address(
                 new FdcVerifierDVNProxy(
                     address(impl), address(relay), address(uln), LOCAL_EID, address(this),
-                    address(0), new address[](0)
+                    address(new MockFeeLib()), new address[](0)
                 )
             )
         );
@@ -99,9 +99,12 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testInitializeRevertZeroRelay() public {
+        // The fee lib is deployed before the expectation: `new` is a call, and it
+        // would otherwise consume the expectRevert instead of the proxy doing so.
+        address lib = address(new MockFeeLib());
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         new FdcVerifierDVNProxy(
-            address(impl), address(0), address(uln), LOCAL_EID, address(this), address(0), new address[](0)
+            address(impl), address(0), address(uln), LOCAL_EID, address(this), lib, new address[](0)
         );
     }
 
@@ -281,17 +284,28 @@ contract FdcVerifierDVNTest is Test {
 
     // ── Send side: getFee / assignJob ─────────────────────────────────────────
 
-    function testGetFeeQuotesZero() public view {
-        // This fixture initializes feeLib to zero, so jobs quote at zero.
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+    function testGetFeeRevertZeroQuote() public {
+        // A configured fee lib returning zero would sell verification for free.
+        // There is no longer an unset-fee-lib state, so this is the remaining way
+        // to reach a zero quote and it has to fail closed.
+        MockFeeLib(address(dvn.feeLib())).setQuoteZero(true);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ZeroFeeQuoted.selector, SRC_EID)
+        );
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "");
     }
 
-    function testAssignJobReturnsZeroFee() public {
+    function testAssignJobRevertZeroQuote() public {
+        // The same guard on the paid path: assignJob must not accept a job the
+        // message library will never be charged for.
         dvn.addMessageLibs(_one(SEND_LIB));
+        MockFeeLib(address(dvn.feeLib())).setQuoteZero(true);
 
         vm.prank(SEND_LIB);
-        uint256 fee = dvn.assignJob(_assignJobParam(), "");
-        assertEq(fee, 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ZeroFeeQuoted.selector, SRC_EID)
+        );
+        dvn.assignJob(_assignJobParam(), "");
     }
 
     function testAssignJobRevertNotMessageLib() public {
@@ -477,11 +491,14 @@ contract FdcVerifierDVNTest is Test {
         assertEq(address(dvn.feeLib()), address(lib));
     }
 
-    function testSetFeeLibClears() public {
-        dvn.setFeeLib(address(new MockFeeLib()));
+    function testSetFeeLibRejectsZero() public {
+        // Clearing it used to make every quote zero, which read as a fail-closed
+        // incident lever while being the one action that gives verification away.
+        address lib = address(new MockFeeLib());
+        dvn.setFeeLib(lib);
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         dvn.setFeeLib(address(0));
-        assertEq(address(dvn.feeLib()), address(0));
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+        assertEq(address(dvn.feeLib()), lib, "the previous fee lib must survive");
     }
 
     function testSetFeeLibRevertNonOwner() public {

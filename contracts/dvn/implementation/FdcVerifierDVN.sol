@@ -358,11 +358,13 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         override
     {}
 
+    // An unset fee lib would quote every job at zero.
     function _setFeeLib(
         address _feeLib
     )
         internal
     {
+        require(_feeLib != address(0), ZeroAddress());
         feeLib = IFdcDVNFeeLib(_feeLib);
         emit FeeLibSet(_feeLib);
     }
@@ -418,11 +420,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // needsVerification bounds instead.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
-        IFdcDVNFeeLib lib = feeLib;
-        if (address(lib) == address(0)) {
-            return 0;
-        }
-        return lib.getFee(_dstEid, _confirmations, _sender, _options);
+        // A real quote is never zero: fixedUsd is mandatory and the gas legs are guarded.
+        _fee = feeLib.getFee(_dstEid, _confirmations, _sender, _options);
+        require(_fee != 0, ZeroFeeQuoted(_dstEid));
     }
 
     function _validatePacketHeader(

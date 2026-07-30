@@ -15,6 +15,7 @@ import {ReceiveUlnBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/
 import {UlnConfig, SetDefaultUlnConfigParam} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockOApp} from "./utils/MockOApp.sol";
+import {MockFeeLib} from "./utils/MockFeeLib.sol";
 
 /**
  * @title FdcVerifierDVNUlnIntegrationTest
@@ -72,7 +73,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                     address(uln),
                     LOCAL_EID,
                     address(this),
-                    address(0),
+                    address(new MockFeeLib()),
                     new address[](0)
                 )
             )
