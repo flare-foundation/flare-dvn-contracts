@@ -91,15 +91,16 @@ contract DeployDvnStack is Script {
         _handOverGovernance(_config, _deployer);
     }
 
-    // 0. Pre-flight on the governance parameters. Runs before anything is
-    //    deployed: the handover is the last step, so checking there would fail
-    //    only after three proxies are already on chain.
+    // 0. Pre-flight on the governance parameters. The handover is the last
+    //    step, so checking there would fail only after both proxies are
+    //    deployed in simulation. A script revert aborts the broadcast either
+    //    way; failing first is simply cheaper and unambiguous.
     function _validateGovernanceConfig(
         string memory _config,
         string memory _networkName,
         address _deployer
     )
-        internal
+        internal view
     {
         // `_handOver` skips the transfer for a zero owner and for one equal to
         // the deployer alike, leaving the deployer holding immediate control of
@@ -235,9 +236,9 @@ contract DeployDvnStack is Script {
             // getFee reverts UnknownDestination and no OApp can quote or send.
             // Declare receive-only with "sendLibs": [] instead.
             require(
-                _dstConfigExists(_config, 0) ||
-                keccak256(bytes(_networkName)) == keccak256(bytes("local")),
-                "sendLibs set but no dstConfigs: declare receive-only or price a destination"
+                keccak256(bytes(_networkName)) == keccak256(bytes("local")) ||
+                _sendSideCanQuote(_config),
+                "sendLibs set but no destination is priced: declare receive-only or price one"
             );
         }
 
@@ -360,6 +361,33 @@ contract DeployDvnStack is Script {
         // not checked: zero is the fail-closed incident state, not uninitialized.
         require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
         require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "feeLib.address not initialized");
+    }
+
+    // Whether the wired fee lib can quote anything. For a lib deployed by this
+    // run the JSON is authoritative: every declared config was applied above, or
+    // the run reverted. A reused lib keeps its own configs, since setDstConfig
+    // is owner-only, so the JSON says nothing about what it prices - ask it.
+    function _sendSideCanQuote(
+        string memory _config
+    )
+        internal view
+        returns (bool)
+    {
+        if (address(deployedFeeLib) != address(0)) {
+            return _dstConfigExists(_config, 0);
+        }
+        if (feeLibAddr == address(0)) {
+            return false;
+        }
+        for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
+            uint32 dstEid = _toUint32(
+                vm.parseJsonUint(_config, string.concat(".dstConfigs[", vm.toString(i), "].dstEid"))
+            );
+            if (IFdcDVNFeeLib(feeLibAddr).dstConfigs(dstEid) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Absent reads false: a config must opt in to keeping the deployer as owner.
