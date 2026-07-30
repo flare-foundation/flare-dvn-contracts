@@ -18,10 +18,11 @@ import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableW
 /**
  * Deploys one chain's stack from `deployment/chain-config/<network>.json`:
  *
- *   0. Governance pre-flight, before anything is deployed: a config that
- *      could never hand ownership over is rejected outside `local`, unless it
- *      declares `keepDeployerAsOwner`.
- *   1. Optional fee lib, or `feeLib.address`.
+ *   0. Governance pre-flight, before anything is deployed: a config that could
+ *      never hand ownership over is rejected unless it declares
+ *      `keepDeployerAsOwner`.
+ *   1. The fee lib, deployed here or reused via `feeLib.address`. Every network
+ *      needs one - step 3 refuses a DVN without it.
  *   2. Destination configs for a newly deployed fee lib.
  *   3. DVN wired to the fee and send libraries.
  *   4. Inbound source configs.
@@ -68,7 +69,7 @@ contract DeployDvnStack is Script {
         );
 
         vm.startBroadcast();
-        _run(config, network, deployer);
+        _run(config, deployer);
         vm.stopBroadcast();
 
         _logDeploymentInfo();
@@ -78,15 +79,14 @@ contract DeployDvnStack is Script {
     // synthetic configs.
     function _run(
         string memory _config,
-        string memory _networkName,
         address _deployer
     )
         internal
     {
-        _validateGovernanceConfig(_config, _networkName, _deployer);
+        _validateGovernanceConfig(_config, _deployer);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
-        _deployDvn(_config, _networkName, _deployer);
+        _deployDvn(_config, _deployer);
         _addSourceConfigs(_config);
         _grantPauseRoles(_config);
         _handOverGovernance(_config, _deployer);
@@ -98,7 +98,6 @@ contract DeployDvnStack is Script {
     //    way; failing first is simply cheaper and unambiguous.
     function _validateGovernanceConfig(
         string memory _config,
-        string memory _networkName,
         address _deployer
     )
         internal view
@@ -108,7 +107,6 @@ contract DeployDvnStack is Script {
         // every proxy. Legitimate where the deploying key *is* governance, but
         // it has to be declared rather than inferred from an unfilled field.
         address owner = vm.parseJsonAddress(_config, ".owner");
-        bool isLocal = keccak256(bytes(_networkName)) == keccak256(bytes("local"));
         if (_keepDeployerAsOwner(_config)) {
             // Otherwise the flag lies: _handOver would hand over anyway.
             require(
@@ -117,8 +115,8 @@ contract DeployDvnStack is Script {
             );
             console2.log("WARNING: keepDeployerAsOwner - the deployer keeps immediate control of every proxy");
         } else {
-            require(owner != address(0) || isLocal, "owner missing: set it, or declare keepDeployerAsOwner");
-            require(owner != _deployer || isLocal, "owner is the deployer: declare keepDeployerAsOwner instead");
+            require(owner != address(0), "owner missing: set it, or declare keepDeployerAsOwner");
+            require(owner != _deployer, "owner is the deployer: declare keepDeployerAsOwner instead");
         }
         uint256 timelockDurationSeconds = vm.parseJsonUint(_config, ".timelockDurationSeconds");
         require(timelockDurationSeconds <= MAX_TIMELOCK_DURATION_SECONDS, "timelockDurationSeconds exceeds 7 days");
@@ -132,8 +130,9 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // 1. Optional fee lib. Its USD term is priced from the LayerZero
-    //    PriceFeed's own native price, so there is no oracle to wire.
+    // 1. The fee lib. Its USD term is priced from the LayerZero PriceFeed's own
+    //    native price, so there is no oracle to wire. An absent `feeLib` block
+    //    returns early here and is refused by step 3.
     function _deployFeeLib(
         string memory _config,
         address _deployer
@@ -217,20 +216,14 @@ contract DeployDvnStack is Script {
     //    the send-side wiring.
     function _deployDvn(
         string memory _config,
-        string memory _networkName,
         address _deployer
     )
         internal
     {
-        // A DVN without a fee lib accepts jobs quoted at ZERO; allow that
-        // only on the local dev chain.
-        if (feeLibAddr == address(0)) {
-            require(
-                keccak256(bytes(_networkName)) == keccak256(bytes("local")),
-                "feeLib missing: a DVN without a fee lib quotes jobs at zero"
-            );
-            console2.log("WARNING: no feeLib configured - jobs are quoted at ZERO until setFeeLib is called");
-        }
+        // Unconditional: a DVN without a fee lib accepts jobs quoted at ZERO, and
+        // no network wants that. `local` used to be exempt; it now ships a fee
+        // lib like every other config.
+        require(feeLibAddr != address(0), "feeLib missing: a DVN without a fee lib quotes jobs at zero");
         // Absent and empty both mean receive-only (assignJob then reverts for
         // every caller), and the constructor needs a concrete array either way.
         address[] memory sendLibs = vm.keyExistsJson(_config, ".sendLibs")
@@ -244,7 +237,6 @@ contract DeployDvnStack is Script {
             // getFee reverts UnknownDestination and no OApp can quote or send.
             // Declare receive-only with "sendLibs": [] instead.
             require(
-                keccak256(bytes(_networkName)) == keccak256(bytes("local")) ||
                 _sendSideCanQuote(_config),
                 "sendLibs set but no destination is priced: declare receive-only or price one"
             );

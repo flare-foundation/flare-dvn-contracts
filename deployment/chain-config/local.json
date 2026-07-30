@@ -3,12 +3,11 @@
   "receiveUln302": "0x1d186C560281B8F1AF831957ED5047fD3AB902F9",
   "localEid": 40294,
   "owner": "0x0000000000000000000000000000000000000000",
+  "keepDeployerAsOwner": true,
   "timelockDurationSeconds": 0,
   "pausers": [],
   "unpausers": [],
-  "sendLibs": [
-    "0x00000000000000000000000000000000000005ED"
-  ],
+  "sendLibs": [],
   "sources": [
     {
       "srcEid": 40161,
@@ -16,5 +15,14 @@
       "sourceEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
       "requiredConfirmations": 2
     }
-  ]
+  ],
+  "feeLib": {
+    "priceFeed": "0x4e08B1F1AC79898569CfB999FB92B5495FB18A2B",
+    "srcNativeDecimals": 18,
+    "verifyGasUnits": 450000,
+    "verifyCallDataSize": 8000,
+    "rootRelayGasUnits": 500000,
+    "rootRelayCallDataSize": 5000,
+    "fdcHomeEid": 40294
+  }
 }

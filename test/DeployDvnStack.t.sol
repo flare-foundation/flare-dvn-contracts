@@ -13,8 +13,8 @@ import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
 contract DeployHarness is DeployDvnStack {
-    function runWith(string calldata _config, string calldata _networkName, address _deployer) external {
-        _run(_config, _networkName, _deployer);
+    function runWith(string calldata _config, address _deployer) external {
+        _run(_config, _deployer);
     }
 
     function sourceExists(string calldata _config, uint256 _index) external view returns (bool) {
@@ -295,7 +295,7 @@ contract DeployDvnStackTest is Test {
 
     function testFullStackDeployment() public {
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         FdcVerifierDVN dvn = harness.getDeployedDvn();
@@ -336,7 +336,7 @@ contract DeployDvnStackTest is Test {
             ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
             ""
         );
-        harness.runWith(_receiveOnly(json), "unit", address(harness));
+        harness.runWith(_receiveOnly(json), address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still deploy");
@@ -357,7 +357,7 @@ contract DeployDvnStackTest is Test {
             string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],"),
             ""
         );
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         FdcVerifierDVN dvn = harness.getDeployedDvn();
         assertTrue(address(dvn) != address(0), "DVN should deploy without the key");
@@ -375,25 +375,14 @@ contract DeployDvnStackTest is Test {
             ""
         );
         vm.expectRevert(bytes(_NOTHING_PRICED));
-        harness.runWith(json, "unit", address(harness));
-    }
-
-    function testSendLibsWithoutDstConfigsAllowedOnLocal() public {
-        MockRelay relay = _relayForStack();
-        string memory json = vm.replace(
-            _fullConfig(address(relay)),
-            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
-            ""
-        );
-        harness.runWith(json, "local", address(harness));
-        assertTrue(address(harness.getDeployedDvn()) != address(0), "should deploy on local");
+        harness.runWith(json, address(harness));
     }
 
     function testDstConfigsDeclaredButEmptyIsAllowed() public {
         // Same status as empty pause-role sets: a placeholder, not an error.
         // The stack comes up receive-only and every quote fails closed.
         MockRelay relay = _relayForStack();
-        harness.runWith(_receiveOnly(_stackConfig(address(relay), "[]")), "unit", address(harness));
+        harness.runWith(_receiveOnly(_stackConfig(address(relay), "[]")), address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
@@ -404,7 +393,7 @@ contract DeployDvnStackTest is Test {
         // Both conditions hold at once. Neither aborts, and the reused fee
         // lib must come through unmodified.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         FdcDVNFeeLib existingFeeLib = harness.getDeployedFeeLib();
 
         DeployHarness second = new DeployHarness();
@@ -420,7 +409,7 @@ contract DeployDvnStackTest is Test {
             "\"dstConfigs\":[]",
             "}"
         );
-        second.runWith(_receiveOnly(json), "unit", address(second));
+        second.runWith(_receiveOnly(json), address(second));
 
         assertEq(second.getWiredFeeLibAddr(), address(existingFeeLib), "reused fee lib not wired");
         assertEq(existingFeeLib.dstConfigs(40161), 0.3e18, "reused fee lib's config was disturbed");
@@ -433,12 +422,12 @@ contract DeployDvnStackTest is Test {
         string memory dup =
             "[{\"dstEid\":40161,\"fixedUsd\":\"1\"},{\"dstEid\":40161,\"fixedUsd\":\"2\"}]";
         vm.expectRevert(bytes("duplicate dstEid in dstConfigs"));
-        harness.runWith(_stackConfig(address(relay), dup), "unit", address(harness));
+        harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
 
     function testReusePathsValidateAndWire() public {
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         address existingFeeLib = address(harness.getDeployedFeeLib());
 
         // Second run reuses both; nothing is redeployed or reconfigured.
@@ -455,7 +444,7 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
-        second.runWith(_receiveOnly(json), "unit", address(second));
+        second.runWith(_receiveOnly(json), address(second));
 
         assertEq(second.getWiredFeeLibAddr(), existingFeeLib, "fee lib not wired");
         assertEq(address(second.getDeployedDvn().feeLib()), existingFeeLib, "DVN not wired to reused fee lib");
@@ -476,7 +465,7 @@ contract DeployDvnStackTest is Test {
             string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
         );
         vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed despite a bad config");
     }
@@ -492,7 +481,7 @@ contract DeployDvnStackTest is Test {
             string.concat("\"owner\":\"", vm.toString(address(harness)), "\"")
         );
         vm.expectRevert(bytes("owner is the deployer: declare keepDeployerAsOwner instead"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
@@ -510,7 +499,7 @@ contract DeployDvnStackTest is Test {
             "\"localEid\":40161"
         );
 
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedFeeLib().fdcHomeEid(), 40294, "home eid should survive the deploy");
         assertEq(harness.getDeployedDvn().localEid(), 40161, "this chain is the mirror, not the home");
@@ -529,7 +518,7 @@ contract DeployDvnStackTest is Test {
         // And through the whole run, not just the helper.
         string memory json = _reuseConfig(address(relay), stub, 40161, "300000000000000000");
         vm.expectRevert(bytes("feeLib.address exempts a different chain from root relaying"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
     }
 
     function testFdcHomeEidClaimedOnAMirrorChainReverts() public {
@@ -540,7 +529,7 @@ contract DeployDvnStackTest is Test {
         relay.setSigningPolicySetter(address(0));
 
         vm.expectRevert(bytes("fdcHomeEid must not be this chain's eid: its Relay is a mirror"));
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
@@ -556,18 +545,18 @@ contract DeployDvnStackTest is Test {
         );
 
         vm.expectRevert(bytes("fdcHomeEid must be this chain's eid: its Relay signs the roots"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
 
-    function testKeepDeployerAsOwnerAllowsZeroOwnerOffLocal() public {
+    function testKeepDeployerAsOwnerAllowsZeroOwner() public {
         // The posture a testnet wants: no governance address exists yet and the
         // deploying key is governance. Declared, so it deploys and warns.
         MockRelay relay = _relayForStack();
         string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(0));
 
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
         assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
@@ -579,7 +568,7 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(harness));
 
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
         assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
@@ -596,7 +585,7 @@ contract DeployDvnStackTest is Test {
         );
 
         vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
@@ -612,20 +601,9 @@ contract DeployDvnStackTest is Test {
         );
 
         vm.expectRevert(bytes("keepDeployerAsOwner set but owner names someone else"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
-    }
-
-    function testOwnerEqualToDeployerAllowedOnLocal() public {
-        MockRelay relay = _relayForStack();
-        string memory json = vm.replace(
-            _fullConfig(address(relay)),
-            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
-            string.concat("\"owner\":\"", vm.toString(address(harness)), "\"")
-        );
-        harness.runWith(json, "local", address(harness));
-        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer stays owner on local");
     }
 
     function testDstConfigsWithReusedFeeLibAreSkipped() public {
@@ -634,14 +612,14 @@ contract DeployDvnStackTest is Test {
         // existing lib. Receive-only, so the send-side gate stays out of the way
         // and what remains observable is that the reused lib is left untouched.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         FdcDVNFeeLib existing = harness.getDeployedFeeLib();
         assertEq(existing.dstConfigs(40161), 0.3e18, "first run should have priced 40161");
 
         DeployHarness second = new DeployHarness();
         // A different eid and price, so applying them would be visible.
         string memory json = _reuseConfig(address(relay), address(existing), 40245, "900000000000000000");
-        second.runWith(_receiveOnly(json), "unit", address(second));
+        second.runWith(_receiveOnly(json), address(second));
 
         assertEq(address(second.getDeployedFeeLib()), address(0), "no fee lib should be deployed");
         assertEq(second.getWiredFeeLibAddr(), address(existing), "reused fee lib not wired");
@@ -654,14 +632,14 @@ contract DeployDvnStackTest is Test {
         // own configs, so declaring a destination it does not price would arm the
         // send side with nothing quotable and report success.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         FdcDVNFeeLib existing = harness.getDeployedFeeLib();
 
         DeployHarness second = new DeployHarness();
         string memory json = _reuseConfig(address(relay), address(existing), 40245, "900000000000000000");
 
         vm.expectRevert(bytes(_NOTHING_PRICED));
-        second.runWith(json, "unit", address(second));
+        second.runWith(json, address(second));
 
         assertEq(address(second.getDeployedDvn()), address(0), "nothing should deploy");
     }
@@ -670,35 +648,23 @@ contract DeployDvnStackTest is Test {
         // Same reuse path, declaring the destination the existing lib actually
         // prices: the send side can quote, so the gate lets it through.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         FdcDVNFeeLib existing = harness.getDeployedFeeLib();
 
         DeployHarness second = new DeployHarness();
         string memory json = _reuseConfig(address(relay), address(existing), 40161, "900000000000000000");
-        second.runWith(json, "unit", address(second));
+        second.runWith(json, address(second));
 
         assertTrue(address(second.getDeployedDvn()) != address(0), "should deploy");
         assertTrue(second.getDeployedDvn().isMessageLib(SEND_LIB), "send lib not allowlisted");
         assertEq(existing.dstConfigs(40161), 0.3e18, "the reused lib's price must be untouched");
     }
 
-    function testZeroOwnerAllowedOnLocal() public {
-        // The local dev chain is the one place a throwaway owner is fine.
-        MockRelay relay = _relayForStack();
-        string memory json = vm.replace(
-            _fullConfig(address(relay)),
-            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
-            string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
-        );
-        harness.runWith(json, "local", address(harness));
-        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner on local");
-    }
-
     function testImplementationsAreRecordedSeparatelyFromProxies() public {
         // Needed for source verification and as upgrade baselines, so they
         // must be captured, not just the proxies in front of them.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
 
         (address feeLibImpl, address dvnImpl) = harness.getImplementations();
         assertTrue(feeLibImpl != address(0), "fee lib implementation not recorded");
@@ -711,7 +677,7 @@ contract DeployDvnStackTest is Test {
         // A reused proxy's implementation was not deployed here, so there is
         // nothing to record and the log must skip it rather than print zero.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
         address existingFeeLib = address(harness.getDeployedFeeLib());
 
         DeployHarness second = new DeployHarness();
@@ -726,7 +692,7 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(existingFeeLib), "\"}",
             "}"
         );
-        second.runWith(_receiveOnly(json), "unit", address(second));
+        second.runWith(_receiveOnly(json), address(second));
 
         (address feeLibImpl, address dvnImpl) = second.getImplementations();
         assertEq(feeLibImpl, address(0), "fee lib was reused, not deployed");
@@ -742,7 +708,7 @@ contract DeployDvnStackTest is Test {
             string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"]"),
             "\"sendLibs\":[]"
         );
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         FdcVerifierDVN dvn = harness.getDeployedDvn();
         assertTrue(address(dvn) != address(0), "DVN should still deploy");
@@ -750,7 +716,7 @@ contract DeployDvnStackTest is Test {
         assertFalse(dvn.isMessageLib(SEND_LIB), "send lib must not be allowlisted");
     }
 
-    function testMissingFeeLibRevertsOffLocal() public {
+    function testMissingFeeLibReverts() public {
         // Without the gate the DVN deploys with feeLib == address(0), and
         // _quote returns 0, so every OApp job is quoted at 0 wei.
         MockRelay relay = _relayForStack();
@@ -766,30 +732,9 @@ contract DeployDvnStackTest is Test {
             ""
         );
         vm.expectRevert(bytes("feeLib missing: a DVN without a fee lib quotes jobs at zero"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed with no fee lib");
-    }
-
-    function testMissingFeeLibAllowedOnLocal() public {
-        // The local dev chain is the one place quoting at zero is acceptable.
-        MockRelay relay = _relayForStack();
-        string memory json = vm.replace(
-            _fullConfig(address(relay)),
-            string.concat(
-                "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
-                "\"srcNativeDecimals\":18,",
-                "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
-                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
-            "\"fdcHomeEid\":40294},"
-            ),
-            ""
-        );
-        harness.runWith(json, "local", address(harness));
-
-        FdcVerifierDVN dvn = harness.getDeployedDvn();
-        assertTrue(address(dvn) != address(0), "DVN should still deploy on local");
-        assertEq(address(dvn.feeLib()), address(0), "fee lib should be unset");
     }
 
     // ── _network(): the chain-id map ─────────────────────────────────────────
@@ -875,7 +820,7 @@ contract DeployDvnStackTest is Test {
             "\"timelockDurationSeconds\":604801"
         );
         vm.expectRevert(bytes("timelockDurationSeconds exceeds 7 days"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
     }
 
     function testReuseRevertNoCode() public {
@@ -886,7 +831,7 @@ contract DeployDvnStackTest is Test {
             "\"feeLib\":{\"fdcHomeEid\":40294,\"address\":\"", vm.toString(address(0xDEAD)), "\"}}"
         );
         vm.expectRevert(bytes("feeLib.address has no code"));
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
     }
 
     function testMalformedSourceElementRevertsLoudly() public {
@@ -904,6 +849,6 @@ contract DeployDvnStackTest is Test {
         // test is that a malformed element aborts the run rather than silently
         // truncating the loop.
         vm.expectRevert();
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
     }
 }

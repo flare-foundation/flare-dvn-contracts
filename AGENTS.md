@@ -2,30 +2,29 @@
 
 ## Project Overview
 
-LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by
-the FDC (Flare Data Connector). A DVN proves that a LayerZero packet was
-genuinely emitted on the source chain; here that proof is an FDC
-`EVMTransaction` attestation verified against the destination chain's `Relay`
-Merkle root. Canonical FDC roots are signed by Flare's signing-policy voter
-set (weighted data providers, checked against a threshold — not the network
-validator set); a non-Flare `Relay` mirror keeps that authenticity
-(permissionless relaying, signature-authenticated roots) but adds a liveness
-dependency, trust in its initialization, and trust in its proxy admin, and
-UUPS upgrades add governance to the trust model (see Trust model).
-Flare-family chains can themselves be LayerZero endpoints.
+LayerZero V2 DVN (Decentralized Verifier Network) smart contracts backed by the
+FDC (Flare Data Connector). A DVN proves that a LayerZero packet was genuinely
+emitted on the source chain; here that proof is an FDC `EVMTransaction`
+attestation verified against the destination chain's `Relay` Merkle root.
+Canonical FDC roots are signed by Flare's signing-policy voter set (weighted
+data providers, checked against a threshold — not the network validator set); a
+non-Flare `Relay` mirror keeps that authenticity (permissionless relaying,
+signature-authenticated roots) but adds a liveness dependency, trust in its
+initialization, and trust in its proxy admin, and UUPS upgrades add governance
+to the trust model (see Trust model). Flare-family chains can themselves be
+LayerZero endpoints.
 
-`FdcVerifierDVN` is one UUPS proxy per chain. Its receive side
-authenticates source `PacketSent` logs through FDC and records this DVN's
-vote in `ReceiveUln302`; a later successful `commitVerification` passes the
-packet to EndpointV2. Its send side implements `ILayerZeroDVN`
-(`getFee` permissionless; `assignJob` callable only by allowlisted message
-libraries, and both reject non-empty per-DVN options) with a
-replaceable fee lib; while no fee lib is configured, jobs are accepted and
-quoted at zero. Sources are configured per LayerZero endpoint id. Source
-additions, pause-role changes, timelock-duration changes, and upgrades use
-the owner timelock; source removal and the send/pricing wiring are immediate
-owner operations. The off-chain worker lives in another repository; the
-deployment tooling is in this one (`deployment/`).
+`FdcVerifierDVN` is one UUPS proxy per chain. Its receive side authenticates
+source `PacketSent` logs through FDC and records this DVN's vote in
+`ReceiveUln302`; a later successful `commitVerification` passes the packet to
+EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
+`assignJob` callable only by allowlisted message libraries, and both reject
+non-empty per-DVN options) with a replaceable fee lib; while no fee lib is
+configured, jobs are accepted and quoted at zero. Sources are configured per
+LayerZero endpoint id. Source additions, pause-role changes, timelock-duration
+changes, and upgrades use the owner timelock; source removal and the
+send/pricing wiring are immediate owner operations. The off-chain worker lives
+in another repository; the deployment tooling is in this one (`deployment/`).
 
 ## Tech Stack
 
@@ -39,17 +38,16 @@ deployment tooling is in this one (`deployment/`).
 
 ## Commands and Conventions
 
-Follow `CONTRIBUTING.md` for setup, build/test/lint/coverage commands,
-Solidity and TypeScript style, and commit conventions. Always include a
-commit body explaining what changed and why. Agent-specific rules:
+Follow `CONTRIBUTING.md` for setup, build/test/lint/coverage commands, Solidity
+and TypeScript style, and commit conventions. Always include a commit body
+explaining what changed and why. Agent-specific rules:
 
 - Do **not** run `forge fmt`; Solidity is hand-formatted in the house style.
-- Inline assembly must carry a
-  `// solhint-disable-next-line no-inline-assembly` annotation.
+- Inline assembly must carry a `// solhint-disable-next-line
+  no-inline-assembly` annotation.
 - Legitimate new words (identifiers, EVM opcodes, project terms) go in the
   `words` list of `.vscode/cspell.json`; the CI `spellcheck` job is advisory.
-- After changing any implementation, storage layout, or initializer, also
-  run:
+- After changing any implementation, storage layout, or initializer, also run:
 
 ```bash
 pnpm build:upgrade-info && pnpm validate-upgrade
@@ -83,8 +81,7 @@ pnpm typecheck
 - Test function naming: `testFeatureName` for success cases,
   `testFeatureNameRevertReason` for reverts, `testFuzz...` for fuzz tests.
 - Mock external interfaces (`Relay`, `ReceiveUln302`) with plain contracts
-  exposing matching signatures — the caller dispatches by selector at
-  runtime.
+  exposing matching signatures — the caller dispatches by selector at runtime.
 
 ### Deployment
 
@@ -94,61 +91,68 @@ pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
 
 The `<network>` argument selects the `<NETWORK>_RPC_URL` to dial, but the
 config actually deployed is chosen by the chain id behind that URL; the run
-aborts when the two disagree, so an RPC URL pasted under the wrong key
-cannot deploy another chain's stack and overwrite its address record.
+aborts when the two disagree, so an RPC URL pasted under the wrong key cannot
+deploy another chain's stack and overwrite its address record.
 
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
 optionally deploys (or reuses, via `feeLib.address`) the fee lib, applies
-`dstConfigs` to a newly deployed fee lib,
-deploys the DVN with its fee/message-library wiring, adds sources and pause
-roles, then arms the timelock and starts the two-step ownership transfer for
-the contracts created by that run — **each step only if the config asks for
-it**. A zero `timelockDurationSeconds` leaves the timelock off; a zero
-`owner`, or one equal to the deploying key, leaves the **deployer holding
-immediate control of every proxy**. That is a legitimate testnet posture but
-must be declared, so a pre-flight check rejects it outside `local` unless the
-config sets **`"keepDeployerAsOwner": true`** — which then warns instead, and
-itself rejects an `owner` naming anyone else, since the handover would happen
-regardless and the flag would be a lie. No tracked config sets it yet, and all
-of them ship a bare zero `owner`, so none deploys outside `local` until it
-either names governance or declares the flag. The pre-flight also warns on a
-zero timelock or empty pause-role sets, all before anything is deployed. Reused
-contracts
-are validated (code + wiring-critical getters) but keep their existing
-governance and are not reconfigured. Deployed
-and reused addresses are recorded in `deployment/deploys/<network>.json`,
-proxies and their implementations separately — the latter under
-`<Contract>Implementation`, for source verification and upgrade baselines. A
-reused proxy records no implementation, since this run did not deploy one. The
-wrapper loads `.env` when present; `<NETWORK>_RPC_URL` (dashes as
-underscores) and `DEPLOYER_PRIVATE_KEY` may also come from the environment.
-The initial owner of every proxy is the account forge signs with. Arguments
-after `<network>` pass through to `forge script`, so
-`pnpm deploy_dvn coston2 --account <name> --sender <address>` (or `--ledger`)
-signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is then
-neither required nor used, and the address record is still written because the
-wrapper is not bypassed. `local` targets Anvil. A receive-only chain still gets
-a fee lib with no destination configs, so its outbound quotes fail closed
-instead of quoting zero; allowlisting a send library while pricing nothing is
-rejected outside `local`, since the two settings contradict each other.
+`dstConfigs` to a newly deployed fee lib, deploys the DVN with its
+fee/message-library wiring, adds sources and pause roles, then arms the
+timelock and starts the two-step ownership transfer for the contracts created
+by that run — **each step only if the config asks for it**. A zero
+`timelockDurationSeconds` leaves the timelock off; a zero `owner`, or one equal
+to the deploying key, leaves the **deployer holding immediate control of every
+proxy**. That is a legitimate testnet posture but must be declared, so a
+pre-flight check rejects it unless the config sets **`"keepDeployerAsOwner":
+true`** — which then warns instead, and itself rejects an `owner` naming anyone
+else, since the handover would happen regardless and the flag would be a lie.
+Only `local` declares it; `coston2`, `sepolia` and `base-sepolia` ship a bare
+zero `owner`, so none of them deploys until it either names governance or
+declares the flag. **There is no per-network exemption** — `local` is subject
+to every gate and passes them by being a complete config, not by being special.
+The pre-flight also warns on a zero timelock or empty pause-role sets, all
+before anything is deployed. Reused contracts are validated (code +
+wiring-critical getters) but keep their existing governance and are not
+reconfigured. Deployed and reused addresses are recorded in
+`deployment/deploys/<network>.json`, proxies and their implementations
+separately — the latter under `<Contract>Implementation`, for source
+verification and upgrade baselines. A reused proxy records no implementation,
+since this run did not deploy one. The wrapper loads `.env` when present;
+`<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
+come from the environment. The initial owner of every proxy is the account
+forge signs with. Arguments after `<network>` pass through to `forge script`,
+so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
+`--ledger`) signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is
+then neither required nor used, and the address record is still written because
+the wrapper is not bypassed. A receive-only chain still gets a fee lib with no
+destination configs, so its outbound quotes fail closed instead of quoting
+zero; allowlisting a send library while pricing nothing is rejected, since the
+two settings contradict each other.
+
+**`local` means Anvil forked from Coston2**, not bare Anvil. `local.json`
+carries Coston2's real Relay, ReceiveUln302 and PriceFeed, so those addresses
+only have code under `anvil --fork-url $COSTON2_RPC_URL`. Against a bare Anvil
+the `signingPolicySetter` check fails, and it is the only end-to-end rehearsal
+of the wrapper and the TypeScript address recorder, neither of which `forge
+test` covers. A pure-mock local run would need a setup script deploying mocks
+plus its own manifest; nothing needs that today.
 
 A chain can only be a **source** if FDC can attest it and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). `base-sepolia` therefore ships `"sendLibs": []` and is
-receive-only: no source id for it exists, so no DVN could verify a packet
-that left it. Should FDC gain a source for it, re-enabling the send side
-takes **both** halves — restore its `sendLibs` entry *and* add
-`srcEid: 40245` sources carrying the new `fdcSourceId` to every chain meant
-to receive from it. Allowlisting a send library on its own would sell jobs
-for a route nothing can verify.
+(Coston2). `base-sepolia` therefore ships `"sendLibs": []` and is receive-only:
+no source id for it exists, so no DVN could verify a packet that left it.
+Should FDC gain a source for it, re-enabling the send side takes **both**
+halves — restore its `sendLibs` entry *and* add `srcEid: 40245` sources
+carrying the new `fdcSourceId` to every chain meant to receive from it.
+Allowlisting a send library on its own would sell jobs for a route nothing can
+verify.
 
 Config gates fail a malformed manifest loudly rather than deploying a stack
 wired to the wrong values: a duplicate-`dstEid` `dstConfigs` reverts, and a
-destination's `fixedUsd` must be nonzero. Empty `dstConfigs` and a
-source-less DVN are both
-allowed but warned — the first leaves outbound quotes failing closed (valid
-for a receive-only chain), the second leaves inbound verification off
-(valid for a send-only chain, or one adding sources later via
+destination's `fixedUsd` must be nonzero. Empty `dstConfigs` and a source-less
+DVN are both allowed but warned — the first leaves outbound quotes failing
+closed (valid for a receive-only chain), the second leaves inbound verification
+off (valid for a send-only chain, or one adding sources later via
 `addSourceConfig`).
 
 Pre-deploy rule: **confirm `fdcHomeEid` against the chain it names.** The
@@ -174,16 +178,16 @@ whose own endpoint ids differ.
 
 Operational rule: a source config's `requiredConfirmations` is a security
 floor. Before buying each proof, the worker must resolve the receiver's
-**current effective** receive library and ULN config (OApps can change them
-at any time), ensure the route uses the supported `ReceiveUln302`, and
-request at least the greater of the source floor and the OApp's current
-`confirmations` — gating on `needsVerification` against that value. The
-deploy-time warning checks only the chain's default ULN config; onboarding
-checks do not replace this job-time read. Requirements above 65,535 cannot be
-proven (FDC's field is `uint16`). Both entry points reject them
-(`ConfirmationsExceedFdcMax`): the send side for the sender's own demand, and
-`needsVerification` for the receiver's — the two configs are independent and
-live on different chains, so neither check covers the other.
+**current effective** receive library and ULN config (OApps can change them at
+any time), ensure the route uses the supported `ReceiveUln302`, and request at
+least the greater of the source floor and the OApp's current `confirmations` —
+gating on `needsVerification` against that value. The deploy-time warning
+checks only the chain's default ULN config; onboarding checks do not replace
+this job-time read. Requirements above 65,535 cannot be proven (FDC's field is
+`uint16`). Both entry points reject them (`ConfirmationsExceedFdcMax`): the
+send side for the sender's own demand, and `needsVerification` for the
+receiver's — the two configs are independent and live on different chains, so
+neither check covers the other.
 
 ## Project Structure
 
@@ -205,13 +209,12 @@ deployment/           chain-config JSON, deploy script + wrapper, TS helpers,
 ```
 
 Public interfaces live in `contracts/userInterfaces/` with an `I` prefix and
-carry the events, errors, and user-facing function signatures.
-Domain-specific governance functions are declared in internal `II` interfaces
-(`is I...`) under the domain's `interface/` folder — inherited Ownable,
-timelock, and UUPS functions remain on their base contracts. Every
-interface-implementing function carries an `@inheritdoc` naming its declaring
-interface. Tests reference errors through the interface, e.g.
-`IFdcVerifierDVN.WrongSourceId.selector`.
+carry the events, errors, and user-facing function signatures. Domain-specific
+governance functions are declared in internal `II` interfaces (`is I...`) under
+the domain's `interface/` folder — inherited Ownable, timelock, and UUPS
+functions remain on their base contracts. Every interface-implementing function
+carries an `@inheritdoc` naming its declaring interface. Tests reference errors
+through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 ## Architecture
 
@@ -220,31 +223,29 @@ interface. Tests reference errors through the interface, e.g.
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
 1. Reads the `Relay` fee (`protocolFeeInWei`) and requires `msg.value` covers
-   it; `verifyPacket` is `payable` and forwards the value to `relay.verify`,
-   so a future non-zero protocol fee cannot brick verification.
+   it; `verifyPacket` is `payable` and forwards the value to `relay.verify`, so
+   a future non-zero protocol fee cannot brick verification.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Authenticity follows the configured Relay: native Flare
    consensus, or the mirror trust described in the trust model.
-3. Validates the attested response shape: attestation type is
-   `EVMTransaction`, `listEvents` is set, exactly one requested and one
-   returned log with matching index, transaction status is success, and the
-   log is not removed.
+3. Validates the attested response shape: attestation type is `EVMTransaction`,
+   `listEvents` is set, exactly one requested and one returned log with
+   matching index, transaction status is success, and the log is not removed.
 4. Confirms the single event is `PacketSent`.
 5. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
-   from calldata, and checks the packet version and that the destination EID
-   is this chain (`localEid`). Using their library rather than replicating the
+   from calldata, and checks the packet version and that the destination EID is
+   this chain (`localEid`). Using their library rather than replicating the
    offsets keeps one definition of the wire format — the same one
    `ReceiveUln302` parses the header with.
 6. Loads the `SourceConfig` for the header's source EID (must be configured)
-   and checks the attestation source id, that the requested confirmations
-   meet the config's floor (stronger proofs are accepted), and the
-   `PacketSent` emitter.
-7. Requires the submission to create or **strengthen** this DVN's live ULN
-   vote (no-downgrade guard; a redundant submission reverts with
-   `AlreadyVerified` atomically, rolling the Relay fee back with it — the gas
-   is still spent), then calls
-   `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
-   the proof's proven value, not the config floor.
+   and checks the attestation source id, that the requested confirmations meet
+   the config's floor (stronger proofs are accepted), and the `PacketSent`
+   emitter.
+7. Requires the submission to create or **strengthen** this DVN's live ULN vote
+   (no-downgrade guard; a redundant submission reverts with `AlreadyVerified`
+   atomically, rolling the Relay fee back with it — the gas is still spent),
+   then calls `ReceiveUln302.verify(packetHeader, payloadHash,
+   provenConfirmations)` — the proof's proven value, not the config floor.
 
 ### Send side
 
@@ -254,38 +255,37 @@ libraries (set at initialization; `addMessageLibs`/`removeMessageLibs`
 afterwards). Pricing is delegated to a fee lib (set at initialization;
 replaceable via `setFeeLib`); while none is configured, jobs are accepted and
 quoted at zero — the deploy script therefore refuses a missing `feeLib` on
-every network except the local dev chain. Fees a message library accrues to
-this DVN are collected with `withdrawFee(lib, to, amount)` (owner-only).
+every network, with no exemption. Fees a message library accrues to this DVN
+are collected with `withdrawFee(lib, to, amount)` (owner-only).
 
 `FdcDVNFeeLib` is initialized with its global pricing fields
 (`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, the gas inputs for
 both priced transactions, and `fdcHomeEid`); destinations are configured
 separately (`setDstConfig`). Every field except the decimals and `fdcHomeEid`
 keeps an owner setter validating identically to initialization — those two are
-deployment identity, so correcting either means a new fee lib and a `setFeeLib`.
-It quotes
-`fee = verifyFee + rootRelayFee
-+ fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`
-in source-native wei, rounding its division up (the PriceFeed's internal math
+deployment identity, so correcting either means a new fee lib and a
+`setFeeLib`. It quotes `fee = verifyFee + rootRelayFee + fixedUsd *
+10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)` in
+source-native wei, rounding its division up (the PriceFeed's internal math
 floors); `IFdcDVNFeeLib` documents each field.
 
 The gas inputs are **global, not per destination** — the same `verifyPacket`
-and root relay run wherever the packet lands, so only the destination's own
-gas price and calldata rate differ. `DstConfig` therefore holds `fixedUsd`
-alone, which must be nonzero: it is the only margin over modelled gas cost,
-and its presence is what marks a destination configured at all.
+and root relay run wherever the packet lands, so only the destination's own gas
+price and calldata rate differ. `DstConfig` therefore holds `fixedUsd` alone,
+which must be nonzero: it is the only margin over modelled gas cost, and its
+presence is what marks a destination configured at all.
 
 - The gas legs come live from **LayerZero's on-chain `PriceFeed`**
   (`setPriceFeed`) — the same contract LayerZero's own DVN and executor fee
   libs quote from, maintained by LayerZero's price updaters. The two
-  destination transactions are estimated separately because L2-style fee
-  models charge per-transaction overhead. An unconfigured destination can
-  return a zero fee and price ratio instead of reverting; `getFee` rejects a
-  zero fee or ratio **on each leg**, and a zero shared denominator
-  (`InvalidGasQuote`), so missing pricing is never quoted as free. Both the fee
-  and the ratio are needed: the OP-stack model prices the L1 leg from
-  Ethereum's entry, so it can return a nonzero fee alongside a zero ratio when
-  the destination's own entry was never pushed.
+  destination transactions are estimated separately because L2-style fee models
+  charge per-transaction overhead. An unconfigured destination can return a
+  zero fee and price ratio instead of reverting; `getFee` rejects a zero fee or
+  ratio **on each leg**, and a zero shared denominator (`InvalidGasQuote`), so
+  missing pricing is never quoted as free. Both the fee and the ratio are
+  needed: the OP-stack model prices the L1 leg from Ethereum's entry, so it can
+  return a nonzero fee alongside a zero ratio when the destination's own entry
+  was never pushed.
 - The **root-relay leg** covers pushing one FDC Merkle root to the
   destination's mirror `Relay`, dominated by signing-policy signature
   verification and so tracking destination gas price. Skipped for the one
@@ -295,26 +295,25 @@ and its presence is what marks a destination configured at all.
   the mesh reads (Coston2 at `40294` for the tracked configs, Flare at `30295`
   for a mainnet mesh), and it is **not** the chain the fee lib sits on — a
   Sepolia fee lib in the Coston2 mesh carries `40294` while its own eid is
-  `40161`. The
-  deploy script cross-checks it against `Relay.signingPolicySetter()`, which is
-  zero on a mirror and set on the chain whose voter set signs the roots.
-  **Known margin:**
-  one root serves every packet in its ~90s voting round and the worker
-  batches per round, so charging per packet over-recovers as volume grows;
-  lower `rootRelayGasUnits` to amortize.
+  `40161`. The deploy script cross-checks it against
+  `Relay.signingPolicySetter()`, which is zero on a mirror and set on the chain
+  whose voter set signs the roots. **Known margin:** one root serves every
+  packet in its ~90s voting round and the worker batches per round, so charging
+  per packet over-recovers as volume grows; lower `rootRelayGasUnits` to
+  amortize.
 - The **USD leg** converts `fixedUsd` at the PriceFeed's own
-  `nativeTokenPriceUSD`, scaled by its `priceRatioDenominator` — read from
-  the same call rather than hardcoded to 1e20, since it is owner-settable
-  there. `srcNativeDecimals` is load-bearing only here — set it wrong and
-  this term mis-scales by orders of magnitude while the gas legs stay right.
-  **A zero price reverts (`InvalidSrcUsdPrice`), and that is the only
-  detectable failure**, because no PriceFeed value carries a timestamp.
-- The fee lib is a UUPS proxy with a stable consumer address; upgrade
-  handling lives in Governance. Pricing setters are immediate on purpose —
-  `setPriceFeed(0)` is the fail-closed incident lever, and the gas setters
-  are how an under- or over-quote is corrected without an upgrade. The deploy
-  script aligns owner and timelock only for contracts it deploys; a reused
-  fee lib needs its own governance/timelock preflight.
+  `nativeTokenPriceUSD`, scaled by its `priceRatioDenominator` — read from the
+  same call rather than hardcoded to 1e20, since it is owner-settable there.
+  `srcNativeDecimals` is load-bearing only here — set it wrong and this term
+  mis-scales by orders of magnitude while the gas legs stay right. **A zero
+  price reverts (`InvalidSrcUsdPrice`), and that is the only detectable
+  failure**, because no PriceFeed value carries a timestamp.
+- The fee lib is a UUPS proxy with a stable consumer address; upgrade handling
+  lives in Governance. Pricing setters are immediate on purpose —
+  `setPriceFeed(0)` is the fail-closed incident lever, and the gas setters are
+  how an under- or over-quote is corrected without an upgrade. The deploy
+  script aligns owner and timelock only for contracts it deploys; a reused fee
+  lib needs its own governance/timelock preflight.
 - **Every input is pushed by LayerZero's price updater** — destination gas
   price, calldata rate, cross-chain price ratio, and the source native USD
   price. Nothing is read live from chain state, no FTSO feed is read, and no
@@ -326,27 +325,26 @@ and its presence is what marks a destination configured at all.
   zero. A chain that is never an FDC source simply has no dst configs, so its
   outbound quotes revert.
 - The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
-  `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured. The
-  tracked configs currently carry **placeholders** inherited from earlier
+  `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured. The tracked
+  configs currently carry **placeholders** inherited from earlier
   per-destination values. `testVerifyPacketGasFitsTheConfiguredBudget` pins the
   verify leg under the configured 450,000 and logs what it actually costs —
   roughly half that, against a mock Relay — so retune it against a real
   destination during the testnet rollout. The root-relay pair has never been
   measured at all.
 - **Packet-size ceiling (worker-enforced)**: verification cost — FDC proof,
-  calldata, memory, hashing, and destination gas — grows with packet size,
-  but the DVN quote is fixed and the `getFee` interface has no message-size
-  input. So the worker must refuse packets above a maximum supported size
-  **before** purchasing the FDC proof (an on-chain reject at `verifyPacket`
-  would not refund the already-bought proof), `verifyCallDataSize` and
-  `verifyGasUnits` must be priced against that worst-case size, and the DVN
-  must not be
+  calldata, memory, hashing, and destination gas — grows with packet size, but
+  the DVN quote is fixed and the `getFee` interface has no message-size input.
+  So the worker must refuse packets above a maximum supported size **before**
+  purchasing the FDC proof (an on-chain reject at `verifyPacket` would not
+  refund the already-bought proof), `verifyCallDataSize` and `verifyGasUnits`
+  must be priced against that worst-case size, and the DVN must not be
   advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
   Enforcement lives in the off-chain worker, not these contracts.
 - The source native's decimals are fixed at proxy initialization
-  (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas
-  term needs no decimals handling because the PriceFeed's price ratio
-  already converts destination cost into source-native wei.
+  (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas term
+  needs no decimals handling because the PriceFeed's price ratio already
+  converts destination cost into source-native wei.
 
 ### Governance
 
@@ -355,112 +353,108 @@ renunciation disabled. For newly deployed proxies, `DeployDvnStack` uses the
 deployer as temporary owner, configures the stack, and then — **only when the
 config supplies a nonzero duration and owner** — arms the timelock and
 nominates governance, which must call `acceptOwnership`. A zero `owner`, or one
-equal to the deploying key, is rejected outside `local` unless the config
-declares `keepDeployerAsOwner` — so a stack either names real governance or
-says out loud that the deploying key keeps it; a zero duration only warns.
+equal to the deploying key, is rejected unless the config declares
+`keepDeployerAsOwner` — so a stack either names real governance or says out
+loud that the deploying key keeps it; a zero duration only warns.
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls:
 
 - `onlyOwnerWithTimelock`: `addSourceConfig` (adding a source can weaken
-  verification), pause-role management, `setTimelockDuration` (max 7 days),
-  and `upgradeToAndCall` on both contracts. With a nonzero duration the
-  owner's call only queues (`CallTimelocked`), anyone executes it after its
-  ETA (`executeTimelockedCall`), and the owner can cancel; with duration
-  zero it executes immediately. Lowering a nonzero duration itself traverses
-  the current timelock.
-- Immediate `onlyOwner`: `removeSourceConfig` (incident lever), message-lib
-  and fee-lib wiring, fee withdrawal, all pricing setters, and
-  `transferOwnership` — the two-step accept is its only friction, because
+  verification), pause-role management, `setTimelockDuration` (max 7 days), and
+  `upgradeToAndCall` on both contracts. With a nonzero duration the owner's
+  call only queues (`CallTimelocked`), anyone executes it after its ETA
+  (`executeTimelockedCall`), and the owner can cancel; with duration zero it
+  executes immediately. Lowering a nonzero duration itself traverses the
+  current timelock.
+- Immediate `onlyOwner`: `removeSourceConfig` (incident lever), message-lib and
+  fee-lib wiring, fee withdrawal, all pricing setters, and `transferOwnership`
+  — the two-step accept is its only friction, because
   `Ownable2StepUpgradeable`'s storage accessor is `private` and a subclass
   cannot set `_pendingOwner` without reimplementing the two-step.
 - `pause`/`unpause` are immediate and role-gated; only `verifyPacket` is
   pause-guarded (it blocks before the Relay fee is spent; stop the send side
-  granularly via `removeMessageLibs`). Production must provision nonzero
-  pauser and unpauser sets — the tracked testnet configs are empty, which
-  leaves no fast pause valve. A compromised pauser controls receive-side
-  liveness and a compromised unpauser can defeat an emergency pause; **both
-  remedies are equally timelocked**, so the duration chosen for
-  `setTimelockDuration` (max 7 days) is also the worst-case window for either.
-  The timelock on removal is deliberate: it is what keeps the pause valve alive
-  when the owner key itself is compromised.
-- Every proxy initializes with timelock duration zero; production
-  configuration must set a nonzero duration explicitly. The tracked testnet
-  configs use zero, so upgrades there execute immediately.
+  granularly via `removeMessageLibs`). Production must provision nonzero pauser
+  and unpauser sets — the tracked testnet configs are empty, which leaves no
+  fast pause valve. A compromised pauser controls receive-side liveness and a
+  compromised unpauser can defeat an emergency pause; **both remedies are
+  equally timelocked**, so the duration chosen for `setTimelockDuration` (max 7
+  days) is also the worst-case window for either. The timelock on removal is
+  deliberate: it is what keeps the pause valve alive when the owner key itself
+  is compromised.
+- Every proxy initializes with timelock duration zero; production configuration
+  must set a nonzero duration explicitly. The tracked testnet configs use zero,
+  so upgrades there execute immediately.
 
-Storage in both implementations must be preserved across upgrades:
-append only to sequential storage, append only within each existing ERC-7201
-namespace schema, and give any new namespaced module a unique derived slot. The
-rule binds once an implementation is live: the layout was last rewritten in
+Storage in both implementations must be preserved across upgrades: append only
+to sequential storage, append only within each existing ERC-7201 namespace
+schema, and give any new namespaced module a unique derived slot. The rule
+binds once an implementation is live: the layout was last rewritten in
 `bf36598`, before any deployment, and `test/SequentialStorageLayout.t.sol` now
-pins every slot and offset so a later change has to be deliberate.
-The blocking CI job `validate-upgrade` currently runs the OpenZeppelin
-validator **without a reference build**: it checks present-version hazards
-(constructor/initializer, unsafe operations, UUPS shape) but does not yet
-diff storage against a deployed implementation. After the first deployment,
-freeze its build-info and explicitly add `--requireReference` validation
-against every implementation version still live on any chain. The
-constructor waiver suppresses the validator's constructor check, so the
-`testImplementationCannotBeInitialized` tests — not the validator — guard
-`_disableInitializers()`. The validator reads the annotated ERC-7201
-namespace schemas; `test/StorageNamespaces.t.sol` separately asserts the
-hand-derived timelock and pause slots are correct, pairwise distinct, and
-collision-free with the proxy slots.
+pins every slot and offset so a later change has to be deliberate. The blocking
+CI job `validate-upgrade` currently runs the OpenZeppelin validator **without a
+reference build**: it checks present-version hazards (constructor/initializer,
+unsafe operations, UUPS shape) but does not yet diff storage against a deployed
+implementation. After the first deployment, freeze its build-info and
+explicitly add `--requireReference` validation against every implementation
+version still live on any chain. The constructor waiver suppresses the
+validator's constructor check, so the `testImplementationCannotBeInitialized`
+tests — not the validator — guard `_disableInitializers()`. The validator reads
+the annotated ERC-7201 namespace schemas; `test/StorageNamespaces.t.sol`
+separately asserts the hand-derived timelock and pause slots are correct,
+pairwise distinct, and collision-free with the proxy slots.
 
 ### Incident response
 
-`pause()` (any pauser) is the fastest halt: it stops new `verifyPacket`
-calls before any Relay fee is spent and without waiting for the timelock. It
-neither revokes votes already written to `ReceiveUln302` nor stops the send
-side.
+`pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
+before any Relay fee is spent and without waiting for the timelock. It neither
+revokes votes already written to `ReceiveUln302` nor stops the send side.
 
-`removeSourceConfig` likewise stops only **new** votes. Votes live in
-LayerZero storage (`hashLookup[headerHash][payloadHash][dvn]`), and
-`commitVerification` consumes them without consulting this DVN again. So: a
-stored vote remains committable after removal; a public removal can be
-front-run by one last `verifyPacket` (coordinate privately/atomically where
-possible); and old votes are not bound to a config generation — remove +
-re-add does not invalidate them. A complete response therefore also rotates
-the affected OApps' current receive-ULN/DVN configuration, coordinated with
-the OApp owners. Use `nilify` for packets already committed to the Endpoint
-but not yet executed; nilification does not neutralize an unconsumed stored
-vote (a later successful commit can overwrite the NIL hash), so pair it with
-the rotation above.
+`removeSourceConfig` likewise stops only **new** votes. Votes live in LayerZero
+storage (`hashLookup[headerHash][payloadHash][dvn]`), and `commitVerification`
+consumes them without consulting this DVN again. So: a stored vote remains
+committable after removal; a public removal can be front-run by one last
+`verifyPacket` (coordinate privately/atomically where possible); and old votes
+are not bound to a config generation — remove + re-add does not invalidate
+them. A complete response therefore also rotates the affected OApps' current
+receive-ULN/DVN configuration, coordinated with the OApp owners. Use `nilify`
+for packets already committed to the Endpoint but not yet executed;
+nilification does not neutralize an unconsumed stored vote (a later successful
+commit can overwrite the NIL hash), so pair it with the rotation above.
 
-**Cancel queued timelocked calls before removing a source.** Queued calls
-are keyed only by calldata hash, with no expiry, proposer, or config
-generation. Removing a source does not cancel a queued `addSourceConfig`;
-anyone can execute it once its ETA passes, with no fresh approval or delay
-(execution emits `TimelockedCallExecuted`). Enumerate outstanding queues
-from `CallTimelocked` events, cancel every entry relevant to the affected
-EID, and only then remove. A failed execution attempt restores the deleted
-queue entry, so a stale entry stays live until explicitly cancelled. The
-same hygiene applies outside incidents: cancel all outstanding queued calls
-before a new owner accepts ownership; cancel superseded
-`setTimelockDuration` queues as soon as a replacement is queued; and keep an
-authoritative off-chain index of outstanding queues reconstructed from
-`CallTimelocked`, `TimelockedCallCanceled`, and `TimelockedCallExecuted`
-events.
+**Cancel queued timelocked calls before removing a source.** Queued calls are
+keyed only by calldata hash, with no expiry, proposer, or config generation.
+Removing a source does not cancel a queued `addSourceConfig`; anyone can
+execute it once its ETA passes, with no fresh approval or delay (execution
+emits `TimelockedCallExecuted`). Enumerate outstanding queues from
+`CallTimelocked` events, cancel every entry relevant to the affected EID, and
+only then remove. A failed execution attempt restores the deleted queue entry,
+so a stale entry stays live until explicitly cancelled. The same hygiene
+applies outside incidents: cancel all outstanding queued calls before a new
+owner accepts ownership; cancel superseded `setTimelockDuration` queues as soon
+as a replacement is queued; and keep an authoritative off-chain index of
+outstanding queues reconstructed from `CallTimelocked`,
+`TimelockedCallCanceled`, and `TimelockedCallExecuted` events.
 
-**Fee-lib pricing incidents.** If LayerZero's PriceFeed goes stale, hostile,
-or misconfigured for a destination (detectable only off-chain), fail closed
-with `setPriceFeed(0)`: all quotes revert, the send side halts, verification
-is unaffected.
+**Fee-lib pricing incidents.** If LayerZero's PriceFeed goes stale, hostile, or
+misconfigured for a destination (detectable only off-chain), fail closed with
+`setPriceFeed(0)`: all quotes revert, the send side halts, verification is
+unaffected.
 
 Understand the blast radius before pulling that lever, because it is total.
 `SendUlnBase` sums DVN fees in a bare loop with no `try`/`catch`, so **any**
 revert from `getFee`/`assignJob` fails the OApp's whole `quote()`/`send()`.
 Listing this DVN as *optional* provides no insulation: `optionalDVNThreshold`
 is consulted only at commit time, never at pricing time, so a 1-of-3-optional
-OApp that could tolerate this DVN being down still cannot send at all. The
-same applies to `UnknownDestination`, `PriceFeedNotSet`,
+OApp that could tolerate this DVN being down still cannot send at all. The same
+applies to `UnknownDestination`, `PriceFeedNotSet`,
 `ConfirmationsExceedFdcMax`, `UnsupportedOptions` and `InvalidSrcUsdPrice`.
 Affected OApps can only escape by changing their on-chain send config.
 
-**Never** respond by clearing the DVN's fee lib —
-`setFeeLib(0)` makes the DVN accept jobs quoted at zero. There is no graceful
-mitigation short of `setPriceFeed(0)`, which halts every quote on the chain,
-and no on-chain signal to trigger it: the PriceFeed carries no timestamp, so
-detection has to come from off-chain monitoring of LayerZero's price updater.
+**Never** respond by clearing the DVN's fee lib — `setFeeLib(0)` makes the DVN
+accept jobs quoted at zero. There is no graceful mitigation short of
+`setPriceFeed(0)`, which halts every quote on the chain, and no on-chain signal
+to trigger it: the PriceFeed carries no timestamp, so detection has to come
+from off-chain monitoring of LayerZero's price updater.
 
 ### Trust model
 
@@ -474,41 +468,38 @@ root is canonical — verification authenticity reduces to that voter set. On a
 non-Flare destination, `relay` is a mirror `Relay`: relaying signed roots to it
 is permissionless and each accepted root is authenticated by the same
 signatures meeting the weight threshold, so authenticity still reduces to the
-voter set — but only *conditional on the mirror running the real `Relay`
-code*. Three additions therefore apply to a mirror: **liveness** (roots and
+voter set — but only *conditional on the mirror running the real `Relay` code*.
+Three additions therefore apply to a mirror: **liveness** (roots and
 signing-policy updates must keep being relayed), **initialization** (a wrong
 genesis signing policy is never self-correcting, since each new policy is
 authenticated against the active one), and **its proxy admin** (the mirror is
-planned to sit behind a proxy, and that admin can replace `verify`
-wholesale).
+planned to sit behind a proxy, and that admin can replace `verify` wholesale).
 
 An OApp that lists only this DVN makes it a single point of failure:
-`commitVerification` needs no second attestation, so any forged verification
-— a dishonest voter majority, a compromised mirror `Relay`, a compromised
+`commitVerification` needs no second attestation, so any forged verification —
+a dishonest voter majority, a compromised mirror `Relay`, a compromised
 `addSourceConfig`, or a malicious upgrade — commits arbitrary inbound packets
 for that OApp. Recommend OApps pair this DVN with at least one independent DVN
 in `requiredDVNs`.
 
-The contract never trusts data decoded off-chain —
-it re-derives the header and payload hash from the FDC-attested event, so a
-faulty off-chain decode can only cause a revert, never a false verification.
-One standing assumption: the attested `PacketSent` event's `sendLibrary`
-field is not validated — the verifier checks the configured source Endpoint
-as emitter and therefore trusts that Endpoint's send-library registration
-governance.
+The contract never trusts data decoded off-chain — it re-derives the header and
+payload hash from the FDC-attested event, so a faulty off-chain decode can only
+cause a revert, never a false verification. One standing assumption: the
+attested `PacketSent` event's `sendLibrary` field is not validated — the
+verifier checks the configured source Endpoint as emitter and therefore trusts
+that Endpoint's send-library registration governance.
 
-**Upgradeability is part of the trust model.** The verifier is a UUPS proxy,
-so verification authenticity trusts Flare's signing-policy voter set (+
+**Upgradeability is part of the trust model.** The verifier is a UUPS proxy, so
+verification authenticity trusts Flare's signing-policy voter set (+
 relayer/mirror) **and** governance's ability to replace the verifier logic —
-bounded to a governance-only, publicly-visible upgrade that is delayed
-whenever a nonzero timelock duration is configured. This is a deliberate
-trade of "authenticity depends only on Flare consensus" for a stable,
-upgradeable address that OApps don't have to migrate off after a fix; it
-holds only under the permanent-trusted-governance model. The upgrade delay
-lives in the (mutable) implementation — an upgrade that already passed the
-timelock could in principle ship an implementation without it, but such an
-implementation could already forge, so the first malicious upgrade is the
-decisive event either way.
+bounded to a governance-only, publicly-visible upgrade that is delayed whenever
+a nonzero timelock duration is configured. This is a deliberate trade of
+"authenticity depends only on Flare consensus" for a stable, upgradeable
+address that OApps don't have to migrate off after a fix; it holds only under
+the permanent-trusted-governance model. The upgrade delay lives in the
+(mutable) implementation — an upgrade that already passed the timelock could in
+principle ship an implementation without it, but such an implementation could
+already forge, so the first malicious upgrade is the decisive event either way.
 
 ### Duplicate handling (live-vote guard; probe with `needsVerification`)
 
@@ -516,26 +507,23 @@ Four facts govern duplicates:
 
 1. `verifyPacket` guards on the DVN's **live** `ReceiveUln302` vote
    (`hashLookup[headerHash][payloadHash][dvn]`): a submission must create or
-   strengthen it. A redundant or weaker submission reverts
-   (`AlreadyVerified`) atomically — Relay fee included — so an active vote
-   can never be downgraded.
+   strengthen it. A redundant or weaker submission reverts (`AlreadyVerified`)
+   atomically — Relay fee included — so an active vote can never be downgraded.
 2. A successful `commitVerification` deletes votes for the DVNs in the
    effective receive-ULN config used for that commit. Normally that includes
    this DVN, clearing its live-vote guard so re-verification becomes possible
-   when the Endpoint lifecycle permits it (e.g. the `nilify` recovery flow).
-   If an OApp reconfigures and commits without
-   this DVN, the old vote survives and an equal-or-weaker resubmission stays
-   blocked.
-3. The DVN keeps no separate verification record; `Verified` events (keyed
-   by `keccak256(abi.encode(headerHash, payloadHash))`) are the historical
-   trace.
+   when the Endpoint lifecycle permits it (e.g. the `nilify` recovery flow). If
+   an OApp reconfigures and commits without this DVN, the old vote survives and
+   an equal-or-weaker resubmission stays blocked.
+3. The DVN keeps no separate verification record; `Verified` events (keyed by
+   `keccak256(abi.encode(headerHash, payloadHash))`) are the historical trace.
 4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
-   `eth_call`) reads only the live vote. It does not check pause state,
-   source configuration, proof/header validity, or Endpoint lifecycle — an
-   already-committed, not-yet-nilified packet also reads `true`. Before
-   buying a proof the worker must additionally confirm that verification is
-   not paused, the source is still configured, and the packet is still
-   verifiable in the Endpoint lifecycle.
+   `eth_call`) reads only the live vote. It does not check pause state, source
+   configuration, proof/header validity, or Endpoint lifecycle — an
+   already-committed, not-yet-nilified packet also reads `true`. Before buying
+   a proof the worker must additionally confirm that verification is not
+   paused, the source is still configured, and the packet is still verifiable
+   in the Endpoint lifecycle.
 
 ## External Dependencies
 
@@ -546,8 +534,8 @@ authoritative for the exact symbols used.
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real
   `ReceiveUln302`)
-- `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2
-  machinery exercised by integration tests
-- `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` —
-  two-step upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
+- `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2 machinery
+  exercised by integration tests
+- `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` — two-step
+  upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
 - `forge-std` — Foundry test utilities
