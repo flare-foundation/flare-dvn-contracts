@@ -291,10 +291,22 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function testGetFeeIgnoresUnusedArgs() public view {
-        // Confirmations and sender do not affect the quote; options do, but
-        // only by being rejected (see testGetFeeRevertWithOptions).
+        // Sender does not affect the quote, and neither does the confirmation
+        // count below FDC's ceiling; options and an over-ceiling count affect it
+        // only by being rejected.
         uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
         assertEq(feeLib.getFee(DST_EID, 99, address(0), ""), fee);
+        assertEq(feeLib.getFee(DST_EID, type(uint16).max, address(0), ""), fee);
+    }
+
+    function testGetFeeRevertConfirmationsAboveFdcMax() public {
+        // Quoted directly rather than through the DVN, which applies the same
+        // bound first: the lib owes a caller reaching it straight the same answer.
+        uint64 tooMany = uint64(type(uint16).max) + 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.ConfirmationsExceedFdcMax.selector, tooMany)
+        );
+        feeLib.getFee(DST_EID, tooMany, address(0), "");
     }
 
     function testGetFeeRevertWithOptions() public {

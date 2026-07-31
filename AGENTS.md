@@ -195,6 +195,17 @@ send side for the sender's own demand, and `needsVerification` for the
 receiver's — the two configs are independent and live on different chains, so
 neither check covers the other.
 
+The confirmation ceiling and the options ban are enforced **twice**, once in
+the DVN and once in the fee lib, and the duplication is deliberate. Both are
+statements about what the DVN can deliver rather than what a job costs, so they
+belong in the contract that cannot be swapped out — a fee lib author reasoning
+about pricing has no cause to remember FDC's `uint16` field, and `assignJob` is
+where the money is taken. The lib carries its own copies because its `getFee`
+is separately callable, and a direct quote owes the same answer a quote through
+the DVN would give. Going through the DVN, the lib's copies are unreachable;
+the errors share their selectors, so a test must call the lib directly to prove
+them.
+
 ## Project Structure
 
 ```text

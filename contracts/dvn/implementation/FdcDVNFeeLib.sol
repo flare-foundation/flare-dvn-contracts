@@ -140,7 +140,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     /// @inheritdoc IFdcDVNFeeLib
     function getFee(
         uint32 _dstEid,
-        uint64 /* _confirmations */,
+        uint64 _confirmations,
         address /* _sender */,
         bytes calldata _options
     )
@@ -150,6 +150,9 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         // No option type is supported, so reject rather than charge for an
         // instruction that would be discarded, as LayerZero's own fee lib does.
         require(_options.length == 0, UnsupportedOptions());
+        // Pricing ignores the count, but this is a public quoting surface: a
+        // price for a job FDC can never attest would be a misleading answer.
+        require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
         uint128 fixedUsd = dstConfigs[_dstEid].fixedUsd;
         require(fixedUsd != 0, UnknownDestination(_dstEid));

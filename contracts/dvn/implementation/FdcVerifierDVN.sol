@@ -414,6 +414,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
         returns (uint256 _fee)
     {
+        // Both guards are the DVN's own: what it can deliver, checked before a
+        // replaceable fee lib is asked what it costs.
+        require(_options.length == 0, UnsupportedOptions());
         // FDC confirmations are uint16, so reject a higher send-side demand.
         // This covers the sender's config only: the receiver's requirement
         // lives in its own receive-ULN config on the destination chain, which

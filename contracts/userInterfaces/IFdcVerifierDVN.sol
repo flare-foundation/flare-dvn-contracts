@@ -318,6 +318,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts when DVN options are attached to a quote or a job. No
+     *         option type is supported, so accepting one would take payment for
+     *         an instruction that is never honoured. Enforced here rather than
+     *         only in the fee lib, which is replaceable.
+     */
+    error UnsupportedOptions();
+
+    /**
      * @notice Verifies an FDC proof of a source `PacketSent` log and forwards
      *         its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.

@@ -513,10 +513,20 @@ contract FdcVerifierDVNTest is Test {
         dvn.setFeeLib(address(new MockFeeLib()));
 
         // The mock echoes a hash of all arguments, proving exact forwarding.
+        // Options are necessarily empty: the DVN rejects any other value.
         uint256 expected = uint256(
-            keccak256(abi.encode(SRC_EID, uint64(REQ_CONFS), address(0xABCD), bytes("opt")))
+            keccak256(abi.encode(SRC_EID, uint64(REQ_CONFS), address(0xABCD), bytes("")))
         );
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "opt"), expected);
+        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), expected);
+    }
+
+    function testGetFeeRevertWithOptions() public {
+        // MockFeeLib prices any options happily, so only the DVN's own guard can
+        // fail this - the fee lib's copy is never reached.
+        dvn.setFeeLib(address(new MockFeeLib()));
+
+        vm.expectRevert(IFdcVerifierDVN.UnsupportedOptions.selector);
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "opt");
     }
 
     function testAssignJobDelegatesToFeeLib() public {
@@ -525,12 +535,23 @@ contract FdcVerifierDVNTest is Test {
 
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
         uint256 expected = uint256(
-            keccak256(abi.encode(param.dstEid, param.confirmations, param.sender, bytes("opt")))
+            keccak256(abi.encode(param.dstEid, param.confirmations, param.sender, bytes("")))
         );
 
         vm.prank(SEND_LIB);
-        uint256 fee = dvn.assignJob(param, "opt");
+        uint256 fee = dvn.assignJob(param, "");
         assertEq(fee, expected);
+    }
+
+    function testAssignJobRevertWithOptions() public {
+        // The paid path: a job carrying an instruction this DVN cannot honour
+        // must not be sold, whatever the configured fee lib would charge for it.
+        dvn.setFeeLib(address(new MockFeeLib()));
+        dvn.addMessageLibs(_one(SEND_LIB));
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.UnsupportedOptions.selector);
+        dvn.assignJob(_assignJobParam(), "opt");
     }
 
     // ── Timelock ──────────────────────────────────────────────────────────────
