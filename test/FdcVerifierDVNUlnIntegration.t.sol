@@ -13,9 +13,11 @@ import {Errors} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/Errors.so
 import {ReceiveUln302} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/uln302/ReceiveUln302.sol";
 import {ReceiveUlnBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/ReceiveUlnBase.sol";
 import {UlnConfig, SetDefaultUlnConfigParam} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockOApp} from "./utils/MockOApp.sol";
 import {MockFeeLib} from "./utils/MockFeeLib.sol";
+import {FaithfulRelay} from "./utils/FaithfulRelay.sol";
 
 /**
  * @title FdcVerifierDVNUlnIntegrationTest
@@ -95,30 +97,138 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         endpoint.setDefaultReceiveLibrary(SRC_EID, address(uln), 0);
     }
 
-    // ── Gas budget ────────────────────────────────────────────────────────────
+    // ── Gas and calldata budgets ──────────────────────────────────────────────
 
-    // What the tracked configs set for verifyGasUnits: the value we bill the
-    // destination transaction at, which our own cost must fit.
+    // What the tracked configs set for verifyGasUnits and verifyCallDataSize:
+    // the two figures we bill the destination transaction at. verifyGasUnits
+    // includes the 21,000 overhead and excludes calldata, which the PriceFeed
+    // prices from verifyCallDataSize instead - so the two are measured apart.
     uint256 private constant VERIFY_GAS_BUDGET = 450_000;
+    uint256 private constant VERIFY_CALL_DATA_BUDGET = 8_000;
 
-    // Regression ceiling on the measurement itself, a few percent above what it
-    // reports today. VERIFY_GAS_BUDGET alone leaves so much slack that our
-    // execution could double and still pass.
-    uint256 private constant VERIFY_GAS_CEILING = 215_000;
+    // Part of what verifyGasUnits budgets for, and absent from a measurement
+    // taken inside a call.
+    uint256 private constant INTRINSIC_GAS = 21_000;
 
-    function testVerifyPacketGasFitsTheConfiguredBudget() public {
+    // Regression ceiling on the stable fixture, a few percent above the 74,340
+    // it reports today. The budget alone leaves so much slack that execution
+    // could quintuple and still pass.
+    uint256 private constant STABLE_GAS_CEILING = 80_000;
+
+    // The capacity the configured budgets imply, which the worker must not
+    // exceed: a proof deep enough for 65,536 attestations in one round - FDC
+    // rounds hold orders of magnitude fewer - beside the largest message that
+    // still fits verifyCallDataSize with it. Encodes to 7,588 bytes today.
+    uint256 private constant MAX_PROOF_DEPTH = 16;
+    uint256 private constant MAX_MESSAGE_BYTES = 5_600;
+
+    // How far the configured gas budget must exceed the worst case measured
+    // here, so a regression has room to surface before it bills below cost.
+    uint256 private constant GAS_SAFETY_FACTOR = 3;
+
+    // Independent copy of the production protocol id.
+    uint256 private constant FDC_PROTOCOL_ID_T = 200;
+
+    // A relay fee, so the fee-forwarding branch is measured rather than skipped.
+    uint256 private constant RELAY_FEE = 1 gwei;
+
+    function testStableFixtureVerifyGasAgainstAFaithfulRelay() public {
+        IEVMTransaction.Proof memory proof = _validProof();
+        FdcVerifierDVN measured = _faithfulStack(proof);
+
         uint256 before = gasleft();
-        dvn.verifyPacket(_validProof());
+        measured.verifyPacket{value: RELAY_FEE}(proof);
         uint256 used = before - gasleft();
 
-        // Read the logged number with the mock in mind: MockRelay.verify writes
-        // six cold slots the production Relay does not, ~118k of this figure, so
-        // it OVERSTATES the real cost. Genuine execution is ~87k, or ~108k with
-        // the 21k intrinsic verifyGasUnits also covers.
         // solhint-disable-next-line no-console
-        console2.log("verifyPacket gas (mock Relay, real ReceiveUln302):", used);
-        assertLt(used, VERIFY_GAS_CEILING, "verifyPacket execution grew");
-        assertLt(used, VERIFY_GAS_BUDGET, "verifyPacket no longer fits verifyGasUnits");
+        console2.log("verifyPacket gas, stable fixture (faithful Relay):", used);
+        assertLt(used, STABLE_GAS_CEILING, "verifyPacket execution grew");
+        assertLt(used + INTRINSIC_GAS, VERIFY_GAS_BUDGET, "stable fixture no longer fits verifyGasUnits");
+    }
+
+    function testWorstCaseProofFitsTheCallDataBudget() public view {
+        uint256 encoded = abi.encodeCall(
+            FdcVerifierDVN.verifyPacket,
+            (_sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH))
+        ).length;
+
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket calldata bytes at the declared ceiling:", encoded);
+        assertLe(encoded, VERIFY_CALL_DATA_BUDGET, "worst case no longer fits verifyCallDataSize");
+    }
+
+    function testWorstCaseVerifyGasFitsTheConfiguredBudget() public {
+        IEVMTransaction.Proof memory proof = _sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH);
+        FdcVerifierDVN measured = _faithfulStack(proof);
+
+        uint256 before = gasleft();
+        measured.verifyPacket{value: RELAY_FEE}(proof);
+        uint256 used = before - gasleft();
+        uint256 billed = used + INTRINSIC_GAS;
+
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket gas at the declared ceiling (faithful Relay):", billed);
+        assertLe(
+            billed * GAS_SAFETY_FACTOR,
+            VERIFY_GAS_BUDGET,
+            "worst case leaves too little margin under verifyGasUnits"
+        );
+    }
+
+    /// @dev A second DVN on the same ULN, behind a Relay that does production
+    ///      work, with the root this proof needs already stored.
+    function _faithfulStack(
+        IEVMTransaction.Proof memory _proof
+    )
+        private
+        returns (FdcVerifierDVN measured)
+    {
+        FaithfulRelay faithful = new FaithfulRelay();
+        faithful.setFee(FDC_PROTOCOL_ID_T, RELAY_FEE);
+        faithful.setMerkleRoot(
+            FDC_PROTOCOL_ID_T,
+            _proof.data.votingRound,
+            _rootFor(keccak256(abi.encode(_proof.data)), _proof.merkleProof)
+        );
+
+        measured = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    address(faithful),
+                    address(uln),
+                    LOCAL_EID,
+                    address(this),
+                    address(new MockFeeLib()),
+                    new address[](0)
+                )
+            )
+        );
+        measured.addSourceConfig(
+            SRC_EID,
+            IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: SOURCE_ID,
+                sourceEndpointV2: SOURCE_ENDPOINT,
+                requiredConfirmations: REQ_CONFS
+            })
+        );
+        // ReceiveUln302.verify has no caller gate and keys votes by msg.sender, so
+        // this DVN needs no ULN config of its own to record one.
+        vm.deal(address(this), RELAY_FEE);
+    }
+
+    /// @dev Folds a leaf with its siblings the way the Relay's Merkle check does.
+    function _rootFor(
+        bytes32 _leaf,
+        bytes32[] memory _proof
+    )
+        private pure
+        returns (bytes32 root)
+    {
+        root = _leaf;
+        for (uint256 i = 0; i < _proof.length; i++) {
+            root = Hashes.commutativeKeccak256(root, _proof[i]);
+        }
     }
 
     // ── Lifecycle: verify -> commit -> execute ────────────────────────────────
@@ -375,6 +485,32 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         returns (IEVMTransaction.Proof memory)
     {
         return _proofForNonce(NONCE, _confirmations);
+    }
+
+    /// @dev The stable fixture scaled to a message size and a proof depth.
+    function _sizedProof(
+        uint256 _messageBytes,
+        uint256 _proofDepth
+    )
+        internal view
+        returns (IEVMTransaction.Proof memory proof)
+    {
+        proof = _proofForNonce(NONCE, REQ_CONFS);
+
+        // Nonzero bytes: calldata gas, which verifyCallDataSize stands in for,
+        // costs four times less per zero byte.
+        bytes memory message = new bytes(_messageBytes);
+        for (uint256 i = 0; i < _messageBytes; i++) {
+            message[i] = 0xFF;
+        }
+        bytes memory payload = abi.encodePacked(_defaultHeader(), GUID, message);
+        proof.data.responseBody.events[0].data = abi.encode(payload, bytes(""), SEND_LIB);
+
+        bytes32[] memory merkleProof = new bytes32[](_proofDepth);
+        for (uint256 i = 0; i < _proofDepth; i++) {
+            merkleProof[i] = keccak256(abi.encode("proof-node", i));
+        }
+        proof.merkleProof = merkleProof;
     }
 
     function _proofForNonce(
