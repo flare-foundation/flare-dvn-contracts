@@ -402,14 +402,34 @@ pins every slot and offset so a later change has to be deliberate. The blocking
 CI job `validate-upgrade` currently runs the OpenZeppelin validator **without a
 reference build**: it checks present-version hazards (constructor/initializer,
 unsafe operations, UUPS shape) but does not yet diff storage against a deployed
-implementation. After the first deployment, freeze its build-info and
-explicitly add `--requireReference` validation against every implementation
-version still live on any chain. The constructor waiver suppresses the
-validator's constructor check, so the `testImplementationCannotBeInitialized`
-tests — not the validator — guard `_disableInitializers()`. The validator reads
-the annotated ERC-7201 namespace schemas; `test/StorageNamespaces.t.sol`
-separately asserts the hand-derived timelock and pause slots are correct,
-pairwise distinct, and collision-free with the proxy slots.
+implementation. The constructor waiver suppresses the validator's constructor
+check, so the `testImplementationCannotBeInitialized` tests — not the validator
+— guard `_disableInitializers()`. The validator reads the annotated ERC-7201
+namespace schemas; `test/StorageNamespaces.t.sol` separately asserts the
+hand-derived timelock and pause slots are correct, pairwise distinct, and
+collision-free with the proxy slots, and pins every field's slot and offset
+inside both.
+
+**At the first deployment, capture the reference build before anything else.**
+Copy `artifacts-upgrades/build-info` for the deployed implementations into a
+tracked, version-named directory: CI artifacts expire in a day and
+`artifacts-upgrades/` is untracked, so the window closes with the broadcast and
+reference validation becomes impossible for every later upgrade. Then add it to
+the gate, per contract:
+
+```sh
+npx openzeppelin-upgrades-core validate artifacts-upgrades/build-info \
+  --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib \
+  --referenceBuildInfoDirs deployment/build-info-v1 \
+  --reference build-info-v1:FdcDVNFeeLib \
+  --requireReference
+```
+
+The reference directory's basename becomes the `--reference` prefix and must
+differ from `build-info`, or the run fails on a duplicate short name. Rehearsed
+against a snapshot of a build that was never deployed: an unchanged candidate
+passes, and both a sequential reorder and a reorder inside the `PauseState`
+namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 
 ### Incident response
 
@@ -481,8 +501,11 @@ voter set — but only *conditional on the mirror running the real `Relay` code*
 Three additions therefore apply to a mirror: **liveness** (roots and
 signing-policy updates must keep being relayed), **initialization** (a wrong
 genesis signing policy is never self-correcting, since each new policy is
-authenticated against the active one), and **its proxy admin** (the mirror is
-planned to sit behind a proxy, and that admin can replace `verify` wholesale).
+authenticated against the active one), and **whoever can replace its code**. The
+Sepolia and Base Sepolia mirrors are direct deployments today, not proxies, so
+that third one is a property of any future redeployment rather than a live
+admin: check it per chain before onboarding, because behind a proxy the admin
+can replace `verify` wholesale.
 
 An OApp that lists only this DVN makes it a single point of failure:
 `commitVerification` needs no second attestation, so any forged verification —
