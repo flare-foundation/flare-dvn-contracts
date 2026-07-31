@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 /// @dev Minimal LayerZero PriceFeed stand-in: mirrors the pinned
 ///      `PriceFeed._estimateFeeWithDefaultModel` math (calldata gas + execution

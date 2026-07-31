@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";

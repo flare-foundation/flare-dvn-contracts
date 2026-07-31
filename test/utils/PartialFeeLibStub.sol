@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 /// @dev Serves the three getters `_validateFeeLib` reads, independently settable
 ///      so each of its requires can be reached in isolation. A real fee lib

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
 import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {IOwnableWithTimelock} from "../../userInterfaces/IOwnableWithTimelock.sol";
@@ -22,9 +22,7 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
 
     uint256 internal constant MAX_TIMELOCK_DURATION_SECONDS = 7 days;
 
-    bytes32 internal constant STATE_POSITION = keccak256(
-        abi.encode(uint256(keccak256("utils.OwnableWithTimelock.State")) - 1)
-    ) & ~bytes32(uint256(0xff));
+    bytes32 internal constant STATE_POSITION = bytes32(erc7201("utils.OwnableWithTimelock.State"));
 
     modifier onlyOwnerWithTimelock() {
         if (_timeToExecuteTimelockedCall()) {
