@@ -18,6 +18,21 @@ stages:
 ##
 
 .partials:
+  # Pinned Foundry, one place to bump. The exact tag matters: this repo uses
+  # solc 0.8.35's `erc7201` builtin, which forge's own Solidity front end
+  # (solar) only understands from v0.2.0 - first shipped in the 2026-07-08
+  # nightly. An older forge reports "unresolved symbol erc7201" from `forge
+  # build` and `forge coverage` while solc compiles the contracts fine. The
+  # bare `nightly` tag is not enough; it resolved to a 2026-04-28 build when
+  # this was written. Retire the nightly for `stable` once a stable release
+  # past v1.7.1 carries solar 0.2.0.
+  #
+  # The official image sets ENTRYPOINT ["/bin/sh","-c"], which GitLab needs
+  # cleared, and runs as the non-root `foundry` user.
+  foundry-image:
+    name: ghcr.io/foundry-rs/foundry:nightly-160b60260db63ce6204f2ee15764aca3e9ef04fe
+    entrypoint: [ "" ]
+
   cache-nodejs:
     key:
       # pnpm-workspace.yaml governs build-script permissions, so a change to it
@@ -167,7 +182,7 @@ spellcheck:
 # a directory that also holds stale build-info from earlier runs.
 upgrade-build-info:
   stage: lint
-  image: flarefoundation/foundry-custom:latest
+  image: !reference [ .partials, foundry-image ]
   tags: [ flarenetwork-md ]
   timeout: 10 minutes
   needs: []
@@ -209,7 +224,7 @@ validate-upgrade:
 
 test:
   stage: test
-  image: flarefoundation/foundry-custom:latest
+  image: !reference [ .partials, foundry-image ]
   tags: [ flarenetwork-md ]
   timeout: 10 minutes
   needs: []
@@ -226,7 +241,7 @@ test:
 
 coverage:
   stage: test
-  image: flarefoundation/foundry-custom:latest
+  image: !reference [ .partials, foundry-image ]
   tags: [ flarenetwork-md ]
   timeout: 10 minutes
   needs: []
