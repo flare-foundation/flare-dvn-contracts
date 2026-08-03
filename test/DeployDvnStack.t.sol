@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {VmSafe} from "forge-std/Vm.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
@@ -473,7 +474,13 @@ contract DeployDvnStackTest is Test {
         );
     }
 
-    function testFrozenCreationCodeMatchesTheSource() public pure {
+    function testFrozenCreationCodeMatchesTheSource() public view {
+        // Only the production build settings mean anything here: coverage
+        // compiles without via_ir and with instrumentation, so its recompiled
+        // creation code legitimately differs from the frozen bytes.
+        if (vm.isContext(VmSafe.ForgeContext.Coverage)) {
+            return;
+        }
         // The bytes are what addresses derive from, so if these part ways the
         // bytes win and Create3Deployer.sol is merely a stale description. Before
         // anything is deployed, re-freeze; afterwards, leave them and fix the
