@@ -436,6 +436,29 @@ hand-derived timelock and pause slots are correct, pairwise distinct, and
 collision-free with the proxy slots, and pins every field's slot and offset
 inside both.
 
+**Populating state a new version adds.** A proxy upgrade runs no constructor
+and cannot re-run `initialize`, so an appended field reads zero until something
+writes it. Ship the migration in the new implementation under
+`reinitializer(N)` and pass it as `upgradeToAndCall` data, so the
+implementation swap and the write land in one transaction. Four things are easy
+to get wrong, and `test/utils/FdcVerifierUpgradeMock.sol` is the worked
+example:
+
+- **Do not gate it `onlyOwner`.** A timelocked `upgradeToAndCall` is replayed
+  by `executeTimelockedCall` as a proxy self-call, so `msg.sender` inside the
+  migration the proxy delegates into is the proxy itself. Guard `owner() ||
+  address(this)`.
+- **The guard is mandatory, not defensive.** An upgrade executed without
+  migration data leaves the reinitializer version unspent, so the function
+  stays callable by anyone and the caller picks the value.
+  `testMigrationReinitializerRejectsStranger` pins this.
+- **Annotate it `@custom:oz-upgrades-validate-as-initializer`.** The validator
+  skips a reinitializer by default and says so on every run, so an unannotated
+  migration goes unchecked.
+- **Idempotence is not a substitute** unless the migration derives what it
+  writes from existing state. A caller-supplied value cannot be idempotent, and
+  a hand-rolled `require(field == 0)` breaks when zero is the intended value.
+
 **At the first deployment, capture the reference build before anything else.**
 Copy `artifacts-upgrades/build-info` for the deployed implementations into a
 tracked, version-named directory: CI artifacts expire in a day and
@@ -527,9 +550,9 @@ voter set — but only *conditional on the mirror running the real `Relay` code*
 Three additions therefore apply to a mirror: **liveness** (roots and
 signing-policy updates must keep being relayed), **initialization** (a wrong
 genesis signing policy is never self-correcting, since each new policy is
-authenticated against the active one), and **whoever can replace its code**. The
-Sepolia and Base Sepolia mirrors are direct deployments today, not proxies, so
-that third one is a property of any future redeployment rather than a live
+authenticated against the active one), and **whoever can replace its code**.
+The Sepolia and Base Sepolia mirrors are direct deployments today, not proxies,
+so that third one is a property of any future redeployment rather than a live
 admin: check it per chain before onboarding, because behind a proxy the admin
 can replace `verify` wholesale.
 
