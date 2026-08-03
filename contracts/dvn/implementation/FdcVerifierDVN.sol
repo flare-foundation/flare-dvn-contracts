@@ -211,7 +211,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         address[] calldata _libs
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _addMessageLibs(_libs);
     }
@@ -234,7 +234,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         address _feeLib
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setFeeLib(_feeLib);
     }
@@ -246,7 +246,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256 _amount
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         require(messageLibs.contains(_lib), OnlyMessageLib());
         require(_to != address(0), ZeroAddress());

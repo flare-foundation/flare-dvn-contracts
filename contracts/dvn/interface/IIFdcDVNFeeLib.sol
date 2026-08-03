@@ -65,6 +65,8 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
     /**
      * @notice Sets (or updates) the pricing config for a destination chain.
      * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @dev Owner-timelocked: a mistyped `fixedUsd` mis-prices the route while
+     *      every gate still passes.
      * @param _config The configuration. `fixedUsd` must be nonzero: it is the
      *        only margin over modelled gas cost, and its presence is what
      *        marks the destination as configured.
@@ -98,6 +100,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
     /**
      * @notice Sets the gas inputs for one destination `verifyPacket`. Same for
      *         every destination; only the destination's gas price differs.
+     * @dev Owner-timelocked; retuning is planned work, never urgent.
      * @param _gasUnits Execution gas; must be nonzero.
      * @param _callDataSize Worst-case calldata size in bytes; must be nonzero.
      */
@@ -112,6 +115,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *         destination mirror `Relay`. One root serves every packet in its
      *         voting round, so charging it per packet over-recovers as volume
      *         grows; lower these to amortize.
+     * @dev Owner-timelocked; retuning is planned work, never urgent.
      * @param _gasUnits Execution gas; must be nonzero.
      * @param _callDataSize Calldata size in bytes; must be nonzero.
      */

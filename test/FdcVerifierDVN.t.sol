@@ -460,6 +460,22 @@ contract FdcVerifierDVNTest is Test {
         assertEq(sendLib.lastAmount(), 123);
     }
 
+    function testWithdrawFeeIsTimelocked() public {
+        dvn.addMessageLibs(_one(address(sendLib)));
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.withdrawFee, (address(sendLib), address(0xFEE), 123));
+        dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
+        assertEq(sendLib.callCount(), 0, "fees moved before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(sendLib.callCount(), 1, "fees not moved after the delay");
+        assertEq(sendLib.lastTo(), address(0xFEE), "recipient changed");
+        assertEq(sendLib.lastAmount(), 123, "amount changed");
+    }
+
     function testWithdrawFeeRevertUnknownLib() public {
         vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
         dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
@@ -992,6 +1008,51 @@ contract FdcVerifierDVNTest is Test {
         vm.warp(start + TIMELOCK);
         dvn.executeTimelockedCall(encodedCall);
         assertTrue(dvn.isPauser(pauser), "pauser not granted after the delay");
+    }
+
+    function testAddMessageLibsIsTimelocked() public {
+        address lib = makeAddr("lateLib");
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Allowlisting a library lets it assign jobs and is a target of
+        // withdrawFee, so it is an expansion of trust and waits like one.
+        bytes memory encodedCall = abi.encodeCall(dvn.addMessageLibs, (_one(lib)));
+        dvn.addMessageLibs(_one(lib));
+        assertFalse(dvn.isMessageLib(lib), "library allowed before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertTrue(dvn.isMessageLib(lib), "library not allowed after the delay");
+    }
+
+    function testSetFeeLibIsTimelocked() public {
+        address newLib = address(new MockFeeLib());
+        address before = address(dvn.feeLib());
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.setFeeLib, (newLib));
+        dvn.setFeeLib(newLib);
+        assertEq(address(dvn.feeLib()), before, "fee lib replaced before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(address(dvn.feeLib()), newLib, "fee lib not replaced after the delay");
+    }
+
+    function testRemovalsStayImmediateWhileTheTimelockIsArmed() public {
+        // The reductions are the incident levers: they must not wait behind the
+        // same delay that guards the expansions above.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.setTimelockDuration(TIMELOCK);
+
+        dvn.removeMessageLibs(_one(SEND_LIB));
+        assertFalse(dvn.isMessageLib(SEND_LIB), "removeMessageLibs was delayed");
+
+        dvn.removeSourceConfig(SRC_EID);
+        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        assertEq(sourceId, bytes32(0), "removeSourceConfig was delayed");
     }
 
     function _one(address _account) private pure returns (address[] memory arr) {

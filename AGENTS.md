@@ -22,9 +22,10 @@ EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
 non-empty per-DVN options) with a replaceable but never-clearable fee lib,
 which also may not quote zero. Sources are configured per LayerZero endpoint
 id. Source additions, pause-role changes, timelock-duration changes, and
-upgrades use the owner timelock; source removal and the send/pricing wiring are
-immediate owner operations. The off-chain worker lives in another repository;
-the deployment tooling is in this one (`deployment/`).
+upgrades use the owner timelock, as do the send-side wiring and every pricing
+setter; the removals that stop a route are immediate owner operations. The
+off-chain worker lives in another repository; the deployment tooling is in this
+one (`deployment/`).
 
 ## Tech Stack
 
@@ -378,18 +379,32 @@ loud that the deploying key keeps it; a zero duration only warns.
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls:
 
+The split is by direction, not by contract: **anything that expands capability,
+extends trust or can mis-price a route waits; anything that withdraws one is
+immediate.** That is what makes the delays affordable — every incident lever is
+on the immediate side, so governance can always stop a route at once, it just
+cannot adjust one at once.
+
 - `onlyOwnerWithTimelock`: `addSourceConfig` (adding a source can weaken
-  verification), pause-role management, `setTimelockDuration` (max 7 days), and
-  `upgradeToAndCall` on both contracts. With a nonzero duration the owner's
-  call only queues (`CallTimelocked`), anyone executes it after its ETA
+  verification), `addMessageLibs` (an allowed library assigns jobs and is a
+  `withdrawFee` target), `setFeeLib` (replaces pricing wholesale),
+  `setDstConfig`, `setVerifyGas` and `setRootRelayGas` (a mistyped value
+  mis-prices or bricks a route while every gate still passes), pause-role
+  management, `withdrawFee` (value extraction), `setTimelockDuration` (max 7
+  days), and `upgradeToAndCall` on both contracts. With a nonzero duration the
+  owner's call only queues (`CallTimelocked`), anyone executes it after its ETA
   (`executeTimelockedCall`), and the owner can cancel; with duration zero it
   executes immediately. Lowering a nonzero duration itself traverses the
   current timelock.
-- Immediate `onlyOwner`: `removeSourceConfig` (incident lever), message-lib and
-  fee-lib wiring, fee withdrawal, all pricing setters, and `transferOwnership`
-  — the two-step accept is its only friction, because
+- Immediate `onlyOwner`: `removeSourceConfig`, `removeMessageLibs` and
+  `removeDstConfig` (the incident levers), `setPriceFeed` — whose zero argument
+  is the documented quote-wide halt — `withdrawFee`, `cancelTimelockedCall`,
+  and `transferOwnership`, whose two-step accept is its only friction because
   `Ownable2StepUpgradeable`'s storage accessor is `private` and a subclass
   cannot set `_pendingOwner` without reimplementing the two-step.
+
+Deploy is unaffected: the duration starts at zero and is armed last, so a run
+that applies destination configs still executes them immediately.
 - `pause`/`unpause` are immediate and role-gated; only `verifyPacket` is
   pause-guarded (it blocks before the Relay fee is spent; stop the send side
   granularly via `removeMessageLibs`). Production must provision nonzero pauser

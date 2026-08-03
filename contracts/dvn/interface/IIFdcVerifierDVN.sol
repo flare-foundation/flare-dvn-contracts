@@ -67,6 +67,8 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
 
     /**
      * @notice Allows one or more message libraries to assign jobs.
+     * @dev Owner-timelocked: an allowed library can assign jobs and is a
+     *      `withdrawFee` target, so this extends trust.
      * @param _libs The message library addresses (e.g. `SendUln302`).
      */
     function addMessageLibs(
@@ -88,6 +90,8 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
 
     /**
      * @notice Withdraws fees accrued to this DVN inside a message library.
+     * @dev Owner-timelocked: it moves accrued fees to an address chosen in the
+     *      queued call.
      * @param _lib The message library holding the fees (must be allowlisted).
      * @param _to Recipient of the withdrawn fees.
      * @param _amount Amount to withdraw in wei.
@@ -103,6 +107,8 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      * @notice Replaces the pricing hook. It cannot be cleared - a zero would
      *         quote every job at zero, so there is no unpriced state to fall
      *         back to.
+     * @dev Owner-timelocked: it replaces the whole pricing contract in one
+     *      call.
      * @param _feeLib The new fee lib address; zero reverts.
      */
     function setFeeLib(

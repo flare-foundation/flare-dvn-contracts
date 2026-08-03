@@ -84,7 +84,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         DstConfig calldata _config
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         // Nonzero fixedUsd marks the destination configured, and is the only
         // margin over modelled cost.
@@ -121,7 +121,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         uint32 _callDataSize
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setVerifyGas(_gasUnits, _callDataSize);
     }
@@ -132,7 +132,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         uint32 _callDataSize
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setRootRelayGas(_gasUnits, _callDataSize);
     }

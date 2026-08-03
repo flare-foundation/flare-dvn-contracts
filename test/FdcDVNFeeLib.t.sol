@@ -131,6 +131,43 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(_implementation(address(feeLib)), v2, "upgrade not applied after delay");
     }
 
+    function testPricingSettersAreTimelocked() public {
+        uint256 start = vm.getBlockTimestamp();
+        feeLib.setTimelockDuration(1 days);
+
+        // A mistyped gas input or fixedUsd mis-prices a route while every gate
+        // still passes, so the change is queued for review rather than applied.
+        bytes memory setGas = abi.encodeCall(feeLib.setVerifyGas, (1, 2));
+        feeLib.setVerifyGas(1, 2);
+        assertEq(feeLib.verifyGasUnits(), VERIFY_GAS_UNITS, "verify gas changed before the delay");
+
+        bytes memory setRoot = abi.encodeCall(feeLib.setRootRelayGas, (3, 4));
+        feeLib.setRootRelayGas(3, 4);
+        assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas changed before the delay");
+
+        IFdcDVNFeeLib.DstConfig memory config = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2});
+        bytes memory setDst = abi.encodeCall(feeLib.setDstConfig, (DST_EID, config));
+        feeLib.setDstConfig(DST_EID, config);
+        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD, "dst config changed before the delay");
+
+        vm.warp(start + 1 days);
+        feeLib.executeTimelockedCall(setGas);
+        feeLib.executeTimelockedCall(setRoot);
+        feeLib.executeTimelockedCall(setDst);
+        assertEq(feeLib.verifyGasUnits(), 1, "verify gas not applied after the delay");
+        assertEq(feeLib.rootRelayGasUnits(), 3, "root relay gas not applied after the delay");
+        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD * 2, "dst config not applied after the delay");
+    }
+
+    function testRemoveDstConfigStaysImmediateWhileTheTimelockIsArmed() public {
+        // Withdrawing a route is the fast lever that makes delaying the setters
+        // affordable: you can always stop selling, just not reprice, at once.
+        feeLib.setTimelockDuration(1 days);
+
+        feeLib.removeDstConfig(DST_EID);
+        assertEq(feeLib.dstConfigs(DST_EID), 0, "removeDstConfig was delayed");
+    }
+
     function testUpgradeWithMigrationData() public {
         // A realistic V2: appended state migrated via a reinitializer passed
         // through upgradeToAndCall data; every storage domain survives.
