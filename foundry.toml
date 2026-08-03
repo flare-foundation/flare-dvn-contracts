@@ -28,8 +28,8 @@ extra_output = ["storageLayout"]
 [dependencies]
 forge-std = "1.16.2"
 flare-periphery = "0.1.52"
-"@openzeppelin-contracts" = "5.6.1"
-"@openzeppelin-contracts-upgradeable" = "5.6.1"
+"@openzeppelin-contracts" = "5.7.0"
+"@openzeppelin-contracts-upgradeable" = "5.7.0"
 "@layerzerolabs-lz-evm-messagelib-v2" = "3.0.159"
 "@layerzerolabs-lz-evm-protocol-v2" = "3.0.159"
 

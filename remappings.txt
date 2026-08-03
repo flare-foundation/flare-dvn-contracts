@@ -1,7 +1,7 @@
 flare-periphery/=dependencies/flare-periphery-0.1.52/
 forge-std/=dependencies/forge-std-1.16.2/src/
-@openzeppelin/contracts/=dependencies/@openzeppelin-contracts-5.6.1/
-@openzeppelin/contracts-upgradeable/=dependencies/@openzeppelin-contracts-upgradeable-5.6.1/
+@openzeppelin/contracts/=dependencies/@openzeppelin-contracts-5.7.0/
+@openzeppelin/contracts-upgradeable/=dependencies/@openzeppelin-contracts-upgradeable-5.7.0/
 @layerzerolabs/lz-evm-protocol-v2/=dependencies/@layerzerolabs-lz-evm-protocol-v2-3.0.159/
 @layerzerolabs/lz-evm-messagelib-v2/=dependencies/@layerzerolabs-lz-evm-messagelib-v2-3.0.159/
 dependencies/@layerzerolabs-lz-evm-protocol-v2-3.0.159/:@openzeppelin/contracts/access/=test/vendor/openzeppelin-contracts-v4/access/
