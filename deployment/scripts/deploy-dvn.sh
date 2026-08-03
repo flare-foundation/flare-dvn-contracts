@@ -48,8 +48,9 @@ fi
 SIGNER_SUPPLIED=0
 for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
   case "$arg" in
-    --private-key*|--account*|--keystore*|--mnemonic*|--interactives* \
-      |--ledger|--trezor|--aws|--gcp|--turnkey|--unlocked)
+    --private-key*|--account*|--keystore*|--mnemonic*|--interactive* \
+      |--ledger|--trezor|--aws|--gcp|--turnkey|--unlocked \
+      |--browser|--session-interactive|--session-trezor)
       SIGNER_SUPPLIED=1
       ;;
     -[!-]*)
