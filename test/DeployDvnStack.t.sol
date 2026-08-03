@@ -62,14 +62,8 @@ contract DeployHarness is DeployDvnStack {
         return CANONICAL_DEPLOYER;
     }
 
-    function requirePinnedAddresses(
-        address _deployer,
-        bytes32 _dvnSalt,
-        bytes32 _feeLibSalt,
-        address _dvnPin,
-        address _feeLibPin
-    ) external pure {
-        _requirePinnedAddresses(_deployer, _dvnSalt, _feeLibSalt, _dvnPin, _feeLibPin);
+    function requirePinnedAddresses(address _deployer, address _dvnPin, address _feeLibPin) external pure {
+        _requirePinnedAddresses(_deployer, _dvnPin, _feeLibPin);
     }
 
     function predictProxy(address _deployer, bytes32 _salt) external pure returns (address) {
@@ -449,11 +443,15 @@ contract DeployDvnStackTest is Test {
 
     address private constant SINGLETON_FACTORY = 0xce0042B868300000d44A59004Da54A005ffdcf9f;
     bytes32 private constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
-    // Restated production salts, parked in step with the script's.
-    // bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.v1");
-    // bytes32 private constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.v1");
+    // Restated live pair, mirroring the script's _dvnSalt/_feeLibSalt while
+    // the pins are zero. Setting the pins flips the script to the production
+    // salts, so activation deliberately fails this suite until these two are
+    // flipped with it.
     bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
     bytes32 private constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.rehearsal");
+    // Restated production salts, which the pin check predicts against.
+    bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
+    bytes32 private constant PRODUCTION_FEE_LIB_SALT = keccak256("flare.dvn.feeLib.v1");
 
     function testProxiesLandWhereThePredictionSays() public {
         MockRelay relay = _relayForStack();
@@ -632,61 +630,45 @@ contract DeployDvnStackTest is Test {
         // A partial activation - one pin set, one forgotten - must abort
         // before either prediction is consulted.
         vm.expectRevert(bytes("one proxy pin set without the other: production activation is partial"));
-        harness.requirePinnedAddresses(
-            address(0xACC), DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, address(0xD00D), address(0)
-        );
+        harness.requirePinnedAddresses(address(0xACC), address(0xD00D), address(0));
 
         vm.expectRevert(bytes("one proxy pin set without the other: production activation is partial"));
-        harness.requirePinnedAddresses(
-            address(0xACC), DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, address(0), address(0xD00D)
-        );
+        harness.requirePinnedAddresses(address(0xACC), address(0), address(0xD00D));
 
-        // Both zero over the rehearsal pair is the rehearsal phase: allowed.
-        harness.requirePinnedAddresses(address(0xACC), DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, address(0), address(0));
+        // Both zero is the rehearsal phase: allowed.
+        harness.requirePinnedAddresses(address(0xACC), address(0), address(0));
     }
 
-    function testProductionSaltsRequireThePins() public {
-        // The salt swap is the step no production activation can skip, so it
-        // is the step that drags the pins in: zero pins are only legal while
-        // both salts are still the rehearsal pair.
-        bytes32 dvnV1 = keccak256("flare.dvn.verifier.v1");
-        bytes32 feeLibV1 = keccak256("flare.dvn.feeLib.v1");
-
-        vm.expectRevert(bytes("production salts but no address pins: production activation is partial"));
-        harness.requirePinnedAddresses(address(0xACC), dvnV1, feeLibV1, address(0), address(0));
-
-        // One swapped salt is already enough to demand them.
-        vm.expectRevert(bytes("production salts but no address pins: production activation is partial"));
-        harness.requirePinnedAddresses(address(0xACC), dvnV1, FEE_LIB_PROXY_SALT, address(0), address(0));
-
-        vm.expectRevert(bytes("production salts but no address pins: production activation is partial"));
-        harness.requirePinnedAddresses(address(0xACC), DVN_PROXY_SALT, feeLibV1, address(0), address(0));
-    }
-
-    function testMismatchedPinsAbort() public {
+    function testPinsFromRehearsalSaltsAbort() public {
+        // The trap the pins exist for: computing them from whatever salts are
+        // live. The check predicts against the production salts alone, so a
+        // pin derived from the rehearsal pair can never activate anything.
         address deployer = address(0xACC);
         address dvnPin = harness.predictProxy(deployer, DVN_PROXY_SALT);
         address feeLibPin = harness.predictProxy(deployer, FEE_LIB_PROXY_SALT);
 
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddresses(deployer, dvnPin, feeLibPin);
+    }
+
+    function testMismatchedPinsAbort() public {
+        address deployer = address(0xACC);
+        address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
+        address feeLibPin = harness.predictProxy(deployer, PRODUCTION_FEE_LIB_SALT);
+
         // Correct pins pass: the activated state.
-        harness.requirePinnedAddresses(deployer, DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, dvnPin, feeLibPin);
+        harness.requirePinnedAddresses(deployer, dvnPin, feeLibPin);
 
-        // Each prediction disagreeing aborts on its own message; a stale
-        // salt or another account moves the prediction, never the pin.
-        vm.expectRevert(
-            bytes("DVN would not land at the pinned address: rehearsal salts still active, or the wrong account")
-        );
-        harness.requirePinnedAddresses(deployer, DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, feeLibPin, feeLibPin);
+        // Each prediction disagreeing aborts on its own message; a wrong
+        // value or another account moves the prediction, never the pin.
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddresses(deployer, feeLibPin, feeLibPin);
 
-        vm.expectRevert(
-            bytes("fee lib would not land at the pinned address: rehearsal salts still active, or the wrong account")
-        );
-        harness.requirePinnedAddresses(deployer, DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, dvnPin, dvnPin);
+        vm.expectRevert(bytes("fee lib would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddresses(deployer, dvnPin, dvnPin);
 
-        vm.expectRevert(
-            bytes("DVN would not land at the pinned address: rehearsal salts still active, or the wrong account")
-        );
-        harness.requirePinnedAddresses(address(0xBAD), DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, dvnPin, feeLibPin);
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddresses(address(0xBAD), dvnPin, feeLibPin);
     }
 
     function testThePredictionMatchesTheDeployer() public {

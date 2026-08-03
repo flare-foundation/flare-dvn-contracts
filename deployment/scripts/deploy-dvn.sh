@@ -91,9 +91,15 @@ fi
 
 # Run forge script
 # Outputs to forge-deploy-output.txt in root so save-deployed-addresses.ts can pick it up
+# --slow sends each transaction only after its predecessor confirmed and
+# succeeded. Without it, an on-chain revert mid-sequence does not stop the
+# rest: configuration calls to a proxy that never deployed succeed as no-ops
+# against a codeless address, and the DVN proxy can land half-wired at its
+# canonical address.
 forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --rpc-url "${!RPC_ENV_VAR}" \
   --offline \
+  --slow \
   --sig "run(string)" "$NETWORK" \
   --broadcast \
   ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} | tee forge-deploy-output.txt

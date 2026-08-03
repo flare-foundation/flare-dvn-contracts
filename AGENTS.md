@@ -138,6 +138,9 @@ then neither required nor used, and the address record is still written because
 the wrapper is not bypassed. The one refused pass-through is `--resume`: it
 replays the broadcast queue without re-simulating `run()`, skipping the
 script's checks and producing nothing for the recorder - re-run instead.
+Broadcasts are serialized (`--slow`): each transaction is sent only after
+its predecessor confirmed and succeeded, so an on-chain revert stops the run
+there instead of letting later transactions land against missing state.
 A receive-only chain still gets a fee lib with no
 destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
@@ -168,11 +171,13 @@ Three properties are worth understanding:
   publish an address in advance - but that account must sign every chain's
   deployment. The script enforces that: `CANONICAL_DEPLOYER` pins the account
   (zero, blocking every non-local run, until it is chosen), and any other
-  signer is refused. At production activation the two proxy addresses are
-  pinned the same way - `EXPECTED_DVN_PROXY` and `EXPECTED_FEE_LIB_PROXY`.
-  Zero pins are only legal while both salts are still the rehearsal pair,
-  and set pins must match what the account and salts predict, so a partial
-  activation - in either direction - aborts before anything deploys. Claim
+  signer is refused. Pinning the two proxy addresses - `EXPECTED_DVN_PROXY`
+  and `EXPECTED_FEE_LIB_PROXY` - is the whole production activation: which
+  salt pair is live follows from the pins, zero pins rehearsing at
+  `.rehearsal` addresses and set pins deploying production, so there is no
+  separate salt swap to forget. The pins must equal what the canonical
+  account and the production salts predict - never the live ones - so a pin
+  computed from anything else aborts before anything deploys. Claim
   addresses on every planned chain early rather than leaving the key on the
   critical path.
 - **The address does not commit to the code**, unlike CREATE2. Verifying "the

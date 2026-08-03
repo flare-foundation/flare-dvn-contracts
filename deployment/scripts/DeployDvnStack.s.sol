@@ -56,22 +56,21 @@ contract DeployDvnStack is Script {
     bytes32 internal constant SINGLETON_FACTORY_CODE_HASH =
         0xc4d5542b53a8b779595a20a8ddd60e58a6c49d3c3decc2df83ced1c69c8ca807;
 
-    // All three are fixed rather than configured, because their correctness is
-    // that every chain uses the same value: a per-chain file is the one place
-    // where that cannot be enforced. Changing any of them moves an address
-    // permanently, so a redeployment bumps the version deliberately, in code.
-    // The deployer's salt is never parked: it holds ownerless shared
+    // All salts are fixed rather than configured, because their correctness
+    // is that every chain uses the same value: a per-chain file is the one
+    // place where that cannot be enforced. Changing any of them moves an
+    // address permanently, so a redeployment bumps the version deliberately,
+    // in code. The deployer has one salt only: it holds ownerless shared
     // infrastructure, so a rehearsal placing the frozen bytes at the
     // production address is the deployment production then reuses.
     bytes32 internal constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
-    // The production salts, parked so a rehearsal cannot occupy their
-    // addresses. Before the first production deployment, swap them in, delete
-    // the rehearsal pair - here and in the test restatements - and set the
-    // address pins below, which then enforce the swap.
-    // bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.v1");
-    // bytes32 internal constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.v1");
-    bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
-    bytes32 internal constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.rehearsal");
+    // Both proxy salt pairs stay defined; which pair is live follows from the
+    // address pins alone (_dvnSalt/_feeLibSalt), so there is no separate salt
+    // swap to make - or forget - at production activation.
+    bytes32 internal constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
+    bytes32 internal constant PRODUCTION_FEE_LIB_SALT = keccak256("flare.dvn.feeLib.v1");
+    bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 internal constant REHEARSAL_FEE_LIB_SALT = keccak256("flare.dvn.feeLib.rehearsal");
 
     // Where CREATE3_DEPLOYER_SALT puts the frozen deployer. Recorded rather than
     // only computed, so a change to the salt or the factory is caught too.
@@ -89,12 +88,12 @@ contract DeployDvnStack is Script {
     // Zero until the account is chosen, which blocks every non-local run.
     address internal constant CANONICAL_DEPLOYER = address(0);
 
-    // The production proxy addresses, and the production switch: zero is the
-    // rehearsal phase, where non-local runs land at rehearsal-salt addresses
-    // and claim nothing production-shaped. Set both - derived from the
-    // production salts and the canonical account - and any run whose account
-    // or salts disagree aborts instead of landing elsewhere, so a partial
-    // activation cannot deploy anything.
+    // The production proxy addresses, and the whole production activation:
+    // while both are zero, every run rehearses - deploying at rehearsal-salt
+    // addresses that claim nothing production-shaped. Setting them moves
+    // every run to the production salts, whose predictions must then equal
+    // the pins, so a pin computed from anything but the production salts and
+    // the canonical account aborts instead of landing elsewhere.
     address internal constant EXPECTED_DVN_PROXY = address(0);
     address internal constant EXPECTED_FEE_LIB_PROXY = address(0);
 
@@ -220,7 +219,7 @@ contract DeployDvnStack is Script {
         // can only hold what this account deployed under this salt, so code
         // there is a prior run that died before the DVN. A config cannot name
         // a fee lib address at all - nothing can wire one from elsewhere.
-        address predicted = create3.addressOf(_deployer, FEE_LIB_PROXY_SALT);
+        address predicted = create3.addressOf(_deployer, _feeLibSalt());
         if (predicted.code.length > 0) {
             _validateFeeLib(predicted, fdcHomeEid);
             feeLibAddr = predicted;
@@ -241,7 +240,7 @@ contract DeployDvnStack is Script {
         // The implementation address differs per chain and does not matter:
         // CREATE3 ignores creation code, so only the salt fixes the proxy.
         feeLibAddr = create3.deploy(
-            FEE_LIB_PROXY_SALT,
+            _feeLibSalt(),
             abi.encodePacked(
                 type(FdcDVNFeeLibProxy).creationCode,
                 abi.encode(
@@ -333,7 +332,7 @@ contract DeployDvnStack is Script {
         uint32 localEid = _toUint32(vm.parseJsonUint(_config, ".localEid"));
         deployedDvn = FdcVerifierDVN(
             create3.deploy(
-                DVN_PROXY_SALT,
+                _dvnSalt(),
                 abi.encodePacked(
                     type(FdcVerifierDVNProxy).creationCode,
                     abi.encode(
@@ -591,22 +590,15 @@ contract DeployDvnStack is Script {
             _deployer == CANONICAL_DEPLOYER,
             "not the canonical deployer: proxy addresses derive from that account, so it must sign every chain"
         );
-        _requirePinnedAddresses(
-            _deployer, DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, EXPECTED_DVN_PROXY, EXPECTED_FEE_LIB_PROXY
-        );
+        _requirePinnedAddresses(_deployer, EXPECTED_DVN_PROXY, EXPECTED_FEE_LIB_PROXY);
     }
 
     // Pins are checked as a pair so a partial activation cannot slip through
-    // half-armed, and against predictions computed from the account and the
-    // live salts - the two inputs a production activation must change - so
-    // either one forgotten aborts the run. Rehearsal mode is keyed off the
-    // salts, not the pins: zero pins are only legal over the rehearsal pair,
-    // so the salt swap cannot be made without stating the pins, and every
-    // path to production forces the full set.
+    // half-armed, and against predictions computed from the production salts
+    // alone - never the live ones - so pins derived from anything else, the
+    // rehearsal salts included, can never activate anything.
     function _requirePinnedAddresses(
         address _deployer,
-        bytes32 _dvnSalt,
-        bytes32 _feeLibSalt,
         address _dvnPin,
         address _feeLibPin
     )
@@ -617,21 +609,27 @@ contract DeployDvnStack is Script {
             "one proxy pin set without the other: production activation is partial"
         );
         if (_dvnPin == address(0)) {
-            require(
-                _dvnSalt == keccak256("flare.dvn.verifier.rehearsal")
-                    && _feeLibSalt == keccak256("flare.dvn.feeLib.rehearsal"),
-                "production salts but no address pins: production activation is partial"
-            );
             return;
         }
         require(
-            _predictProxy(_deployer, _dvnSalt) == _dvnPin,
-            "DVN would not land at the pinned address: rehearsal salts still active, or the wrong account"
+            _predictProxy(_deployer, PRODUCTION_DVN_SALT) == _dvnPin,
+            "DVN would not land at the pinned address: wrong pin value or wrong account"
         );
         require(
-            _predictProxy(_deployer, _feeLibSalt) == _feeLibPin,
-            "fee lib would not land at the pinned address: rehearsal salts still active, or the wrong account"
+            _predictProxy(_deployer, PRODUCTION_FEE_LIB_SALT) == _feeLibPin,
+            "fee lib would not land at the pinned address: wrong pin value or wrong account"
         );
+    }
+
+    // Which salt pair is live follows from the pins alone: zero pins
+    // rehearse, set pins deploy production. There is no third state - the
+    // pair rule above rejects one pin without the other before any broadcast.
+    function _dvnSalt() internal pure returns (bytes32) {
+        return EXPECTED_DVN_PROXY == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+    }
+
+    function _feeLibSalt() internal pure returns (bytes32) {
+        return EXPECTED_FEE_LIB_PROXY == address(0) ? REHEARSAL_FEE_LIB_SALT : PRODUCTION_FEE_LIB_SALT;
     }
 
     // Restates the Create3Deployer's derivation - the caller-namespaced salt,
