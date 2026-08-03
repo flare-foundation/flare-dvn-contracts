@@ -115,8 +115,10 @@ true`** — which then warns instead, and itself rejects an `owner` naming anyon
 else, since the handover would happen regardless and the flag would be a lie.
 Only `local` declares it; `coston2`, `sepolia` and `base-sepolia` ship a bare
 zero `owner`, so none of them deploys until it either names governance or
-declares the flag. **There is no per-network exemption** — `local` is subject
-to every gate and passes them by being a complete config, not by being special.
+declares the flag. **No network is exempt from the config gates** — `local`
+passes them by being a complete config, not by being special. Its one true
+exemption is the canonical-signer check: nothing derived from a development
+key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
 before anything is deployed. Reused contracts are validated (code +
 wiring-critical getters) but keep their existing governance and are not
@@ -132,23 +134,31 @@ forge signs with. Arguments after `<network>` pass through to `forge script`,
 so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
 `--ledger`) signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is
 then neither required nor used, and the address record is still written because
-the wrapper is not bypassed. A receive-only chain still gets a fee lib with no
+the wrapper is not bypassed. The one refused pass-through is `--resume`: it
+replays the broadcast queue without re-simulating `run()`, skipping the
+script's checks and producing nothing for the recorder - re-run instead.
+A receive-only chain still gets a fee lib with no
 destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
-**Everything this run deploys lands deterministically.** Both proxies go
+**Every proxy this run deploys lands deterministically.** Both proxies go
 through a `Create3Deployer`, at an address fixed by a salt and the deploying
 account alone - so every chain agrees, even though `relay`, `receiveUln302`
-and `localEid` differ. There is no other deploy path: an address that
-followed the deployer's nonce could not match another chain's, and no
-configuration wants that. Reuse is the one exception: a fee lib wired via
-`feeLib.address` was not deployed by this run, and nothing requires the
-reused address to be the deterministic one. That same key is the recovery
-for a run that died between the two proxies - wire the already-deployed lib
-and re-run. The salts are constants in the deploy script rather than config
-values, because their correctness *is* being identical everywhere, and four
-per-chain files are the one place that cannot be enforced.
+and `localEid` differ. Implementations are ordinary nonce deployments: their
+addresses differ per chain, and nothing keys on them. There is no other path
+for a proxy: an address that followed the deployer's nonce could not match
+another chain's, and no configuration wants that. Reuse is the one
+exception: a fee lib wired via `feeLib.address` was not deployed by this
+run, and nothing requires the reused address to be the deterministic one.
+That same key is the recovery for a run that died between the two proxies -
+wire the already-deployed lib and re-run. A run that dies later, after the
+DVN proxy lands, cannot be re-run at all: the DVN's salt is consumed. Recover
+by hand instead - every remaining step is an ordinary owner call, and the
+deployer still holds ownership because the handover comes last. The salts
+are constants in the deploy script rather than config values, because their
+correctness *is* being identical everywhere, and four per-chain files are
+the one place that cannot be enforced.
 
 Three properties are worth understanding:
 
@@ -159,19 +169,26 @@ Three properties are worth understanding:
   publish an address in advance - but that account must sign every chain's
   deployment. The script enforces that: `CANONICAL_DEPLOYER` pins the account
   (zero, blocking every non-local run, until it is chosen), and any other
-  signer is refused. Claim addresses on every planned chain early rather than
-  leaving the key on the critical path.
+  signer is refused. At production activation the two proxy addresses are
+  pinned the same way - `EXPECTED_DVN_PROXY` and `EXPECTED_FEE_LIB_PROXY`.
+  Zero pins are only legal while both salts are still the rehearsal pair,
+  and set pins must match what the account and salts predict, so a partial
+  activation - in either direction - aborts before anything deploys. Claim
+  addresses on every planned chain early rather than leaving the key on the
+  critical path.
 - **The address does not commit to the code**, unlike CREATE2. Verifying "the
   DVN is at 0xABC everywhere" still means checking code hashes per chain.
 - **The chain of custody is three links**: EIP-2470's factory, at one address
   on every chain because it came from a pre-signed transaction, deploys the
   `Create3Deployer` under a fixed salt, which in turn deploys the proxies.
   Both fixed-address links are trusted by pinned code hash, never by address
-  alone, so a chain with counterfeit or corrupt code at either - a wrong RPC,
-  a non-canonical fork - aborts, as does a chain without the factory; the
-  remedy there is to push its pre-signed transaction, not to deploy
-  non-uniformly. A factory reporting failure - EIP-2470 returns the zero
-  address rather than reverting - also aborts. The deployer deploys from
+  alone. The deployer's hash is checked on every run, found or freshly
+  deployed; the factory is consulted - and hash-checked - only on a chain
+  where the deployer is not yet present. There, counterfeit code at either
+  address - a wrong RPC, a non-canonical fork - aborts the run, as does a
+  missing factory; the remedy is to push its pre-signed transaction, not to
+  deploy non-uniformly. A factory reporting failure - EIP-2470 returns the
+  zero address rather than reverting - also aborts. The deployer deploys from
   creation code frozen in `Create3DeployerCode.sol` - a recompile must never
   move the address - and the compiler input that reproduces those bytes byte
   for byte is archived under `deployment/reference-builds/Create3Deployer.v1/`.

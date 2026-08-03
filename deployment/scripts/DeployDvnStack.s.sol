@@ -3,6 +3,7 @@ pragma solidity ^0.8.35;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
+import {Create3} from "@openzeppelin/contracts/utils/Create3.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
@@ -63,8 +64,9 @@ contract DeployDvnStack is Script {
     // production address is the deployment production then reuses.
     bytes32 internal constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
     // The production salts, parked so a rehearsal cannot occupy their
-    // addresses. Before the first production deployment, swap them in and
-    // delete the rehearsal pair - here and in the test restatements.
+    // addresses. Before the first production deployment, swap them in, delete
+    // the rehearsal pair - here and in the test restatements - and set the
+    // address pins below, which then enforce the swap.
     // bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.v1");
     // bytes32 internal constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.v1");
     bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
@@ -86,6 +88,15 @@ contract DeployDvnStack is Script {
     // Zero until the account is chosen, which blocks every non-local run.
     address internal constant CANONICAL_DEPLOYER = address(0);
 
+    // The production proxy addresses, and the production switch: zero is the
+    // rehearsal phase, where non-local runs land at rehearsal-salt addresses
+    // and claim nothing production-shaped. Set both - derived from the
+    // production salts and the canonical account - and any run whose account
+    // or salts disagree aborts instead of landing elsewhere, so a partial
+    // activation cannot deploy anything.
+    address internal constant EXPECTED_DVN_PROXY = address(0);
+    address internal constant EXPECTED_FEE_LIB_PROXY = address(0);
+
     // Internal so the test harness can drive `_run` and inspect the result.
     FdcDVNFeeLib internal deployedFeeLib;
     FdcVerifierDVN internal deployedDvn;
@@ -95,8 +106,8 @@ contract DeployDvnStack is Script {
     // Implementations behind the proxies, zero unless deployed by this run.
     address internal feeLibImplementation;
     address internal dvnImplementation;
-    // Set by _resolveCreate3 before anything deploys; both proxies go
-    // through it, always.
+    // Set by _resolveCreate3 before anything deploys; every proxy this run
+    // deploys goes through it (a reused fee lib is wired, not deployed).
     ICreate3Deployer internal create3;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
@@ -426,7 +437,7 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // Both proxies are deployed through this, always: an address that follows
+    // Every proxy this run deploys goes through this: an address that follows
     // the deployer's nonce could not match another chain's, and there is no
     // configuration under which we want that. A chain missing the EIP-2470
     // factory fails here, and the remedy is to push its pre-signed transaction
@@ -574,6 +585,60 @@ contract DeployDvnStack is Script {
             _deployer == CANONICAL_DEPLOYER,
             "not the canonical deployer: proxy addresses derive from that account, so it must sign every chain"
         );
+        _requirePinnedAddresses(
+            _deployer, DVN_PROXY_SALT, FEE_LIB_PROXY_SALT, EXPECTED_DVN_PROXY, EXPECTED_FEE_LIB_PROXY
+        );
+    }
+
+    // Pins are checked as a pair so a partial activation cannot slip through
+    // half-armed, and against predictions computed from the account and the
+    // live salts - the two inputs a production activation must change - so
+    // either one forgotten aborts the run. Rehearsal mode is keyed off the
+    // salts, not the pins: zero pins are only legal over the rehearsal pair,
+    // so the salt swap cannot be made without stating the pins, and every
+    // path to production forces the full set.
+    function _requirePinnedAddresses(
+        address _deployer,
+        bytes32 _dvnSalt,
+        bytes32 _feeLibSalt,
+        address _dvnPin,
+        address _feeLibPin
+    )
+        internal pure
+    {
+        require(
+            (_dvnPin == address(0)) == (_feeLibPin == address(0)),
+            "one proxy pin set without the other: production activation is partial"
+        );
+        if (_dvnPin == address(0)) {
+            require(
+                _dvnSalt == keccak256("flare.dvn.verifier.rehearsal")
+                    && _feeLibSalt == keccak256("flare.dvn.feeLib.rehearsal"),
+                "production salts but no address pins: production activation is partial"
+            );
+            return;
+        }
+        require(
+            _predictProxy(_deployer, _dvnSalt) == _dvnPin,
+            "DVN would not land at the pinned address: rehearsal salts still active, or the wrong account"
+        );
+        require(
+            _predictProxy(_deployer, _feeLibSalt) == _feeLibPin,
+            "fee lib would not land at the pinned address: rehearsal salts still active, or the wrong account"
+        );
+    }
+
+    // Restates the Create3Deployer's derivation - the caller-namespaced salt,
+    // then CREATE3 - so the pins hold before the deployer exists on a chain,
+    // and independently of the contract they are checking.
+    function _predictProxy(
+        address _deployer,
+        bytes32 _salt
+    )
+        internal pure
+        returns (address)
+    {
+        return Create3.computeAddress(keccak256(abi.encode(_deployer, _salt)), CREATE3_DEPLOYER);
     }
 
     function _network() internal view returns (string memory) {

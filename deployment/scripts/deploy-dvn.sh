@@ -23,6 +23,18 @@ NETWORK="$1"
 shift
 FORGE_ARGS=(${@+"$@"})
 
+# --resume replays the signed broadcast queue without re-simulating run():
+# the network and canonical-signer checks would not re-run, nothing would be
+# logged for the address recorder, and it would then fail after transactions
+# may already have landed. Recover by re-running instead, wiring what already
+# deployed.
+for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
+  if [[ "$arg" == --resume* ]]; then
+    echo "--resume skips the script's own checks and the address recorder; re-run the deployment instead" >&2
+    exit 2
+  fi
+done
+
 # Convert network to uppercase and build env var name (dashes become underscores)
 NETWORK_UPPER=$(echo "$NETWORK" | tr '[:lower:]-' '[:upper:]_')
 RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
