@@ -26,8 +26,9 @@ import {Create3DeployerCode} from "./Create3DeployerCode.sol";
  *   0. Governance pre-flight, before anything is deployed: a config that could
  *      never hand ownership over is rejected unless it declares
  *      `keepDeployerAsOwner`.
- *   1. The fee lib, deployed here or reused via `feeLib.address`. Every network
- *      needs one - step 3 refuses a DVN without it.
+ *   1. The fee lib, deployed here - or, on a resumed run, found already at
+ *      its deterministic address and validated. Every network needs one -
+ *      step 3 refuses a DVN without it.
  *   2. Destination configs for a newly deployed fee lib.
  *   3. DVN wired to the fee and send libraries.
  *   4. Inbound source configs.
@@ -100,14 +101,14 @@ contract DeployDvnStack is Script {
     // Internal so the test harness can drive `_run` and inspect the result.
     FdcDVNFeeLib internal deployedFeeLib;
     FdcVerifierDVN internal deployedDvn;
-    // Address actually wired (deployed by this run or supplied via
-    // "feeLib.address").
+    // Address actually wired: deployed by this run, or found at its
+    // deterministic address by a resumed one.
     address internal feeLibAddr;
     // Implementations behind the proxies, zero unless deployed by this run.
     address internal feeLibImplementation;
     address internal dvnImplementation;
     // Set by _resolveCreate3 before anything deploys; every proxy this run
-    // deploys goes through it (a reused fee lib is wired, not deployed).
+    // deploys goes through it (a found fee lib is wired, not deployed).
     ICreate3Deployer internal create3;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
@@ -210,14 +211,20 @@ contract DeployDvnStack is Script {
             return;
         }
         // Read and check before branching: the exempt chain is a mesh property,
-        // so a reused lib has to agree with the manifest rather than silently
+        // so a found lib has to agree with the manifest rather than silently
         // keeping whatever it was initialized with. Required, not defaulted - an
         // omitted key would charge the home chain for a relay that never happens.
         uint32 fdcHomeEid = _toUint32(vm.parseJsonUint(_config, ".feeLib.fdcHomeEid"));
         _checkFdcHomeEid(_config, fdcHomeEid);
-        if (vm.keyExistsJson(_config, ".feeLib.address")) {
-            feeLibAddr = vm.parseJsonAddress(_config, ".feeLib.address");
-            _validateFeeLib(feeLibAddr, fdcHomeEid);
+        // Resume is by detection, not configuration: the deterministic address
+        // can only hold what this account deployed under this salt, so code
+        // there is a prior run that died before the DVN. A config cannot name
+        // a fee lib address at all - nothing can wire one from elsewhere.
+        address predicted = create3.addressOf(_deployer, FEE_LIB_PROXY_SALT);
+        if (predicted.code.length > 0) {
+            _validateFeeLib(predicted, fdcHomeEid);
+            feeLibAddr = predicted;
+            console2.log(string.concat("Found FdcDVNFeeLib already deployed: ", vm.toString(predicted)));
             return;
         }
         console2.log("Deploying FdcDVNFeeLib...");
@@ -265,7 +272,7 @@ contract DeployDvnStack is Script {
         // not applied.
         if (address(deployedFeeLib) == address(0)) {
             if (feeLibAddr != address(0)) {
-                console2.log("WARNING: dstConfigs present but fee lib was reused - set them via its owner; skipping");
+                console2.log("WARNING: fee lib already exists - dstConfigs are set via its owner; skipping");
             }
             return;
         }
@@ -494,28 +501,27 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // A reused fee lib must exist and be initialized, failing here rather than
-    // at first quote. A wrong but initialized address is not caught, beyond the
-    // exempt chain having to match: a lib from another mesh, or one predating
-    // the field, would otherwise keep exempting a chain that needs relaying.
+    // A found fee lib must be initialized and agree with today's manifest,
+    // failing here rather than at first quote. A wrong but initialized lib is
+    // not caught beyond the exempt chain having to match: one from an older
+    // script version would otherwise keep whatever it was built with.
     function _validateFeeLib(
         address _feeLib,
         uint32 _fdcHomeEid
     )
         internal view
     {
-        require(_feeLib.code.length > 0, "feeLib.address has no code");
         // Decimals and gas inputs are set at init and never zeroed. priceFeed is
         // not checked: zero is the fail-closed incident state, not uninitialized.
-        require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "feeLib.address not initialized");
-        require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "feeLib.address not initialized");
-        // The exempt chain has no setter, so a lib from another mesh - or one
+        require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "existing fee lib not initialized");
+        require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "existing fee lib not initialized");
+        // The exempt chain has no setter, so a lib from an older run - or one
         // predating the field, whose missing getter makes this revert - would
         // keep exempting a destination that needs relaying, with no way to
         // correct it short of a new fee lib.
         require(
             FdcDVNFeeLib(_feeLib).fdcHomeEid() == _fdcHomeEid,
-            "feeLib.address exempts a different chain from root relaying"
+            "existing fee lib exempts a different chain from root relaying"
         );
     }
 

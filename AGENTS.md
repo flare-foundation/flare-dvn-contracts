@@ -102,7 +102,8 @@ aborts when the two disagree, so an RPC URL pasted under the wrong key cannot
 deploy another chain's stack and overwrite its address record.
 
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
-optionally deploys (or reuses, via `feeLib.address`) the fee lib, applies
+deploys the fee lib - or, on a resumed run, finds and validates the one
+already at its deterministic address - applies
 `dstConfigs` to a newly deployed fee lib, deploys the DVN with its
 fee/message-library wiring, adds sources and pause roles, then arms the
 timelock and starts the two-step ownership transfer for the contracts created
@@ -120,9 +121,9 @@ passes them by being a complete config, not by being special. Its one true
 exemption is the canonical-signer check: nothing derived from a development
 key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
-before anything is deployed. Reused contracts are validated (code +
-wiring-critical getters) but keep their existing governance and are not
-reconfigured. Deployed and reused addresses are recorded in
+before anything is deployed. A found fee lib is validated against today's
+manifest (wiring-critical getters) but keeps its existing configuration and
+governance. Deployed and found addresses are recorded in
 `deployment/deploys/<network>.json`, proxies and their implementations
 separately — the latter under `<Contract>Implementation`, for source
 verification and upgrade baselines. A
@@ -142,23 +143,21 @@ destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
-**Every proxy this run deploys lands deterministically.** Both proxies go
+**Both proxies sit at their deterministic addresses, always.** They go
 through a `Create3Deployer`, at an address fixed by a salt and the deploying
 account alone - so every chain agrees, even though `relay`, `receiveUln302`
 and `localEid` differ. Implementations are ordinary nonce deployments: their
-addresses differ per chain, and nothing keys on them. There is no other path
-for a proxy: an address that followed the deployer's nonce could not match
-another chain's, and no configuration wants that. Reuse is the one
-exception: a fee lib wired via `feeLib.address` was not deployed by this
-run, and nothing requires the reused address to be the deterministic one.
-That same key is the recovery for a run that died between the two proxies -
-wire the already-deployed lib and re-run. A run that dies later, after the
-DVN proxy lands, cannot be re-run at all: the DVN's salt is consumed. Recover
-by hand instead - every remaining step is an ordinary owner call, and the
-deployer still holds ownership because the handover comes last. The salts
-are constants in the deploy script rather than config values, because their
-correctness *is* being identical everywhere, and four per-chain files are
-the one place that cannot be enforced.
+addresses differ per chain, and nothing keys on them. There is no other
+path: a config cannot name a fee lib address at all. A run that died between
+the two proxies simply re-runs - it finds its own fee lib at the predicted
+address, validates it against today's manifest, and deploys only what is
+missing. A run that dies later, after the DVN proxy lands, cannot be re-run
+at all: the DVN's salt is consumed. Recover by hand instead - every
+remaining step is an ordinary owner call, and the deployer still holds
+ownership because the handover comes last. The salts are constants in the
+deploy script rather than config values, because their correctness *is*
+being identical everywhere, and four per-chain files are the one place that
+cannot be enforced.
 
 Three properties are worth understanding:
 
