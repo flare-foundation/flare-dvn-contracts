@@ -123,8 +123,9 @@ wiring-critical getters) but keep their existing governance and are not
 reconfigured. Deployed and reused addresses are recorded in
 `deployment/deploys/<network>.json`, proxies and their implementations
 separately — the latter under `<Contract>Implementation`, for source
-verification and upgrade baselines. A reused proxy records no implementation,
-since this run did not deploy one. The wrapper loads `.env` when present;
+verification and upgrade baselines. A
+reused proxy records no implementation, since this run did not deploy one.
+The wrapper loads `.env` when present;
 `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
 come from the environment. The initial owner of every proxy is the account
 forge signs with. Arguments after `<network>` pass through to `forge script`,
@@ -135,6 +136,50 @@ the wrapper is not bypassed. A receive-only chain still gets a fee lib with no
 destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
+
+**Everything this run deploys lands deterministically.** Both proxies go
+through a `Create3Deployer`, at an address fixed by a salt and the deploying
+account alone - so every chain agrees, even though `relay`, `receiveUln302`
+and `localEid` differ. There is no other deploy path: an address that
+followed the deployer's nonce could not match another chain's, and no
+configuration wants that. Reuse is the one exception: a fee lib wired via
+`feeLib.address` was not deployed by this run, and nothing requires the
+reused address to be the deterministic one. That same key is the recovery
+for a run that died between the two proxies - wire the already-deployed lib
+and re-run. The salts are constants in the deploy script rather than config
+values, because their correctness *is* being identical everywhere, and four
+per-chain files are the one place that cannot be enforced.
+
+Three properties are worth understanding:
+
+- **The deploying account is part of the address.** Salts are namespaced by
+  `msg.sender`, because the salt is public in the deployment calldata: once one
+  chain is deployed anyone can read it and claim the same address on a chain
+  not yet reached. Namespacing makes that harmless, and makes it safe to
+  publish an address in advance - but that account must sign every chain's
+  deployment. The script enforces that: `CANONICAL_DEPLOYER` pins the account
+  (zero, blocking every non-local run, until it is chosen), and any other
+  signer is refused. Claim addresses on every planned chain early rather than
+  leaving the key on the critical path.
+- **The address does not commit to the code**, unlike CREATE2. Verifying "the
+  DVN is at 0xABC everywhere" still means checking code hashes per chain.
+- **The chain of custody is three links**: EIP-2470's factory, at one address
+  on every chain because it came from a pre-signed transaction, deploys the
+  `Create3Deployer` under a fixed salt, which in turn deploys the proxies.
+  Both fixed-address links are trusted by pinned code hash, never by address
+  alone, so a chain with counterfeit or corrupt code at either - a wrong RPC,
+  a non-canonical fork - aborts, as does a chain without the factory; the
+  remedy there is to push its pre-signed transaction, not to deploy
+  non-uniformly. A factory reporting failure - EIP-2470 returns the zero
+  address rather than reverting - also aborts. The deployer deploys from
+  creation code frozen in `Create3DeployerCode.sol` - a recompile must never
+  move the address - and the compiler input that reproduces those bytes byte
+  for byte is archived under `deployment/reference-builds/Create3Deployer.v1/`.
+
+Redeploying a stack on a chain that already has one needs a new salt, which
+means bumping the version in the script deliberately. At that point that
+chain's address no longer matches the others, so record it as an exception in
+`deployment/deploys/`.
 
 **`local` means Anvil forked from Coston2**, not bare Anvil. `local.json`
 carries Coston2's real Relay, ReceiveUln302 and PriceFeed, so those addresses

@@ -9,6 +9,12 @@ import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {PartialFeeLibStub} from "./utils/PartialFeeLibStub.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
+import {SingletonFactoryCode} from "./utils/SingletonFactoryCode.sol";
+import {ISingletonFactory} from "../deployment/scripts/ISingletonFactory.sol";
+import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
+import {Create3Deployer} from "../contracts/utils/implementation/Create3Deployer.sol";
+import {Create3DeployerCode} from "../deployment/scripts/Create3DeployerCode.sol";
+import {ICreate3Deployer} from "../contracts/userInterfaces/ICreate3Deployer.sol";
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
@@ -37,8 +43,20 @@ contract DeployHarness is DeployDvnStack {
         return feeLibAddr;
     }
 
+    function getCreate3() external view returns (address) {
+        return address(create3);
+    }
+
     function network() external view returns (string memory) {
         return _network();
+    }
+
+    function requireCanonicalDeployer(string calldata _networkName, address _deployer) external pure {
+        _requireCanonicalDeployer(_networkName, _deployer);
+    }
+
+    function canonicalDeployer() external pure returns (address) {
+        return CANONICAL_DEPLOYER;
     }
 
     function validateFeeLib(address _feeLib, uint32 _fdcHomeEid) external view {
@@ -286,6 +304,7 @@ contract DeployDvnStackTest is Test {
     }
 
     function _relayForStack() internal returns (MockRelay relay) {
+        _placeSingletonFactory();
         vm.warp(1_000_000);
         relay = new MockRelay();
         // The fixtures model the FDC home chain - localEid and fdcHomeEid are
@@ -413,6 +432,208 @@ contract DeployDvnStackTest is Test {
 
         assertEq(second.getWiredFeeLibAddr(), address(existingFeeLib), "reused fee lib not wired");
         assertEq(existingFeeLib.dstConfigs(40161), 0.3e18, "reused fee lib's config was disturbed");
+    }
+
+    // ── CREATE3 deterministic addresses ───────────────────────────────────────
+
+    address private constant SINGLETON_FACTORY = 0xce0042B868300000d44A59004Da54A005ffdcf9f;
+    bytes32 private constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
+    // Restated production salts, parked in step with the script's.
+    // bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.v1");
+    // bytes32 private constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.v1");
+    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 private constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.rehearsal");
+
+    function testProxiesLandWhereThePredictionSays() public {
+        MockRelay relay = _relayForStack();
+
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        ICreate3Deployer deployer = ICreate3Deployer(harness.getCreate3());
+        assertEq(
+            address(deployer),
+            Create2.computeAddress(
+                CREATE3_DEPLOYER_SALT,
+                keccak256(Create3DeployerCode.CREATION_CODE),
+                SINGLETON_FACTORY
+            ),
+            "deployer not at its own predicted address"
+        );
+        // The harness is the caller here; under `forge script` broadcast it is
+        // the signing account instead, which is why the salt is namespaced.
+        assertEq(
+            address(harness.getDeployedDvn()),
+            deployer.addressOf(address(harness), DVN_PROXY_SALT),
+            "DVN not at the predicted address"
+        );
+        assertEq(
+            harness.getWiredFeeLibAddr(),
+            deployer.addressOf(address(harness), FEE_LIB_PROXY_SALT),
+            "fee lib not at the predicted address"
+        );
+    }
+
+    function testFrozenCreationCodeMatchesTheSource() public pure {
+        // The bytes are what addresses derive from, so if these part ways the
+        // bytes win and Create3Deployer.sol is merely a stale description. Before
+        // anything is deployed, re-freeze; afterwards, leave them and fix the
+        // source or accept that it documents an older build.
+        assertEq(
+            keccak256(Create3DeployerCode.CREATION_CODE),
+            keccak256(type(Create3Deployer).creationCode),
+            "frozen creation code no longer matches Create3Deployer.sol"
+        );
+    }
+
+    function testTheDeployerAddressIsPinned() public {
+        // Restated rather than read from the script: the whole point is that a
+        // build change fails here rather than silently moving every proxy.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(
+            harness.getCreate3(),
+            0x4FAE96038011841666FCE9F1AB9A651aB324fC97,
+            "Create3Deployer moved: bump CREATE3_DEPLOYER, and only before deploying"
+        );
+        assertEq(
+            harness.getCreate3().codehash,
+            bytes32(0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667),
+            "Create3Deployer runtime changed: update CREATE3_DEPLOYER_CODE_HASH with it"
+        );
+    }
+
+    function testPredictionIgnoresChainIdAndNonce() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        ICreate3Deployer deployer = ICreate3Deployer(harness.getCreate3());
+        address dvn = address(harness.getDeployedDvn());
+        address feeLib = harness.getWiredFeeLibAddr();
+
+        // What a second chain would compute for the same account and salts.
+        vm.chainId(30295);
+        vm.setNonce(address(harness), 99);
+        assertEq(deployer.addressOf(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
+        assertEq(deployer.addressOf(address(harness), FEE_LIB_PROXY_SALT), feeLib, "fee lib address moved");
+    }
+
+    function testTwoChainsAgreeOnTheAddresses() public {
+        // Two chains, modeled as two histories from one snapshot: different
+        // chain ids, account nonces, implementations and constructor
+        // arguments. The same (account, salt) pairs must land both proxies at
+        // the same addresses, each chain keeping its own wiring behind them.
+        MockRelay firstRelay = _relayForStack();
+        MockRelay secondRelay = new MockRelay();
+        secondRelay.setSigningPolicySetter(address(0x5165));
+        uint256 snapshot = vm.snapshotState();
+
+        vm.chainId(114);
+        harness.runWith(_fullConfig(address(firstRelay)), address(harness));
+        address dvn = address(harness.getDeployedDvn());
+        address feeLib = harness.getWiredFeeLibAddr();
+        (, address dvnImplementation) = harness.getImplementations();
+
+        assertTrue(vm.revertToState(snapshot), "snapshot revert failed");
+        vm.chainId(4242);
+        vm.setNonce(address(harness), 77);
+        harness.runWith(_fullConfig(address(secondRelay)), address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), dvn, "DVN address differs between chains");
+        assertEq(harness.getWiredFeeLibAddr(), feeLib, "fee lib address differs between chains");
+        (, address secondDvnImplementation) = harness.getImplementations();
+        assertTrue(secondDvnImplementation != dvnImplementation, "the nonce bump did not move the implementation");
+        assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
+    }
+
+    function testWithoutTheSingletonFactoryTheRunAborts() public {
+        // Deploying with nonce-derived addresses instead would silently break
+        // the property; the remedy is to push EIP-2470's pre-signed transaction.
+        vm.warp(1_000_000);
+        MockRelay relay = new MockRelay();
+        relay.setSigningPolicySetter(address(0xBEEF));
+
+        vm.expectRevert(bytes("no genuine EIP-2470 factory on this chain"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAFactoryWithTheWrongCodeAbortsTheRun() public {
+        // The factory is trusted by hash, not by address: on a counterfeit
+        // chain, corrupt fork state or a wrong RPC, whatever answers at the
+        // canonical address must not be handed the deployment.
+        MockRelay relay = _relayForStack();
+        vm.etch(SINGLETON_FACTORY, hex"60006000fd");
+
+        vm.expectRevert(bytes("no genuine EIP-2470 factory on this chain"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testADeployerWithTheWrongCodeAbortsTheRun() public {
+        // Reuse is also by hash: CREATE2 fixes where the deployer must be,
+        // not that this chain's copy of it is the frozen runtime.
+        MockRelay relay = _relayForStack();
+        vm.etch(0x4FAE96038011841666FCE9F1AB9A651aB324fC97, hex"60006000fd");
+
+        vm.expectRevert(bytes("unexpected code at the Create3Deployer address"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testTheDeployerIsReusedOnASecondRun() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        address deployer = harness.getCreate3();
+
+        // A second stack on the same chain finds the deployer already there.
+        DeployHarness second = new DeployHarness();
+        second.runWith(_fullConfig(address(relay)), address(second));
+        assertEq(second.getCreate3(), deployer, "deployer redeployed");
+        assertTrue(
+            address(second.getDeployedDvn()) != address(harness.getDeployedDvn()),
+            "two callers reached one address"
+        );
+    }
+
+    function testARealNetworkRefusesAnyOtherSigner() public {
+        // The addresses only match across chains if one account signs them
+        // all; a run signed by anything else must die before deploying a
+        // parallel stack nothing else agrees with.
+        vm.expectRevert(
+            bytes("not the canonical deployer: proxy addresses derive from that account, so it must sign every chain")
+        );
+        harness.requireCanonicalDeployer("coston2", address(0xBAD));
+
+        // The pinned account itself passes.
+        harness.requireCanonicalDeployer("coston2", harness.canonicalDeployer());
+    }
+
+    function testLocalTakesAnySigner() public view {
+        // Anvil keys are throwaways; nothing derived from them is published.
+        harness.requireCanonicalDeployer("local", address(0xBAD));
+    }
+
+    function testAFactoryThatReportsFailureAbortsTheRun() public {
+        // EIP-2470 returns zero rather than reverting when CREATE2 fails, so
+        // without the landed-where check the run would carry on and every later
+        // call would hit an address with no code. One constant return, so a
+        // mocked call rather than a contract: the code still has to be there,
+        // because the run checks the factory exists before calling it.
+        MockRelay relay = _relayForStack();
+        vm.mockCall(
+            SINGLETON_FACTORY,
+            abi.encodeWithSelector(ISingletonFactory.deploy.selector),
+            abi.encode(address(0))
+        );
+
+        vm.expectRevert(bytes("Create3Deployer landed at an unexpected address"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    /// @dev The real factory's runtime, not a mock: the script pins its code
+    ///      hash, and EIP-2470 is stateless, so the bytes are all there is.
+    function _placeSingletonFactory() private {
+        if (SINGLETON_FACTORY.code.length == 0) {
+            vm.etch(SINGLETON_FACTORY, SingletonFactoryCode.RUNTIME);
+        }
     }
 
     function testDuplicateDstEidReverts() public {

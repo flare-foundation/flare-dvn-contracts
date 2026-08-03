@@ -2,6 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {Script, console2} from "forge-std/Script.sol";
+import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
@@ -12,6 +13,9 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
+import {ICreate3Deployer} from "../../contracts/userInterfaces/ICreate3Deployer.sol";
+import {ISingletonFactory} from "./ISingletonFactory.sol";
+import {Create3DeployerCode} from "./Create3DeployerCode.sol";
 
 // solhint-disable no-console
 
@@ -38,6 +42,50 @@ contract DeployDvnStack is Script {
     // before a full simulated deploy instead of after one.
     uint256 internal constant MAX_TIMELOCK_DURATION_SECONDS = 7 days;
 
+    // EIP-2470, deployed from a pre-signed transaction so it holds the same
+    // address on every chain it has been pushed to. Verified present on Flare,
+    // Songbird, Coston2, Ethereum, Sepolia, Base Sepolia and Arbitrum.
+    address internal constant SINGLETON_FACTORY = 0xce0042B868300000d44A59004Da54A005ffdcf9f;
+
+    // Its runtime code hash (read from Flare; the pre-signed transaction makes
+    // it identical everywhere). An address is not code: a chain with the wrong
+    // bytes there - a counterfeit chain, corrupt fork state, a wrong RPC - must
+    // abort rather than hand the deployment to whatever answers.
+    bytes32 internal constant SINGLETON_FACTORY_CODE_HASH =
+        0xc4d5542b53a8b779595a20a8ddd60e58a6c49d3c3decc2df83ced1c69c8ca807;
+
+    // All three are fixed rather than configured, because their correctness is
+    // that every chain uses the same value: a per-chain file is the one place
+    // where that cannot be enforced. Changing any of them moves an address
+    // permanently, so a redeployment bumps the version deliberately, in code.
+    // The deployer's salt is never parked: it holds ownerless shared
+    // infrastructure, so a rehearsal placing the frozen bytes at the
+    // production address is the deployment production then reuses.
+    bytes32 internal constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
+    // The production salts, parked so a rehearsal cannot occupy their
+    // addresses. Before the first production deployment, swap them in and
+    // delete the rehearsal pair - here and in the test restatements.
+    // bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.v1");
+    // bytes32 internal constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.v1");
+    bytes32 internal constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 internal constant FEE_LIB_PROXY_SALT = keccak256("flare.dvn.feeLib.rehearsal");
+
+    // Where CREATE3_DEPLOYER_SALT puts the frozen deployer. Recorded rather than
+    // only computed, so a change to the salt or the factory is caught too.
+    address internal constant CREATE3_DEPLOYER = 0x4FAE96038011841666FCE9F1AB9A651aB324fC97;
+
+    // The runtime the frozen creation code leaves behind, checked on reuse as
+    // well as after deployment: the CREATE2 pin only proves where the deployer
+    // must be, not that this chain's copy of it is genuine.
+    bytes32 internal constant CREATE3_DEPLOYER_CODE_HASH =
+        0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667;
+
+    // The account every proxy address derives from: CREATE3 salts are
+    // namespaced by the deploying account, so a run signed by any other key
+    // would deploy a parallel stack at addresses no other chain agrees with.
+    // Zero until the account is chosen, which blocks every non-local run.
+    address internal constant CANONICAL_DEPLOYER = address(0);
+
     // Internal so the test harness can drive `_run` and inspect the result.
     FdcDVNFeeLib internal deployedFeeLib;
     FdcVerifierDVN internal deployedDvn;
@@ -47,6 +95,9 @@ contract DeployDvnStack is Script {
     // Implementations behind the proxies, zero unless deployed by this run.
     address internal feeLibImplementation;
     address internal dvnImplementation;
+    // Set by _resolveCreate3 before anything deploys; both proxies go
+    // through it, always.
+    ICreate3Deployer internal create3;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
@@ -54,8 +105,9 @@ contract DeployDvnStack is Script {
     // `_expectedNetwork` is the deployer's intent; the chain id behind
     // --rpc-url picks the config. A mismatch means the wrong RPC URL.
     function run(string calldata _expectedNetwork) external {
-        // Whatever forge signs with: --private-key, --account, --ledger or the
-        // default sender, so the keystore and hardware-wallet paths both work.
+        // Whatever forge signs with: --private-key, --account or --ledger, so
+        // the keystore and hardware-wallet paths both work. Forge's unsigned
+        // default sender fails the canonical-deployer check on real networks.
         address deployer = msg.sender;
 
         string memory network = _network();
@@ -63,12 +115,15 @@ contract DeployDvnStack is Script {
             keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
             string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
         );
+        _requireCanonicalDeployer(network, deployer);
         console2.log(string.concat("NETWORK: ", network));
         string memory config = vm.readFile(
             string.concat("deployment/chain-config/", network, ".json")
         );
 
-        vm.startBroadcast();
+        // Explicit, so the broadcast signer is provably the checked account
+        // rather than aligning with it by default.
+        vm.startBroadcast(deployer);
         _run(config, deployer);
         vm.stopBroadcast();
 
@@ -84,6 +139,7 @@ contract DeployDvnStack is Script {
         internal
     {
         _validateGovernanceConfig(_config, _deployer);
+        _resolveCreate3();
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -164,9 +220,20 @@ contract DeployDvnStack is Script {
             fdcHomeEid: fdcHomeEid
         });
         feeLibImplementation = address(new FdcDVNFeeLib());
-        FdcDVNFeeLibProxy feeLibProxy = new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig);
-        deployedFeeLib = FdcDVNFeeLib(address(feeLibProxy));
-        feeLibAddr = address(deployedFeeLib);
+        // The implementation address differs per chain and does not matter:
+        // CREATE3 ignores creation code, so only the salt fixes the proxy.
+        feeLibAddr = create3.deploy(
+            FEE_LIB_PROXY_SALT,
+            abi.encodePacked(
+                type(FdcDVNFeeLibProxy).creationCode,
+                abi.encode(
+                    feeLibImplementation,
+                    _deployer,
+                    feeLibConfig
+                )
+            )
+        );
+        deployedFeeLib = FdcDVNFeeLib(feeLibAddr);
     }
 
     // 2. Per-destination pricing; only on a fee lib deployed by this run
@@ -243,16 +310,26 @@ contract DeployDvnStack is Script {
         }
 
         dvnImplementation = address(new FdcVerifierDVN());
-        FdcVerifierDVNProxy dvnProxy = new FdcVerifierDVNProxy(
-            dvnImplementation,
-            vm.parseJsonAddress(_config, ".relay"),
-            vm.parseJsonAddress(_config, ".receiveUln302"),
-            _toUint32(vm.parseJsonUint(_config, ".localEid")),
-            _deployer,
-            feeLibAddr,
-            sendLibs
+        address relay = vm.parseJsonAddress(_config, ".relay");
+        address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
+        uint32 localEid = _toUint32(vm.parseJsonUint(_config, ".localEid"));
+        deployedDvn = FdcVerifierDVN(
+            create3.deploy(
+                DVN_PROXY_SALT,
+                abi.encodePacked(
+                    type(FdcVerifierDVNProxy).creationCode,
+                    abi.encode(
+                        dvnImplementation,
+                        relay,
+                        receiveUln302,
+                        localEid,
+                        _deployer,
+                        feeLibAddr,
+                        sendLibs
+                    )
+                )
+            )
         );
-        deployedDvn = FdcVerifierDVN(address(dvnProxy));
     }
 
     // 4. Add inbound source configs.
@@ -349,6 +426,42 @@ contract DeployDvnStack is Script {
         }
     }
 
+    // Both proxies are deployed through this, always: an address that follows
+    // the deployer's nonce could not match another chain's, and there is no
+    // configuration under which we want that. A chain missing the EIP-2470
+    // factory fails here, and the remedy is to push its pre-signed transaction
+    // rather than to deploy non-uniformly.
+    function _resolveCreate3() internal {
+        address predicted = Create2.computeAddress(
+            CREATE3_DEPLOYER_SALT,
+            keccak256(Create3DeployerCode.CREATION_CODE),
+            SINGLETON_FACTORY
+        );
+        require(predicted == CREATE3_DEPLOYER, "Create3Deployer salt or factory changed: addresses would diverge");
+        if (predicted.code.length == 0) {
+            // Covers absence too: an empty or missing account hashes to zero
+            // or to keccak(""), never to the factory's code.
+            require(
+                SINGLETON_FACTORY.codehash == SINGLETON_FACTORY_CODE_HASH,
+                "no genuine EIP-2470 factory on this chain"
+            );
+            address deployed = ISingletonFactory(SINGLETON_FACTORY).deploy(
+                Create3DeployerCode.CREATION_CODE,
+                CREATE3_DEPLOYER_SALT
+            );
+            // A mismatch means the factory or the salt is not what we think.
+            require(deployed == predicted, "Create3Deployer landed at an unexpected address");
+            console2.log(string.concat("Deployed Create3Deployer: ", vm.toString(deployed)));
+        }
+        // Deployed by this run or found already there, the code must be the
+        // frozen runtime before anything is deployed through it.
+        require(
+            predicted.codehash == CREATE3_DEPLOYER_CODE_HASH,
+            "unexpected code at the Create3Deployer address"
+        );
+        create3 = ICreate3Deployer(predicted);
+    }
+
     // The FDC home chain is the one destination charged no root relay, so a
     // config naming the wrong one silently drops a real cost. The Relay says
     // which role this chain has: a pure mirror leaves signingPolicySetter zero,
@@ -442,6 +555,25 @@ contract DeployDvnStack is Script {
         returns (bool)
     {
         return !vm.keyExistsJson(_config, _key) || vm.parseJsonAddressArray(_config, _key).length == 0;
+    }
+
+    // Guards run(), not _run(): tests drive _run with synthetic accounts, and
+    // the property being protected - one namespace across chains - only exists
+    // where a broadcast can follow. Local is exempt because nothing derived
+    // from a development key is ever published.
+    function _requireCanonicalDeployer(
+        string memory _networkName,
+        address _deployer
+    )
+        internal pure
+    {
+        if (keccak256(bytes(_networkName)) == keccak256(bytes("local"))) {
+            return;
+        }
+        require(
+            _deployer == CANONICAL_DEPLOYER,
+            "not the canonical deployer: proxy addresses derive from that account, so it must sign every chain"
+        );
     }
 
     function _network() internal view returns (string memory) {
