@@ -22,8 +22,10 @@ EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
 non-empty per-DVN options) with a replaceable but never-clearable fee lib,
 which also may not quote zero. Sources are configured per LayerZero endpoint
 id. Source additions, pause-role changes, timelock-duration changes, and
-upgrades use the owner timelock, as do the send-side wiring and every pricing
-setter; the removals that stop a route are immediate owner operations. The
+upgrades use the owner timelock, as do the send-side wiring, the destination
+and gas pricing setters, and fee withdrawal; the removals that stop a route -
+and `setPriceFeed`, whose zero is the fail-closed halt - are immediate owner
+operations. The
 off-chain worker lives in another repository; the deployment tooling is in this
 one (`deployment/`).
 
@@ -102,9 +104,9 @@ aborts when the two disagree, so an RPC URL pasted under the wrong key cannot
 deploy another chain's stack and overwrite its address record.
 
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
-deploys the fee lib - or, on a resumed run, finds and validates the one
-already at its deterministic address - applies
-`dstConfigs` to a newly deployed fee lib, deploys the DVN with its
+deploys the fee lib - or, rerunning after an interrupted broadcast, finds
+and adopts the one already at its deterministic address - applies
+`dstConfigs` to it, deploys the DVN with its
 fee/message-library wiring, adds sources and pause roles, then arms the
 timelock and starts the two-step ownership transfer for the contracts created
 by that run — **each step only if the config asks for it**. A zero
@@ -121,13 +123,16 @@ passes them by being a complete config, not by being special. Its one true
 exemption is the canonical-signer check: nothing derived from a development
 key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
-before anything is deployed. A found fee lib is validated against today's
-manifest (wiring-critical getters) but keeps its existing configuration and
-governance. Deployed and found addresses are recorded in
+before anything is deployed. A found fee lib is adopted only from the one
+state an interrupted run leaves - deployer-owned, no pending owner, timelock
+unarmed - and only when every global field matches today's manifest exactly;
+anything else aborts with finish-by-hand instructions rather than reconciling
+silently. Deployed and found addresses are recorded in
 `deployment/deploys/<network>.json`, proxies and their implementations
 separately — the latter under `<Contract>Implementation`, for source
-verification and upgrade baselines. A
-reused proxy records no implementation, since this run did not deploy one.
+verification and upgrade baselines. A found proxy's implementation is read
+from its ERC-1967 slot and recorded as `WIRED`, since the run that deployed
+it died before its own recorder ran.
 The wrapper loads `.env` when present;
 `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
 come from the environment. The initial owner of every proxy is the account
@@ -146,19 +151,20 @@ destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
-**Both proxies sit at their deterministic addresses, always.** They go
-through a `Create3Deployer`, at an address fixed by a salt and the deploying
-account alone - so every chain agrees, even though `relay`, `receiveUln302`
-and `localEid` differ. Implementations are ordinary nonce deployments: their
-addresses differ per chain, and nothing keys on them. There is no other
-path: a config cannot name a fee lib address at all. A run that died between
-the two proxies simply re-runs - it finds its own fee lib at the predicted
-address, validates it against today's manifest, and deploys only what is
-missing. A run that dies later, after the DVN proxy lands, cannot be re-run
-at all: the DVN's salt is consumed. Recover by hand instead - every
-remaining step is an ordinary owner call, and the deployer still holds
-ownership because the handover comes last. The salts are constants in the
-deploy script rather than config values, because their correctness *is*
+**Both proxies sit at their deterministic addresses, always.** They go through
+a `Create3Deployer`, at an address fixed by a salt and the deploying account
+alone - so every chain agrees (`local` aside: it takes any signer, so its
+addresses are its own throwaways), even though `relay`, `receiveUln302` and
+`localEid` differ. Implementations are ordinary nonce deployments: their
+addresses differ per chain, and nothing keys on them. There is no other path: a
+config cannot name a fee lib address at all. A run that died between the two
+proxies simply reruns - it finds its own fee lib at the predicted address and
+adopts it whole: manifest configs applied, timelock armed, governance handed
+over, exactly as if this run had deployed it. A run that dies later, after the
+DVN proxy lands, cannot be rerun at all: the DVN's salt is consumed. Recover by
+hand instead - every remaining step is an ordinary owner call, and the deployer
+still holds ownership because the handover comes last. The salts are constants
+in the deploy script rather than config values, because their correctness *is*
 being identical everywhere, and four per-chain files are the one place that
 cannot be enforced.
 
@@ -395,11 +401,11 @@ presence is what marks a destination configured at all.
   price reverts (`InvalidSrcUsdPrice`), and that is the only detectable
   failure**, because no PriceFeed value carries a timestamp.
 - The fee lib is a UUPS proxy with a stable consumer address; upgrade handling
-  lives in Governance. Pricing setters are immediate on purpose —
-  `setPriceFeed(0)` is the fail-closed incident lever, and the gas setters are
-  how an under- or over-quote is corrected without an upgrade. The deploy
-  script aligns owner and timelock only for contracts it deploys; a reused fee
-  lib needs its own governance/timelock preflight.
+  lives in Governance. `setPriceFeed` is immediate on purpose — its zero
+  argument is the fail-closed incident lever — while the destination and gas
+  setters traverse the timelock, since a mistyped value mis-prices a route
+  with every gate still passing. The deploy script aligns owner and timelock
+  for the fee lib it deploys or adopts alike.
 - **Every input is pushed by LayerZero's price updater** — destination gas
   price, calldata rate, cross-chain price ratio, and the source native USD
   price. Nothing is read live from chain state, no FTSO feed is read, and no
@@ -464,8 +470,8 @@ cannot adjust one at once.
   current timelock.
 - Immediate `onlyOwner`: `removeSourceConfig`, `removeMessageLibs` and
   `removeDstConfig` (the incident levers), `setPriceFeed` — whose zero argument
-  is the documented quote-wide halt — `withdrawFee`, `cancelTimelockedCall`,
-  and `transferOwnership`, whose two-step accept is its only friction because
+  is the documented quote-wide halt — `cancelTimelockedCall`, and
+  `transferOwnership`, whose two-step accept is its only friction because
   `Ownable2StepUpgradeable`'s storage accessor is `private` and a subclass
   cannot set `_pendingOwner` without reimplementing the two-step.
 

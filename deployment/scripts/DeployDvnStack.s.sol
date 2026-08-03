@@ -26,9 +26,9 @@ import {Create3DeployerCode} from "./Create3DeployerCode.sol";
  *   0. Governance pre-flight, before anything is deployed: a config that could
  *      never hand ownership over is rejected unless it declares
  *      `keepDeployerAsOwner`.
- *   1. The fee lib, deployed here - or, on a resumed run, found already at
- *      its deterministic address and validated. Every network needs one -
- *      step 3 refuses a DVN without it.
+ *   1. The fee lib, deployed here - or found at its deterministic address
+ *      and adopted, when rerunning after an interrupted broadcast. Every
+ *      network needs one - step 3 refuses a DVN without it.
  *   2. Destination configs for a newly deployed fee lib.
  *   3. DVN wired to the fee and send libraries.
  *   4. Inbound source configs.
@@ -97,13 +97,22 @@ contract DeployDvnStack is Script {
     address internal constant EXPECTED_DVN_PROXY = address(0);
     address internal constant EXPECTED_FEE_LIB_PROXY = address(0);
 
+    // ERC-1967 implementation slot, to record a found proxy's implementation.
+    bytes32 internal constant IMPLEMENTATION_SLOT =
+        0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
+
     // Internal so the test harness can drive `_run` and inspect the result.
+    // deployedFeeLib is the lib this run manages - deployed here, or found
+    // at the deterministic address by a rerun and adopted; feeLibFound says
+    // which.
     FdcDVNFeeLib internal deployedFeeLib;
     FdcVerifierDVN internal deployedDvn;
-    // Address actually wired: deployed by this run, or found at its
-    // deterministic address by a resumed one.
+    bool internal feeLibFound;
+    // Address actually wired; equals deployedFeeLib whenever a feeLib block
+    // exists.
     address internal feeLibAddr;
-    // Implementations behind the proxies, zero unless deployed by this run.
+    // Implementations behind the proxies: deployed here, or for a found
+    // proxy, read from its ERC-1967 slot.
     address internal feeLibImplementation;
     address internal dvnImplementation;
     // Set by _resolveCreate3 before anything deploys; every proxy this run
@@ -215,18 +224,6 @@ contract DeployDvnStack is Script {
         // omitted key would charge the home chain for a relay that never happens.
         uint32 fdcHomeEid = _toUint32(vm.parseJsonUint(_config, ".feeLib.fdcHomeEid"));
         _checkFdcHomeEid(_config, fdcHomeEid);
-        // Resume is by detection, not configuration: the deterministic address
-        // can only hold what this account deployed under this salt, so code
-        // there is a prior run that died before the DVN. A config cannot name
-        // a fee lib address at all - nothing can wire one from elsewhere.
-        address predicted = create3.addressOf(_deployer, _feeLibSalt());
-        if (predicted.code.length > 0) {
-            _validateFeeLib(predicted, fdcHomeEid);
-            feeLibAddr = predicted;
-            console2.log(string.concat("Found FdcDVNFeeLib already deployed: ", vm.toString(predicted)));
-            return;
-        }
-        console2.log("Deploying FdcDVNFeeLib...");
         IIFdcDVNFeeLib.FeeLibConfig memory feeLibConfig = IIFdcDVNFeeLib.FeeLibConfig({
             srcNativeDecimals: _toUint8(vm.parseJsonUint(_config, ".feeLib.srcNativeDecimals")),
             priceFeed: vm.parseJsonAddress(_config, ".feeLib.priceFeed"),
@@ -236,6 +233,29 @@ contract DeployDvnStack is Script {
             rootRelayCallDataSize: _toUint32(vm.parseJsonUint(_config, ".feeLib.rootRelayCallDataSize")),
             fdcHomeEid: fdcHomeEid
         });
+        // Recovery is by detection, not configuration: the deterministic address
+        // can only hold what this account deployed under this salt, so code
+        // there is a prior run that died before the DVN. A config cannot name
+        // a fee lib address at all - nothing can wire one from elsewhere. The
+        // found lib is adopted whole: configured and handed over below exactly
+        // as if this run had deployed it, so a rerun ends where an
+        // uninterrupted run would have.
+        address predicted = create3.addressOf(_deployer, _feeLibSalt());
+        if (predicted.code.length > 0) {
+            // Read before calling through the proxy: an empty slot would make
+            // every getter below die with a bare delegatecall failure. It is
+            // also the record - the run that deployed this proxy died before
+            // its recorder ran, so the slot is the only source left.
+            feeLibImplementation = address(uint160(uint256(vm.load(predicted, IMPLEMENTATION_SLOT))));
+            require(feeLibImplementation != address(0), "found fee lib has an empty implementation slot");
+            _validateFoundFeeLib(predicted, _deployer, feeLibConfig);
+            feeLibAddr = predicted;
+            deployedFeeLib = FdcDVNFeeLib(predicted);
+            feeLibFound = true;
+            console2.log(string.concat("Found FdcDVNFeeLib already deployed: ", vm.toString(predicted)));
+            return;
+        }
+        console2.log("Deploying FdcDVNFeeLib...");
         feeLibImplementation = address(new FdcDVNFeeLib());
         // The implementation address differs per chain and does not matter:
         // CREATE3 ignores creation code, so only the salt fixes the proxy.
@@ -253,26 +273,21 @@ contract DeployDvnStack is Script {
         deployedFeeLib = FdcDVNFeeLib(feeLibAddr);
     }
 
-    // 2. Per-destination pricing; only on a fee lib deployed by this run
-    //    (setting config on an existing one requires its owner).
+    // 2. Per-destination pricing, on the managed fee lib - deployed or
+    //    adopted, the deployer owns it (adoption requires that posture), and
+    //    setDstConfig is an upsert, so reapplying the manifest is idempotent.
     function _setDstConfigs(
         string memory _config
     )
         internal
     {
         // Absent and empty are the same state, and `_dstConfigExists` reports
-        // both. Before the reuse branch, whose message would otherwise mask it.
+        // both.
         if (!_dstConfigExists(_config, 0)) {
             console2.log("WARNING: no dstConfigs - no destination can be quoted");
             return;
         }
-        // Only a fee lib deployed this run can be configured here (setDstConfig
-        // is owner-only); for a reused or absent one the present configs are
-        // not applied.
         if (address(deployedFeeLib) == address(0)) {
-            if (feeLibAddr != address(0)) {
-                console2.log("WARNING: fee lib already exists - dstConfigs are set via its owner; skipping");
-            }
             return;
         }
         for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
@@ -445,9 +460,9 @@ contract DeployDvnStack is Script {
 
     // Every proxy this run deploys goes through this: an address that follows
     // the deployer's nonce could not match another chain's, and there is no
-    // configuration under which we want that. A chain missing the EIP-2470
-    // factory fails here, and the remedy is to push its pre-signed transaction
-    // rather than to deploy non-uniformly.
+    // configuration under which we want that. A chain holding neither the
+    // deployer nor the EIP-2470 factory fails here; the remedy is to push the
+    // factory's pre-signed transaction, not to deploy non-uniformly.
     function _resolveCreate3() internal {
         address predicted = Create2.computeAddress(
             CREATE3_DEPLOYER_SALT,
@@ -500,55 +515,57 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // A found fee lib must be initialized and agree with today's manifest,
-    // failing here rather than at first quote. A wrong but initialized lib is
-    // not caught beyond the exempt chain having to match: one from an older
-    // script version would otherwise keep whatever it was built with.
-    function _validateFeeLib(
+    // A found fee lib is only adopted from the one state an interrupted run
+    // leaves behind - deployer-owned, nothing pending, timelock unarmed -
+    // and only when it matches today's manifest exactly. Anything else means
+    // a human changed something between the attempts; abort and let them
+    // finish by hand rather than reconcile silently.
+    function _validateFoundFeeLib(
         address _feeLib,
-        uint32 _fdcHomeEid
+        address _deployer,
+        IIFdcDVNFeeLib.FeeLibConfig memory _manifest
     )
         internal view
     {
-        // Decimals and gas inputs are set at init and never zeroed. priceFeed is
-        // not checked: zero is the fail-closed incident state, not uninitialized.
-        require(FdcDVNFeeLib(_feeLib).srcNativeDecimals() != 0, "existing fee lib not initialized");
-        require(FdcDVNFeeLib(_feeLib).verifyGasUnits() != 0, "existing fee lib not initialized");
+        FdcDVNFeeLib lib = FdcDVNFeeLib(_feeLib);
+        require(lib.owner() == _deployer, "found fee lib is not deployer-owned: finish the earlier attempt by hand");
+        require(
+            lib.pendingOwner() == address(0),
+            "found fee lib has a pending owner: finish the earlier handover by hand"
+        );
+        require(
+            lib.getTimelockDurationSeconds() == 0,
+            "found fee lib has a timelock armed: finish the earlier attempt by hand"
+        );
         // The exempt chain has no setter, so a lib from an older run - or one
         // predating the field, whose missing getter makes this revert - would
         // keep exempting a destination that needs relaying, with no way to
         // correct it short of a new fee lib.
         require(
-            FdcDVNFeeLib(_feeLib).fdcHomeEid() == _fdcHomeEid,
+            lib.fdcHomeEid() == _manifest.fdcHomeEid,
             "existing fee lib exempts a different chain from root relaying"
+        );
+        require(
+            lib.srcNativeDecimals() == _manifest.srcNativeDecimals
+                && lib.priceFeed() == _manifest.priceFeed
+                && lib.verifyGasUnits() == _manifest.verifyGasUnits
+                && lib.verifyCallDataSize() == _manifest.verifyCallDataSize
+                && lib.rootRelayGasUnits() == _manifest.rootRelayGasUnits
+                && lib.rootRelayCallDataSize() == _manifest.rootRelayCallDataSize,
+            "found fee lib disagrees with today's manifest: fix the config or redeploy deliberately"
         );
     }
 
-    // Whether the wired fee lib can quote anything. For a lib deployed by this
-    // run the JSON is authoritative: every declared config was applied above, or
-    // the run reverted. A reused lib keeps its own configs, since setDstConfig
-    // is owner-only, so the JSON says nothing about what it prices - ask it.
+    // Whether the wired fee lib can quote anything. The JSON is authoritative
+    // for deployed and adopted libs alike: every declared config was applied
+    // above, or the run reverted.
     function _sendSideCanQuote(
         string memory _config
     )
         internal view
         returns (bool)
     {
-        if (address(deployedFeeLib) != address(0)) {
-            return _dstConfigExists(_config, 0);
-        }
-        if (feeLibAddr == address(0)) {
-            return false;
-        }
-        for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
-            uint32 dstEid = _toUint32(
-                vm.parseJsonUint(_config, string.concat(".dstConfigs[", vm.toString(i), "].dstEid"))
-            );
-            if (IFdcDVNFeeLib(feeLibAddr).dstConfigs(dstEid) != 0) {
-                return true;
-            }
-        }
-        return false;
+        return address(deployedFeeLib) != address(0) && _dstConfigExists(_config, 0);
     }
 
     // Absent reads false: a config must opt in to keeping the deployer as owner.
@@ -728,20 +745,22 @@ contract DeployDvnStack is Script {
     }
 
     function _logDeploymentInfo() internal view {
-        // Lines formatted for save-deployed-addresses.ts. Reused addresses
+        // Lines formatted for save-deployed-addresses.ts. Found addresses
         // log as WIRED; the record keeps the latest known address per
         // component (it is not an authoritative current-stack manifest).
-        _logImplementation(feeLibImplementation, "FdcDVNFeeLib");
-        _logContract(address(deployedFeeLib) != address(0), feeLibAddr, "FdcDVNFeeLib");
-        _logImplementation(dvnImplementation, "FdcVerifierDVN");
+        _logImplementation(feeLibImplementation, !feeLibFound, "FdcDVNFeeLib");
+        _logContract(!feeLibFound, feeLibAddr, "FdcDVNFeeLib");
+        _logImplementation(dvnImplementation, true, "FdcVerifierDVN");
         _logContract(true, address(deployedDvn), "FdcVerifierDVN");
     }
 
     // Implementations are needed for source verification and as upgrade
-    // baselines, so record them under their own name. Zero for a reused proxy,
-    // whose implementation this run did not deploy.
+    // baselines, so record them under their own name. A found proxy's
+    // implementation was read from its ERC-1967 slot, not deployed here, so
+    // it logs as WIRED.
     function _logImplementation(
         address _addr,
+        bool _deployedHere,
         string memory _name
     )
         internal view
@@ -750,7 +769,10 @@ contract DeployDvnStack is Script {
             return;
         }
         console2.log(
-            string.concat("DEPLOYED: ", _name, "Implementation, ", _name, ".sol: ", vm.toString(_addr))
+            string.concat(
+                _deployedHere ? "DEPLOYED: " : "WIRED: ",
+                _name, "Implementation, ", _name, ".sol: ", vm.toString(_addr)
+            )
         );
     }
 

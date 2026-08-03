@@ -10,7 +10,6 @@ import {FdcDVNFeeLibProxy} from "../contracts/dvn/implementation/FdcDVNFeeLibPro
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
-import {PartialFeeLibStub} from "./utils/PartialFeeLibStub.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {SingletonFactoryCode} from "./utils/SingletonFactoryCode.sol";
 import {ISingletonFactory} from "../deployment/scripts/ISingletonFactory.sol";
@@ -70,8 +69,12 @@ contract DeployHarness is DeployDvnStack {
         return _predictProxy(_deployer, _salt);
     }
 
-    function validateFeeLib(address _feeLib, uint32 _fdcHomeEid) external view {
-        _validateFeeLib(_feeLib, _fdcHomeEid);
+    function validateFoundFeeLib(
+        address _feeLib,
+        address _deployer,
+        IIFdcDVNFeeLib.FeeLibConfig calldata _manifest
+    ) external view {
+        _validateFoundFeeLib(_feeLib, _deployer, _manifest);
     }
 
     function checkDefaultUlnConfirmations(address _receiveUln302, uint32 _srcEid, uint16 _required)
@@ -290,6 +293,20 @@ contract DeployDvnStackTest is Test {
         );
     }
 
+    /// @dev The fee-lib manifest `_fullConfig` declares, as the struct the
+    ///      script parses it into; the adoption tests perturb single fields.
+    function _manifestConfig(uint32 _fdcHomeEid) private pure returns (IIFdcDVNFeeLib.FeeLibConfig memory) {
+        return IIFdcDVNFeeLib.FeeLibConfig({
+            srcNativeDecimals: 18,
+            priceFeed: PRICE_FEED,
+            verifyGasUnits: 450_000,
+            verifyCallDataSize: 8000,
+            rootRelayGasUnits: 500_000,
+            rootRelayCallDataSize: 5000,
+            fdcHomeEid: _fdcHomeEid
+        });
+    }
+
     /// @dev The state a run that died between the proxies leaves behind: a fee
     ///      lib at `_namespace`'s deterministic address, owned by `_namespace`,
     ///      matching `_fullConfig`'s manifest except for the home eid given.
@@ -301,15 +318,7 @@ contract DeployDvnStackTest is Test {
         if (create3Deployer.code.length == 0) {
             ISingletonFactory(SINGLETON_FACTORY).deploy(Create3DeployerCode.CREATION_CODE, CREATE3_DEPLOYER_SALT);
         }
-        IIFdcDVNFeeLib.FeeLibConfig memory config = IIFdcDVNFeeLib.FeeLibConfig({
-            srcNativeDecimals: 18,
-            priceFeed: PRICE_FEED,
-            verifyGasUnits: 450_000,
-            verifyCallDataSize: 8000,
-            rootRelayGasUnits: 500_000,
-            rootRelayCallDataSize: 5000,
-            fdcHomeEid: _fdcHomeEid
-        });
+        IIFdcDVNFeeLib.FeeLibConfig memory config = _manifestConfig(_fdcHomeEid);
         vm.prank(_namespace);
         return ICreate3Deployer(create3Deployer).deploy(
             FEE_LIB_PROXY_SALT,
@@ -354,8 +363,8 @@ contract DeployDvnStackTest is Test {
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
 
-        // Timelock armed and governance nominated on all three (two-step:
-        // the deployer remains owner until governance accepts).
+        // Timelock armed and governance nominated on both contracts
+        // (two-step: the deployer remains owner until governance accepts).
         assertEq(feeLib.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "fee lib timelock");
         assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "DVN timelock");
         assertEq(feeLib.pendingOwner(), GOV, "fee lib governance not nominated");
@@ -401,9 +410,9 @@ contract DeployDvnStackTest is Test {
     }
 
     function testSendLibsWithoutDstConfigsReverts() public {
-        // The shape all three non-base configs ship: a send library allowlisted
-        // while nothing is priced, so every getFee reverts UnknownDestination
-        // and no OApp can quote or send. Contradictory, not merely incomplete.
+        // A send library allowlisted while nothing is priced: every getFee
+        // reverts UnknownDestination and no OApp can quote or send.
+        // Contradictory, not merely incomplete.
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
             _fullConfig(address(relay)),
@@ -452,6 +461,9 @@ contract DeployDvnStackTest is Test {
     // Restated production salts, which the pin check predicts against.
     bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
     bytes32 private constant PRODUCTION_FEE_LIB_SALT = keccak256("flare.dvn.feeLib.v1");
+    // ERC-1967 implementation slot, restated for reading found proxies.
+    bytes32 private constant ERC1967_IMPLEMENTATION_SLOT =
+        0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
 
     function testProxiesLandWhereThePredictionSays() public {
         MockRelay relay = _relayForStack();
@@ -724,11 +736,12 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
 
-    function testAResumedRunFindsItsOwnFeeLib() public {
-        // Resume is by detection: a run that died between the proxies left
-        // its fee lib at the deterministic address, priced and deployer-owned.
-        // Re-running the same config must find it, wire it, and deploy only
-        // what is missing - a config cannot name a fee lib address at all.
+    function testAResumedRunFindsAndFinishesItsOwnFeeLib() public {
+        // Recovery is by detection: a run that died between the proxies left
+        // its fee lib at the deterministic address, deployer-owned. A rerun
+        // must adopt it whole - manifest configs applied, timelock armed,
+        // governance nominated - so it ends exactly where an uninterrupted
+        // run would have. A config cannot name a fee lib address at all.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         vm.prank(address(harness));
@@ -737,16 +750,23 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
         assertEq(harness.getWiredFeeLibAddr(), existing, "the existing fee lib was not wired");
-        assertEq(address(harness.getDeployedFeeLib()), address(0), "a second fee lib was deployed");
+        assertEq(address(harness.getDeployedFeeLib()), existing, "the found lib was not adopted");
+        // Its implementation is recorded from the proxy's ERC-1967 slot: the
+        // run that deployed it died before its recorder ran.
         (address feeLibImpl, ) = harness.getImplementations();
-        assertEq(feeLibImpl, address(0), "an implementation was recorded for a lib this run did not deploy");
+        assertEq(
+            feeLibImpl,
+            address(uint160(uint256(vm.load(existing, ERC1967_IMPLEMENTATION_SLOT)))),
+            "the found lib's implementation was not read from its slot"
+        );
+        assertTrue(feeLibImpl != address(0), "slot read returned zero");
         assertEq(address(harness.getDeployedDvn().feeLib()), existing, "DVN not wired to the existing lib");
-        // Found contracts keep their state: the price survives (the config's
-        // 0.3e18 was skipped) and governance is untouched - the handover only
-        // covers what this run deployed.
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.9e18, "the existing price was overwritten");
-        assertEq(FdcDVNFeeLib(existing).owner(), address(harness), "found lib's owner changed");
-        assertEq(FdcDVNFeeLib(existing).pendingOwner(), address(0), "found lib was nominated for handover");
+        // The manifest wins over leftover state, and the found lib is carried
+        // through timelock arming and the governance handover like any other.
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "the manifest price was not applied");
+        assertEq(FdcDVNFeeLib(existing).getTimelockDurationSeconds(), TIMELOCK_SECONDS, "timelock not armed");
+        assertEq(FdcDVNFeeLib(existing).owner(), address(harness), "handover is two-step; owner must not move yet");
+        assertEq(FdcDVNFeeLib(existing).pendingOwner(), GOV, "found lib was not nominated for handover");
     }
 
     function testZeroOwnerRevertsBeforeAnythingIsDeployed() public {
@@ -806,13 +826,6 @@ contract DeployDvnStackTest is Test {
         // predating the field - would keep exempting a chain that needs
         // relaying, and no later governance call could correct it.
         MockRelay relay = _relayForStack();
-        address stub = address(new PartialFeeLibStub(18, 450_000, 30295));
-
-        vm.expectRevert(bytes("existing fee lib exempts a different chain from root relaying"));
-        harness.validateFeeLib(stub, 40294);
-
-        // And through the whole run: a lib left behind with a different home
-        // eid must abort the resume, not silently keep its exemption.
         _placeFeeLibFor(address(harness), 30295);
         vm.expectRevert(bytes("existing fee lib exempts a different chain from root relaying"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
@@ -903,52 +916,22 @@ contract DeployDvnStackTest is Test {
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
 
-    function testDstConfigsWithAFoundFeeLibAreSkipped() public {
+    function testDstConfigsAreAppliedToAFoundFeeLib() public {
         // A config that both prices destinations and resumes over an existing
-        // fee lib: the configs are not applied - the lib keeps what its own
-        // run gave it. Receive-only, so the send-side gate stays out of the
-        // way and what remains observable is that the lib is left untouched.
+        // fee lib: the manifest is applied to the found lib exactly as it
+        // would be to a fresh one, and prices it does not name are left alone.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         vm.prank(address(harness));
         FdcDVNFeeLib(existing).setDstConfig(40161, IFdcDVNFeeLib.DstConfig({fixedUsd: 0.3e18}));
 
-        // A different eid and price, so applying them would be visible.
+        // A different eid and price, so the application is visible.
         string memory json = _stackConfig(address(relay), "[{\"dstEid\":40245,\"fixedUsd\":\"900000000000000000\"}]");
         harness.runWith(_receiveOnly(json), address(harness));
 
-        assertEq(address(harness.getDeployedFeeLib()), address(0), "no fee lib should be deployed");
-        assertEq(harness.getWiredFeeLibAddr(), existing, "found fee lib not wired");
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40245), 0, "the skipped config must not have been applied");
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "the existing config must be untouched");
-    }
-
-    function testAFoundFeeLibNotPricingTheDeclaredDestinationReverts() public {
-        // The gate has to ask the wired lib, not the JSON: a found lib keeps
-        // its own configs, so declaring a destination it does not price would
-        // arm the send side with nothing quotable and report success.
-        MockRelay relay = _relayForStack();
-        _placeFeeLibFor(address(harness), 40294);
-
-        vm.expectRevert(bytes(_NOTHING_PRICED));
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-
-        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
-    }
-
-    function testAFoundFeeLibPricingTheDeclaredDestinationDeploys() public {
-        // Same resume path, but the existing lib actually prices the declared
-        // destination: the send side can quote, so the gate lets it through.
-        MockRelay relay = _relayForStack();
-        address existing = _placeFeeLibFor(address(harness), 40294);
-        vm.prank(address(harness));
-        FdcDVNFeeLib(existing).setDstConfig(40161, IFdcDVNFeeLib.DstConfig({fixedUsd: 0.9e18}));
-
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-
-        assertTrue(address(harness.getDeployedDvn()) != address(0), "should deploy");
-        assertTrue(harness.getDeployedDvn().isMessageLib(SEND_LIB), "send lib not allowlisted");
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.9e18, "the found lib's price must be untouched");
+        assertEq(address(harness.getDeployedFeeLib()), existing, "the found lib was not adopted");
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40245), 0.9e18, "the declared config was not applied");
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "an undeclared price was touched");
     }
 
     function testImplementationsAreRecordedSeparatelyFromProxies() public {
@@ -1025,28 +1008,94 @@ contract DeployDvnStackTest is Test {
         harness.network();
     }
 
-    // ── _validateFeeLib(): the reuse gates ───────────────────────────────────
+    // ── _validateFoundFeeLib(): the adoption gates ───────────────────────────
 
-    function testValidateFeeLibRejectsUninitializedDecimals() public {
-        // Gas inputs present so only the decimals require can fire; a bare
-        // implementation has both zero and would be caught by either.
-        address stub = address(new PartialFeeLibStub(0, 450_000, 40294));
-        vm.expectRevert(bytes("existing fee lib not initialized"));
-        harness.validateFeeLib(stub, 40294);
+    function testAFoundFeeLibMustBeInRecoveryPosture() public {
+        // Adoption is only safe from the one state an interrupted run leaves:
+        // deployer-owned, nothing pending, timelock unarmed. Each deviation
+        // means a human already intervened - abort and let them finish.
+        MockRelay relay = _relayForStack();
+        address existing = _placeFeeLibFor(address(harness), 40294);
+        string memory config = _fullConfig(address(relay));
+
+        uint256 snapshot = vm.snapshotState();
+        vm.prank(address(harness));
+        FdcDVNFeeLib(existing).transferOwnership(GOV);
+        vm.expectRevert(bytes("found fee lib has a pending owner: finish the earlier handover by hand"));
+        harness.runWith(config, address(harness));
+
+        vm.prank(GOV);
+        FdcDVNFeeLib(existing).acceptOwnership();
+        vm.expectRevert(bytes("found fee lib is not deployer-owned: finish the earlier attempt by hand"));
+        harness.runWith(config, address(harness));
+
+        assertTrue(vm.revertToState(snapshot), "snapshot revert failed");
+        vm.prank(address(harness));
+        FdcDVNFeeLib(existing).setTimelockDuration(60);
+        vm.expectRevert(bytes("found fee lib has a timelock armed: finish the earlier attempt by hand"));
+        harness.runWith(config, address(harness));
     }
 
-    function testValidateFeeLibRejectsMissingGasInputs() public {
-        // The mirror: decimals set, gas inputs absent. Reusing this would wire
-        // a fee lib whose every getFee reverts, then hand over governance
-        // reporting success.
-        address stub = address(new PartialFeeLibStub(18, 0, 40294));
-        vm.expectRevert(bytes("existing fee lib not initialized"));
-        harness.validateFeeLib(stub, 40294);
+    function testAFoundFeeLibMustMatchTheManifestExactly() public {
+        // Any global field disagreeing means the manifest changed between the
+        // attempt and the rerun; every one must abort, not reconcile.
+        MockRelay relay = _relayForStack();
+        address existing = _placeFeeLibFor(address(harness), 40294);
+        bytes memory message = bytes(
+            "found fee lib disagrees with today's manifest: fix the config or redeploy deliberately"
+        );
+
+        IIFdcDVNFeeLib.FeeLibConfig memory manifest = _manifestConfig(40294);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.srcNativeDecimals = 6;
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.priceFeed = address(0xDEAD);
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.verifyGasUnits = 1;
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.verifyCallDataSize = 1;
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.rootRelayGasUnits = 1;
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        manifest = _manifestConfig(40294);
+        manifest.rootRelayCallDataSize = 1;
+        vm.expectRevert(message);
+        harness.validateFoundFeeLib(existing, address(harness), manifest);
+
+        // The whole-run path uses the same gate.
+        _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)), "\"verifyGasUnits\":450000", "\"verifyGasUnits\":450001"
+        );
+        vm.expectRevert(message);
+        harness.runWith(json, address(harness));
     }
 
-    function testValidateFeeLibAcceptsAnInitializedOne() public {
-        // Both present: the gates must not reject a healthy reuse target.
-        harness.validateFeeLib(address(new PartialFeeLibStub(18, 450_000, 40294)), 40294);
+    function testAFoundFeeLibWithAnEmptyImplementationSlotAborts() public {
+        // Cannot happen to a healthy ERC-1967 proxy; if the slot reads zero,
+        // whatever sits there is not what this run thinks it is adopting.
+        MockRelay relay = _relayForStack();
+        address existing = _placeFeeLibFor(address(harness), 40294);
+        vm.store(existing, ERC1967_IMPLEMENTATION_SLOT, bytes32(0));
+
+        vm.expectRevert(bytes("found fee lib has an empty implementation slot"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
     // ── _checkDefaultUlnConfirmations() ──────────────────────────────────────
