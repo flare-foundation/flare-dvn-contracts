@@ -131,7 +131,17 @@ transaction could consume the salt while the retry broadcasts. The abandoned
 fee lib is unreferenced but real - a live, upgradeable, deployer-owned proxy
 that the failed run never recorded - so inventory it from the broadcast
 receipts, and optionally disable it with `setPriceFeed(0)` once its status
-is conclusive. Deployed addresses are recorded in
+is conclusive. Before anything is recorded, `verify-deployment.ts` reads
+the chain back and compares what actually landed: the pinned factory and
+`Create3Deployer` runtime hashes, proxy code and ERC-1967 implementation
+slots, governance and timelock state, the DVN wiring and message libs, and
+the complete enumerable source/destination configuration against the chain
+config. A mismatch aborts and the recorder never runs — the broadcast is
+final either way; only the curated record is gated. Reads default to the
+latest block (`--slow` already waited out confirmations);
+`VERIFY_BLOCK_TAG=finalized` buys reorg-proof reads at the cost of the
+chain's finality delay. `pnpm verify_dvn <network>` re-runs it standalone.
+Deployed addresses are then recorded in
 `deployment/deploys/<network>.json`, proxies and their implementations
 separately — the latter under `<Contract>Implementation`, for source
 verification and upgrade baselines.

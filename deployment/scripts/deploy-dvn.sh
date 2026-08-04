@@ -113,6 +113,10 @@ forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
 # signer flag was used instead and the variable was never set.
 unset DEPLOYER_PRIVATE_KEY
 
+# Verify what actually landed before recording it: the broadcast is final
+# either way, but the curated record must state verified chain state, not
+# simulation output. A mismatch aborts here and the recorder never runs.
 # pnpm exec runs the lockfile-pinned tsx from node_modules (no registry
 # fetch); it fails loudly if dependencies are missing rather than downloading.
+pnpm exec tsx deployment/scripts/verify-deployment.ts "$NETWORK"
 pnpm exec tsx deployment/scripts/save-deployed-addresses.ts
