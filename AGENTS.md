@@ -123,9 +123,15 @@ exemption is the canonical-signer check: nothing derived from a development
 key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
 before anything is deployed. A rerun after an interrupted broadcast deploys
-a fresh fee lib and abandons the earlier attempt's - deployer-owned,
-unreferenced, harmless - so recovery carries no adoption machinery at all;
-only the DVN's address is single-use. Deployed addresses are recorded in
+a fresh fee lib and abandons the earlier attempt's, so recovery carries no
+adoption machinery at all; only the DVN's address is single-use. Rerun only
+after a confirmed pre-DVN failure: resolve every submitted receipt first and
+check the predicted DVN address is still codeless, since an in-flight DVN
+transaction could consume the salt while the retry broadcasts. The abandoned
+fee lib is unreferenced but real - a live, upgradeable, deployer-owned proxy
+that the failed run never recorded - so inventory it from the broadcast
+receipts, and optionally disable it with `setPriceFeed(0)` once its status
+is conclusive. Deployed addresses are recorded in
 `deployment/deploys/<network>.json`, proxies and their implementations
 separately — the latter under `<Contract>Implementation`, for source
 verification and upgrade baselines.
@@ -138,7 +144,8 @@ so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
 then neither required nor used, and the address record is still written because
 the wrapper is not bypassed. The one refused pass-through is `--resume`: it
 replays the broadcast queue without re-simulating `run()`, skipping the
-script's checks and producing nothing for the recorder - re-run instead.
+script's checks and producing nothing for the recorder - re-run instead,
+under the receipt condition above.
 Broadcasts are serialized (`--slow`): each transaction is sent only after
 its predecessor confirmed and succeeded, so an on-chain revert stops the run
 there instead of letting later transactions land against missing state.
@@ -147,17 +154,21 @@ destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
-**The DVN sits at its deterministic address, always; nothing else does.**
+**The DVN sits at its deterministic address, always; no other application
+contract does** (the `Create3Deployer` and the factory are deterministic
+infrastructure).
 It goes through a `Create3Deployer`, at an address fixed by a salt and the
 deploying account alone - so every chain agrees (`local` aside: it takes any
 signer, so its addresses are its own throwaways), even though `relay`,
 `receiveUln302` and `localEid` differ. The DVN's address is the one that
 matters: OApps configure it and `ReceiveUln302` keys votes by it. The fee
 lib and the implementations are ordinary nonce deployments - nothing
-external references their addresses (the DVN reaches its fee lib through a
-getter), and a single-use fee-lib address would force a rerun after an
+external references their addresses (the DVN stores and calls its configured
+fee lib; the public getter is how others discover it), and a single-use
+fee-lib address would force a rerun after an
 interrupted broadcast into adopting leftovers instead of deploying fresh. A
-run that dies before the DVN lands therefore just reruns; one that dies
+run that dies before the DVN lands therefore just reruns, under the
+confirmed-failure condition above; one that dies
 after it cannot, since the DVN's salt is consumed - recover by hand instead:
 every remaining step is an ordinary owner call, and the deployer still holds
 ownership because the handover comes last. The salts are constants in the
@@ -189,7 +200,7 @@ Three properties are worth understanding:
   DVN is at 0xABC everywhere" still means checking code hashes per chain.
 - **The chain of custody is three links**: EIP-2470's factory, at one address
   on every chain because it came from a pre-signed transaction, deploys the
-  `Create3Deployer` under a fixed salt, which in turn deploys the proxies.
+  `Create3Deployer` under a fixed salt, which in turn deploys the DVN proxy.
   Both fixed-address links are trusted by pinned code hash, never by address
   alone. The deployer's hash is checked on every run, found or freshly
   deployed; the factory is consulted - and hash-checked - only on a chain
@@ -493,9 +504,10 @@ that applies destination configs still executes them immediately.
 Storage in both implementations must be preserved across upgrades: append only
 to sequential storage, append only within each existing ERC-7201 namespace
 schema, and give any new namespaced module a unique derived slot. The rule
-binds once an implementation is live: the layout was last rewritten in
-`bf36598`, before any deployment, and `test/SequentialStorageLayout.t.sol` now
-pins every slot and offset so a later change has to be deliberate. The blocking
+binds once an implementation is live: the enumerable eid sets were appended
+last, before any deployment, and `test/SequentialStorageLayout.t.sol` pins
+every slot and offset - the sets' two slots each included - so a later
+change has to be deliberate. The blocking
 CI job `validate-upgrade` currently runs the OpenZeppelin validator **without a
 reference build**: it checks present-version hazards (constructor/initializer,
 unsafe operations, UUPS shape) but does not yet diff storage against a deployed

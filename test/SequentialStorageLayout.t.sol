@@ -7,6 +7,7 @@ import {FdcDVNFeeLibProxy} from "../contracts/dvn/implementation/FdcDVNFeeLibPro
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
+import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 
 /**
@@ -77,6 +78,30 @@ contract SequentialStorageLayoutTest is Test {
         // stays zero while an entry lives at keccak256(key . slot).
         assertEq(_load(proxy, 1), 0, "dstConfigs mapping root must be slot 1");
         assertEq(_load(proxy, 2), uint256(uint160(PRICE_FEED)), "priceFeed: slot 2");
+
+        // configuredDstEids (EnumerableSet.UintSet) is two slots: the values
+        // array then its position mapping. An entry pins both.
+        FdcDVNFeeLib(proxy).setDstConfig(HOME_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: 1}));
+        assertEq(_load(proxy, 3), 1, "configuredDstEids values length: slot 3");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(3))))),
+            uint256(HOME_EID),
+            "configuredDstEids[0]: derived from slot 3"
+        );
+        assertEq(_load(proxy, 4), 0, "configuredDstEids position mapping must be slot 4");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(HOME_EID), uint256(4))))),
+            1,
+            "configuredDstEids position of HOME_EID: derived from slot 4"
+        );
+        // The entry the setDstConfig above wrote is what actually pins the
+        // mapping to slot 1; its zero root proves nothing on its own. The
+        // whole word must equal fixedUsd: the upper 16 bytes are free.
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(HOME_EID), uint256(1))))),
+            1,
+            "dstConfigs[HOME_EID].fixedUsd: derived from slot 1, upper bytes free"
+        );
     }
 
     function testVerifierSequentialLayout() public {
@@ -118,11 +143,20 @@ contract SequentialStorageLayoutTest is Test {
         // A mapping root is never written, so slot 2 stays zero either way; the
         // entry at its derived slot is what pins the mapping to slot 2.
         assertEq(_load(proxy, 2), 0, "sourceConfigs mapping root must be slot 2");
+        uint256 sourceSlot = uint256(keccak256(abi.encode(SRC_EID, uint256(2))));
         assertEq(
-            _load(proxy, uint256(keccak256(abi.encode(SRC_EID, uint256(2))))),
+            _load(proxy, sourceSlot),
             uint256(SOURCE_ID),
             "sourceConfigs[SRC_EID].fdcSourceId: derived from slot 2"
         );
+        // The struct's second word packs the endpoint and the confirmations.
+        uint256 sourceWord1 = _load(proxy, sourceSlot + 1);
+        assertEq(
+            _field(sourceWord1, 0, 20),
+            uint256(uint160(SOURCE_ENDPOINT)),
+            "sourceConfigs[SRC_EID].sourceEndpointV2: word 1 offset 0"
+        );
+        assertEq(_field(sourceWord1, 20, 2), REQ_CONFS, "requiredConfirmations: word 1 offset 20");
 
         // EnumerableSet.AddressSet is two slots: the values array then its
         // position mapping, so feeLib lands at 5 rather than 4.
@@ -140,6 +174,21 @@ contract SequentialStorageLayoutTest is Test {
         );
 
         assertEq(_load(proxy, 5), uint256(uint160(FEE_LIB)), "feeLib: slot 5");
+
+        // configuredSrcEids (EnumerableSet.UintSet) is two slots: the values
+        // array then its position mapping; the source added above pins both.
+        assertEq(_load(proxy, 6), 1, "configuredSrcEids values length: slot 6");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(6))))),
+            uint256(SRC_EID),
+            "configuredSrcEids[0]: derived from slot 6"
+        );
+        assertEq(_load(proxy, 7), 0, "configuredSrcEids position mapping must be slot 7");
+        assertEq(
+            _load(proxy, uint256(keccak256(abi.encode(uint256(SRC_EID), uint256(7))))),
+            1,
+            "configuredSrcEids position of SRC_EID: derived from slot 7"
+        );
     }
 
     function _load(address _proxy, uint256 _slot) private view returns (uint256) {

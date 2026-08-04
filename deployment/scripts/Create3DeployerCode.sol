@@ -8,7 +8,7 @@ pragma solidity ^0.8.35;
  *      `type(Create3Deployer).creationCode` because the deployer's address is a
  *      CREATE2 address over its own creation code: recompiling with a different
  *      solc, optimizer setting or dependency version would move it, and with it
- *      every proxy address on every chain deployed afterwards. Freezing the bytes
+ *      the DVN address on every chain deployed afterwards. Freezing the bytes
  *      makes the address independent of the toolchain instead of dependent on
  *      keeping it unchanged for the length of a rollout.
  *

@@ -26,11 +26,15 @@ FORGE_ARGS=(${@+"$@"})
 # --resume replays the signed broadcast queue without re-simulating run():
 # the network and canonical-signer checks would not re-run, nothing would be
 # logged for the address recorder, and it would then fail after transactions
-# may already have landed. Recover by re-running instead, wiring what already
-# deployed.
+# may already have landed. Recover by re-running instead - a rerun deploys a
+# fresh fee lib and abandons the earlier attempt's - but only after every
+# submitted receipt is resolved: an in-flight DVN transaction could consume
+# the CREATE3 salt while the retry broadcasts.
 for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
   if [[ "$arg" == --resume* ]]; then
-    echo "--resume skips the script's own checks and the address recorder; re-run the deployment instead" >&2
+    echo "--resume skips the script's own checks and the address recorder." >&2
+    echo "Re-run the deployment instead - only after every submitted receipt is resolved" >&2
+    echo "and the predicted DVN address is still codeless." >&2
     exit 2
   fi
 done

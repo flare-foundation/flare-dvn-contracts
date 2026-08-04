@@ -26,9 +26,10 @@ import {Create3DeployerCode} from "./Create3DeployerCode.sol";
  *   0. Governance pre-flight, before anything is deployed: a config that could
  *      never hand ownership over is rejected unless it declares
  *      `keepDeployerAsOwner`.
- *   1. The fee lib, an ordinary nonce deployment: a rerun after an
- *      interrupted broadcast deploys a fresh one and abandons the earlier
- *      attempt's. Every network needs one - step 3 refuses a DVN without it.
+ *   1. The fee lib, an ordinary nonce deployment: a rerun after a confirmed
+ *      pre-DVN failure (no unresolved transaction) deploys a fresh one and
+ *      abandons the earlier attempt's. Every network needs one - step 3
+ *      refuses a DVN without it.
  *   2. Destination configs for the fee lib just deployed.
  *   3. DVN wired to the fee and send libraries; only the DVN is CREATE3.
  *   4. Inbound source configs.
@@ -64,13 +65,14 @@ contract DeployDvnStack is Script {
     // infrastructure, so a rehearsal placing the frozen bytes at the
     // production address is the deployment production then reuses.
     bytes32 internal constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
-    // Both DVN salts stay defined; which one is live follows from the address
-    // pin alone (_dvnSalt), so there is no separate salt swap to make - or
-    // forget - at production activation. Only the DVN is deterministic: its
-    // address is what OApps configure and ReceiveUln302 keys votes by. The
-    // fee lib is an ordinary nonce deployment - nothing external references
-    // its address, and a single-use address would force an interrupted run
-    // into adopting leftovers instead of redeploying.
+    // Both DVN salts stay defined; which one is live follows from the
+    // non-local effective pin alone (_dvnSalt), so there is no separate salt
+    // swap to make - or forget - at production activation. Only the DVN
+    // application proxy is deterministic: its address is what OApps configure
+    // and ReceiveUln302 keys votes by. The fee lib is an ordinary nonce
+    // deployment - no external integration requires a predetermined or
+    // stable fee-lib address, and a single-use address would force an
+    // interrupted run into adopting leftovers instead of redeploying.
     bytes32 internal constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
     bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal");
 
@@ -84,10 +86,10 @@ contract DeployDvnStack is Script {
     bytes32 internal constant CREATE3_DEPLOYER_CODE_HASH =
         0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667;
 
-    // The account every proxy address derives from: CREATE3 salts are
-    // namespaced by the deploying account, so a run signed by any other key
-    // would deploy a parallel stack at addresses no other chain agrees with.
-    // Zero until the account is chosen, which blocks every non-local run.
+    // The account the DVN address derives from: CREATE3 salts are namespaced
+    // by the deploying account, so a run signed by any other key would deploy
+    // a parallel DVN at an address no other chain agrees with. Zero until the
+    // account is chosen, which blocks every non-local run.
     address internal constant CANONICAL_DEPLOYER = address(0);
 
     // The production DVN address, and the whole production activation: while
@@ -110,6 +112,10 @@ contract DeployDvnStack is Script {
     // Set by _resolveCreate3 before anything deploys; the DVN proxy goes
     // through it.
     ICreate3Deployer internal create3;
+    // Set by run() when the network is local: anvil signers cannot satisfy a
+    // pin derived from the canonical account, and nothing local deploys is
+    // ever published, so local treats the pin as inactive and rehearses.
+    bool internal localRun;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
@@ -150,9 +156,10 @@ contract DeployDvnStack is Script {
     )
         internal
     {
+        _setDeploymentMode();
         _validateGovernanceConfig(_config, _deployer);
         _resolveCreate3();
-        _requireDeployerAgreesWithPin(_deployer, EXPECTED_DVN_PROXY);
+        _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(EXPECTED_DVN_PROXY));
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -211,10 +218,9 @@ contract DeployDvnStack is Script {
         if (!vm.keyExistsJson(_config, ".feeLib")) {
             return;
         }
-        // Read and check before branching: the exempt chain is a mesh property,
-        // so a found lib has to agree with the manifest rather than silently
-        // keeping whatever it was initialized with. Required, not defaulted - an
-        // omitted key would charge the home chain for a relay that never happens.
+        // The exempt chain is a mesh property. Required, not defaulted - an
+        // omitted key would charge the home chain for a relay that never
+        // happens.
         uint32 fdcHomeEid = _toUint32(vm.parseJsonUint(_config, ".feeLib.fdcHomeEid"));
         _checkFdcHomeEid(_config, fdcHomeEid);
         IIFdcDVNFeeLib.FeeLibConfig memory feeLibConfig = IIFdcDVNFeeLib.FeeLibConfig({
@@ -227,12 +233,13 @@ contract DeployDvnStack is Script {
             fdcHomeEid: fdcHomeEid
         });
         console2.log("Deploying FdcDVNFeeLib...");
-        // An ordinary nonce deployment, deliberately: nothing external
-        // references this address - the DVN reaches it through its getter -
+        // An ordinary nonce deployment, deliberately: no external integration
+        // requires a predetermined or stable fee-lib address - the DVN stores
+        // and calls whatever it was wired with; the getter is for discovery -
         // and a single-use deterministic address would force a rerun after an
         // interrupted broadcast into adopting leftovers. Instead a rerun
-        // deploys fresh and the earlier attempt's lib is simply abandoned:
-        // deployer-owned, unreferenced, harmless.
+        // deploys fresh, abandoning the earlier attempt's lib: a live
+        // deployer-owned proxy, unreferenced by the canonical stack.
         feeLibImplementation = address(new FdcDVNFeeLib());
         feeLibAddr = address(new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig));
         deployedFeeLib = FdcDVNFeeLib(feeLibAddr);
@@ -325,7 +332,7 @@ contract DeployDvnStack is Script {
                 )
             )
         );
-        _requireLandedOnPin(address(deployedDvn), EXPECTED_DVN_PROXY, "DVN");
+        _requireLandedOnPin(address(deployedDvn), _effectiveDvnPin(EXPECTED_DVN_PROXY), "DVN");
     }
 
     // 4. Add inbound source configs.
@@ -384,8 +391,7 @@ contract DeployDvnStack is Script {
     }
 
     // 6. Enable the timelock, then nominate governance for the contracts
-    //    this run manages, an adopted fee lib included; governance must
-    //    accept ownership.
+    //    deployed here; governance must accept ownership.
     function _handOverGovernance(
         string memory _config,
         address _deployer
@@ -422,11 +428,12 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // Every proxy this run deploys goes through this: an address that follows
-    // the deployer's nonce could not match another chain's, and there is no
-    // configuration under which we want that. A chain holding neither the
-    // deployer nor the EIP-2470 factory fails here; the remedy is to push the
-    // factory's pre-signed transaction, not to deploy non-uniformly.
+    // The DVN proxy goes through this: an address that follows the deployer's
+    // nonce could not match another chain's, and for the one address OApps
+    // configure there is no configuration under which we want that. A chain
+    // holding neither the deployer nor the EIP-2470 factory fails here; the
+    // remedy is to push the factory's pre-signed transaction, not to deploy
+    // non-uniformly.
     function _resolveCreate3() internal {
         address predicted = Create2.computeAddress(
             CREATE3_DEPLOYER_SALT,
@@ -527,7 +534,7 @@ contract DeployDvnStack is Script {
         }
         require(
             _deployer == CANONICAL_DEPLOYER,
-            "not the canonical deployer: proxy addresses derive from that account, so it must sign every chain"
+            "not the canonical deployer: the DVN address derives from that account, so it must sign every chain"
         );
         _requirePinnedAddress(_deployer, EXPECTED_DVN_PROXY);
     }
@@ -586,10 +593,32 @@ contract DeployDvnStack is Script {
         require(_deployed == _pin, string.concat(_what, " landed off its production pin"));
     }
 
-    // Which salt is live follows from the pin alone: zero rehearses, set
-    // deploys production. There is no third state to forget.
-    function _dvnSalt() internal pure returns (bytes32) {
-        return EXPECTED_DVN_PROXY == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+    // Which salt is live follows from the effective pin alone: zero
+    // rehearses, set deploys production. There is no third state to forget.
+    function _dvnSalt() internal view returns (bytes32) {
+        return _effectiveDvnPin(EXPECTED_DVN_PROXY) == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+    }
+
+    // The run mode, resolved inside the shared orchestration so run() and
+    // the test harness take the same path and run() cannot forget it. Chain
+    // id 31337 is _network()'s "local": local rehearses with the pin
+    // inactive; every other chain id, unknown ones included, is fully
+    // checked.
+    function _setDeploymentMode() internal {
+        localRun = block.chainid == 31337;
+    }
+
+    // The pin local runs see: none. Everything the pin gates - the salt, the
+    // frozen-deployer agreement, the landing check - follows this value, so
+    // local keeps rehearsing after production activation instead of failing
+    // checks derived from the canonical account.
+    function _effectiveDvnPin(
+        address _configuredPin
+    )
+        internal view
+        returns (address)
+    {
+        return localRun ? address(0) : _configuredPin;
     }
 
     // Restates the Create3Deployer's derivation - the caller-namespaced salt,
@@ -698,8 +727,7 @@ contract DeployDvnStack is Script {
     }
 
     // Implementations are needed for source verification and as upgrade
-    // baselines, so record them under their own name. Always deployed by
-    // this run: adoption upgrades a found proxy to its own implementation.
+    // baselines, so record them under their own name.
     function _logImplementation(
         address _addr,
         string memory _name

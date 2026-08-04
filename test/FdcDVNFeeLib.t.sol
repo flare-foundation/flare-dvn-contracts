@@ -104,6 +104,9 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.srcNativeDecimals(), 18, "decimals lost");
         assertEq(feeLib.priceFeed(), address(priceFeed), "price feed lost");
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), feeBefore, "quote changed");
+        uint32[] memory eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "configured destination set lost");
+        assertEq(eids[0], DST_EID, "configured destination lost");
     }
 
     function testUpgradeRevertNonOwner() public {

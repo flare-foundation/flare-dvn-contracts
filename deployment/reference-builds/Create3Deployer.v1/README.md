@@ -2,8 +2,8 @@
 
 `input.json` is the exact solc standard-JSON input that reproduces the
 frozen creation code in `deployment/scripts/Create3DeployerCode.sol`. Those
-bytes are the definition - every proxy address derives from them through
-CREATE2 - so they must stay reproducible after the source tree moves on:
+bytes are the definition - the CREATE3-deployed DVN address derives from
+them - so they must stay reproducible after the source tree moves on:
 dependency bumps, remapping changes or comment edits all move the metadata
 hash at the end of the bytecode, and with it the address.
 

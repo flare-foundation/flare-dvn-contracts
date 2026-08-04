@@ -174,7 +174,8 @@ interface IFdcDVNFeeLib {
 
     /**
      * @notice The destination endpoint ids currently priced. Enumerable so
-     *         the supported destination set is an on-chain fact.
+     *         the supported destination set is an on-chain fact. Order is
+     *         not stable across removals (swap-and-pop).
      * @return _dstEids The endpoint ids with a nonzero `dstConfigs` entry.
      */
     function getConfiguredDstEids() external view returns (uint32[] memory _dstEids);

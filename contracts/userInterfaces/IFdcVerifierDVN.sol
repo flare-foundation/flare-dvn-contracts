@@ -408,7 +408,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice The source endpoint ids currently configured. Sources are the
      *         trust surface, so what this DVN accepts attestations for is an
-     *         on-chain fact.
+     *         on-chain fact. Order is not stable across removals
+     *         (swap-and-pop).
      * @return _srcEids The endpoint ids with a configured source.
      */
     function getConfiguredSrcEids() external view returns (uint32[] memory _srcEids);

@@ -878,11 +878,16 @@ contract FdcVerifierDVNTest is Test {
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
         assertEq(dvn.localEid(), LOCAL_EID, "localEid lost on upgrade");
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
+        (bytes32 sourceId, address sourceEndpoint, uint16 confirmations) = dvn.sourceConfigs(SRC_EID);
         assertEq(sourceId, SOURCE_ID, "source config lost on upgrade");
+        assertEq(sourceEndpoint, SOURCE_ENDPOINT, "source endpoint lost on upgrade");
+        assertEq(confirmations, REQ_CONFS, "source confirmations lost on upgrade");
         assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost on upgrade");
         assertEq(dvn.getMessageLibs().length, 1, "message-lib set lost on upgrade");
         assertEq(address(dvn.feeLib()), address(mockFeeLib), "fee lib lost on upgrade");
+        uint32[] memory eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "configured source set lost on upgrade");
+        assertEq(eids[0], SRC_EID, "configured source lost on upgrade");
     }
 
     function testUpgradeIsTimelocked() public {

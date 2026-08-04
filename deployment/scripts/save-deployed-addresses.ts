@@ -15,9 +15,11 @@ const contracts: ContractInfo[] = [];
 let network: string = "unknown";
 
 lines.forEach((line: string) => {
-  // WIRED = an existing contract reused by this run. The file keeps the
-  // latest known address per component; it is not an authoritative
-  // current-stack manifest (an unmatched old entry is retained).
+  // WIRED is legacy Forge output: current runs emit only DEPLOYED, but the
+  // parser keeps accepting both in case an old output file is reprocessed.
+  // The file keeps the latest known address per component; it is not an
+  // authoritative current-stack manifest (an unmatched old entry is
+  // retained).
   const match = line.match(/^\s*(?:DEPLOYED|WIRED):\s*([^,]+),\s*([^:]+):\s*(0x[a-fA-F0-9]{40})$/);
   const matchNetwork = line.match(/^\s*NETWORK:\s*([a-zA-Z0-9_-]+)/);
   if (match && match[1] && match[2] && match[3]) {

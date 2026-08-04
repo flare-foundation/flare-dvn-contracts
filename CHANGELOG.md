@@ -17,13 +17,20 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
   restricted to allowlisted message libraries, both rejecting non-empty per-DVN
   options; pricing delegated to a replaceable fee lib.
-- Governance: two-step ownership; `addSourceConfig`, `upgradeToAndCall`,
-  `setTimelockDuration`, and pause-role changes are timelocked;
-  `removeSourceConfig`, pause/unpause, and the send/pricing wiring are
-  immediate; `renounceOwnership` reverts. The fee lib cannot be cleared and
-  cannot quote zero, so no owner action makes verification free.
+- Governance: two-step ownership; `addSourceConfig`, `addMessageLibs`,
+  `setFeeLib`, `setDstConfig`, `setVerifyGas`, `setRootRelayGas`,
+  `withdrawFee`, `upgradeToAndCall`, `setTimelockDuration`, and pause-role
+  changes are timelocked; the removals (`removeSourceConfig`,
+  `removeMessageLibs`, `removeDstConfig`), pause/unpause, and `setPriceFeed`
+  - whose zero argument is the fail-closed halt - are immediate;
+  `renounceOwnership` reverts. The fee lib cannot be cleared and cannot
+  quote zero, so no owner action makes verification free.
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding
   `verifyPacket`.
+- Enumerable configuration surfaces: `getConfiguredSrcEids()` on the
+  verifier and `getConfiguredDstEids()` on the fee lib, so the trusted
+  sources and priced destinations are on-chain facts rather than event
+  replays.
 - `FdcDVNFeeLib` — send-side pricing entirely from LayerZero's on-chain
   PriceFeed: a destination `verifyPacket` gas leg, an FDC Merkle-root relaying
   gas leg (skipped for the configured `fdcHomeEid`, whose canonical `Relay`
@@ -39,9 +46,11 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - Public interfaces under `contracts/userInterfaces`; contracts organized into
   a `dvn/` domain folder.
 - Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (fee lib +
-  DVN + pricing/source configs + roles + timelock + governance handover in one
-  run, with reuse of existing contracts), and a TypeScript deployment helper
-  toolchain.
+  DVN + pricing/source configs + roles + timelock + governance handover in
+  one run; the DVN lands at a CREATE3 address every chain shares, the fee
+  lib is an ordinary per-chain deployment, and a rerun after a confirmed
+  pre-DVN failure deploys fresh rather than reusing), and a TypeScript
+  deployment helper toolchain.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/

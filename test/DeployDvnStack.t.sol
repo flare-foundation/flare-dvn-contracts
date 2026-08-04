@@ -67,6 +67,15 @@ contract DeployHarness is DeployDvnStack {
         return _predictProxy(_deployer, _salt);
     }
 
+    function deployFeeLibOnly(string calldata _config, address _deployer) external {
+        _deployFeeLib(_config, _deployer);
+        _setDstConfigs(_config);
+    }
+
+    function effectiveDvnPin(address _configuredPin) external view returns (address) {
+        return _effectiveDvnPin(_configuredPin);
+    }
+
     function requireDeployerAgreesWithPin(address _deployer, address _dvnPin) external view {
         _requireDeployerAgreesWithPin(_deployer, _dvnPin);
     }
@@ -407,7 +416,7 @@ contract DeployDvnStackTest is Test {
     // Restated production salt, which the pin check predicts against.
     bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
 
-    function testProxiesLandWhereThePredictionSays() public {
+    function testTheDvnLandsWhereThePredictionSays() public {
         MockRelay relay = _relayForStack();
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
@@ -451,7 +460,8 @@ contract DeployDvnStackTest is Test {
 
     function testTheDeployerAddressIsPinned() public {
         // Restated rather than read from the script: the whole point is that a
-        // build change fails here rather than silently moving every proxy.
+        // build change fails here rather than silently moving the DVN address
+        // on every chain.
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
@@ -478,6 +488,31 @@ contract DeployDvnStackTest is Test {
         vm.chainId(30295);
         vm.setNonce(address(harness), 99);
         assertEq(deployer.addressOf(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
+    }
+
+    function testARerunAfterAnInterruptedBroadcastDeploysFresh() public {
+        // The state a run that died before the DVN leaves behind, produced by
+        // the production path itself so both attempts are CREATEd by the same
+        // deployer. The rerun - valid only after a confirmed failure with no
+        // in-flight DVN transaction - must deploy fresh at the advanced
+        // nonce, never reuse, and leave the orphan exactly as the failed
+        // attempt did.
+        MockRelay relay = _relayForStack();
+        string memory config = _fullConfig(address(relay));
+        harness.deployFeeLibOnly(config, address(harness));
+        FdcDVNFeeLib orphan = harness.getDeployedFeeLib();
+        assertEq(orphan.dstConfigs(40161), 0.3e18, "the interrupted attempt should have priced 40161");
+
+        harness.runWith(config, address(harness));
+
+        FdcDVNFeeLib fresh = harness.getDeployedFeeLib();
+        assertTrue(address(fresh) != address(orphan), "the rerun reused the orphan");
+        assertEq(address(harness.getDeployedDvn().feeLib()), address(fresh), "DVN not wired to the fresh lib");
+        assertEq(fresh.dstConfigs(40161), 0.3e18, "the fresh lib was not configured");
+        assertEq(fresh.pendingOwner(), GOV, "the handover missed the fresh lib");
+        assertEq(orphan.owner(), address(harness), "the orphan's governance was disturbed");
+        assertEq(orphan.pendingOwner(), address(0), "the orphan was nominated");
+        assertEq(orphan.dstConfigs(40161), 0.3e18, "the orphan's config was disturbed");
     }
 
     function testTwoChainsAgreeOnTheDvnAddress() public {
@@ -563,7 +598,7 @@ contract DeployDvnStackTest is Test {
         // all; a run signed by anything else must die before deploying a
         // parallel stack nothing else agrees with.
         vm.expectRevert(
-            bytes("not the canonical deployer: proxy addresses derive from that account, so it must sign every chain")
+            bytes("not the canonical deployer: the DVN address derives from that account, so it must sign every chain")
         );
         harness.requireCanonicalDeployer("coston2", address(0xBAD));
 
@@ -574,6 +609,23 @@ contract DeployDvnStackTest is Test {
     function testLocalTakesAnySigner() public view {
         // Anvil keys are throwaways; nothing derived from them is published.
         harness.requireCanonicalDeployer("local", address(0xBAD));
+    }
+
+    function testLocalTreatsThePinAsInactive() public {
+        // The mode is resolved inside _run from the chain id - the one path
+        // run() and this harness share, so run() cannot forget it. Local must
+        // see no pin at all (an activated pin derives from the canonical
+        // account, which no anvil signer can satisfy); every other chain id
+        // keeps it.
+        MockRelay relay = _relayForStack();
+        vm.chainId(114);
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(harness.effectiveDvnPin(address(0xD00D)), address(0xD00D), "non-local must keep the pin");
+
+        vm.chainId(31337);
+        DeployHarness second = new DeployHarness();
+        second.runWith(_fullConfig(address(relay)), address(second));
+        assertEq(second.effectiveDvnPin(address(0xD00D)), address(0), "local must see no pin");
     }
 
     function testAPinFromTheRehearsalSaltAborts() public {
@@ -626,11 +678,11 @@ contract DeployDvnStackTest is Test {
     function testDeploymentsMustLandOnActivePins() public {
         // The value deploy() returned is what everything downstream wires, so
         // it is checked against the pin directly, not only the predictions.
-        harness.requireLandedOnPin(address(0xAB), address(0), "fee lib");
-        harness.requireLandedOnPin(address(0xAB), address(0xAB), "fee lib");
+        harness.requireLandedOnPin(address(0xAB), address(0), "DVN");
+        harness.requireLandedOnPin(address(0xAB), address(0xAB), "DVN");
 
-        vm.expectRevert(bytes("fee lib landed off its production pin"));
-        harness.requireLandedOnPin(address(0xAB), address(0xCD), "fee lib");
+        vm.expectRevert(bytes("DVN landed off its production pin"));
+        harness.requireLandedOnPin(address(0xAB), address(0xCD), "DVN");
     }
 
     function testThePredictionMatchesTheDeployer() public {
