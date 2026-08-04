@@ -20,14 +20,15 @@ source `PacketSent` logs through FDC and records this DVN's vote in
 EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
 `assignJob` callable only by allowlisted message libraries, and both reject
 non-empty per-DVN options) with a replaceable but never-clearable fee lib,
-which also may not quote zero. Sources are configured per LayerZero endpoint
-id. Source additions, pause-role changes, timelock-duration changes, and
-upgrades use the owner timelock, as do the send-side wiring, the destination
-and gas pricing setters, and fee withdrawal; the removals that stop a route -
-and `setPriceFeed`, whose zero is the fail-closed halt - are immediate owner
-operations. The
-off-chain worker lives in another repository; the deployment tooling is in this
-one (`deployment/`).
+which also may not quote zero. Sources are configured per LayerZero endpoint id
+and enumerable on-chain (`getConfiguredSrcEids`) - sources are the trust
+surface, so what the DVN accepts is a readable fact, not an event replay.
+Source additions, pause-role changes, timelock-duration changes, and upgrades
+use the owner timelock, as do the send-side wiring, the destination and gas
+pricing setters, and fee withdrawal; the removals that stop a route - and
+`setPriceFeed`, whose zero is the fail-closed halt - are immediate owner
+operations. The off-chain worker lives in another repository; the deployment
+tooling is in this one (`deployment/`).
 
 ## Tech Stack
 

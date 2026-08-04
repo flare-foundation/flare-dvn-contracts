@@ -406,6 +406,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     function getMessageLibs() external view returns (address[] memory);
 
     /**
+     * @notice The source endpoint ids currently configured. Sources are the
+     *         trust surface, so what this DVN accepts attestations for is an
+     *         on-chain fact.
+     * @return _srcEids The endpoint ids with a configured source.
+     */
+    function getConfiguredSrcEids() external view returns (uint32[] memory _srcEids);
+
+    /**
      * @notice The pricing hook jobs are quoted with (zero address when unset).
      */
     function feeLib() external view returns (IFdcDVNFeeLib);

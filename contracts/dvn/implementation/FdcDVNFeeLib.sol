@@ -53,8 +53,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     // LayerZero PriceFeed on this chain; zero disables quoting (fail closed).
     address public priceFeed;
 
-    // Mirrors the nonzero `dstConfigs` keys, so the supported destination set
-    // is an on-chain fact rather than an event replay.
+    // Mirrors the nonzero `dstConfigs` keys.
     EnumerableSet.UintSet private configuredDstEids;
 
     /// @dev Disables initializers so the logic contract cannot be taken over.
@@ -97,7 +96,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         // margin over modelled cost.
         require(_dstEid != 0 && _config.fixedUsd != 0, InvalidConfig());
         dstConfigs[_dstEid] = _config;
-        // An upsert: add reports false when the eid is already tracked.
+        // An upsert: false here just means already tracked.
         configuredDstEids.add(_dstEid);
         emit DstConfigSet(_dstEid, _config);
     }
@@ -111,7 +110,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     {
         require(dstConfigs[_dstEid].fixedUsd != 0, UnknownDestination(_dstEid));
         delete dstConfigs[_dstEid];
-        // Configured implies tracked, so this cannot report false.
+        // Always present: the require above proves it.
         configuredDstEids.remove(_dstEid);
         emit DstConfigRemoved(_dstEid);
     }

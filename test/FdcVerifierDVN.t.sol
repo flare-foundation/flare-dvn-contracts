@@ -267,6 +267,23 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
+    function testConfiguredSrcEidsMirrorTheConfigs() public {
+        // Sources are the trust surface: what this DVN accepts must be
+        // readable on-chain, tracking add and remove exactly.
+        uint32[] memory eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "setUp configures exactly one source");
+        assertEq(eids[0], SRC_EID, "the configured eid is missing");
+
+        dvn.addSourceConfig(40999, _sourceConfig());
+        eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 2, "the add was not tracked");
+
+        dvn.removeSourceConfig(SRC_EID);
+        eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "remove did not shrink the set");
+        assertEq(eids[0], 40999, "the wrong eid was removed");
+    }
+
     function testRemoveSourceConfigRevertNotConfigured() public {
         vm.expectRevert(
             abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID_B)

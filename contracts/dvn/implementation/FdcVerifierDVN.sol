@@ -27,6 +27,7 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
+    using EnumerableSet for EnumerableSet.UintSet;
     using PacketV1Codec for bytes;
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
@@ -51,6 +52,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
     EnumerableSet.AddressSet private messageLibs;
     IFdcDVNFeeLib public feeLib;
+
+    // Mirrors the configured `sourceConfigs` keys.
+    EnumerableSet.UintSet private configuredSrcEids;
 
     modifier onlyMessageLib() {
         require(messageLibs.contains(msg.sender), OnlyMessageLib());
@@ -191,6 +195,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(_config.requiredConfirmations > 0, InvalidConfirmations());
         require(sourceConfigs[_srcEid].fdcSourceId == bytes32(0), SourceAlreadyConfigured(_srcEid));
         sourceConfigs[_srcEid] = _config;
+        // Always new: the already-configured require above proves it.
+        configuredSrcEids.add(_srcEid);
         emit SourceConfigAdded(_srcEid, _config);
     }
 
@@ -203,6 +209,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     {
         require(sourceConfigs[_srcEid].fdcSourceId != bytes32(0), SourceNotConfigured(_srcEid));
         delete sourceConfigs[_srcEid];
+        // Always present: the require above proves it.
+        configuredSrcEids.remove(_srcEid);
         emit SourceConfigRemoved(_srcEid);
     }
 
@@ -270,6 +278,19 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         returns (address[] memory)
     {
         return messageLibs.values();
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function getConfiguredSrcEids()
+        external view
+        returns (uint32[] memory _srcEids)
+    {
+        uint256[] memory values = configuredSrcEids.values();
+        _srcEids = new uint32[](values.length);
+        for (uint256 i = 0; i < values.length; i++) {
+            // Values only ever enter through addSourceConfig's uint32 parameter.
+            _srcEids[i] = uint32(values[i]);
+        }
     }
 
     /// @inheritdoc IFdcVerifierDVN
