@@ -81,7 +81,7 @@ contract SequentialStorageLayoutTest is Test {
 
         // configuredDstEids (EnumerableSet.UintSet) is two slots: the values
         // array then its position mapping. An entry pins both.
-        FdcDVNFeeLib(proxy).setDstConfig(HOME_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: 1}));
+        FdcDVNFeeLib(proxy).setDstConfig(HOME_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: 1, minFeeWei: 2}));
         assertEq(_load(proxy, 3), 1, "configuredDstEids values length: slot 3");
         assertEq(
             _load(proxy, uint256(keccak256(abi.encode(uint256(3))))),
@@ -95,13 +95,11 @@ contract SequentialStorageLayoutTest is Test {
             "configuredDstEids position of HOME_EID: derived from slot 4"
         );
         // The entry the setDstConfig above wrote is what actually pins the
-        // mapping to slot 1; its zero root proves nothing on its own. The
-        // whole word must equal fixedUsd: the upper 16 bytes are free.
-        assertEq(
-            _load(proxy, uint256(keccak256(abi.encode(uint256(HOME_EID), uint256(1))))),
-            1,
-            "dstConfigs[HOME_EID].fixedUsd: derived from slot 1, upper bytes free"
-        );
+        // mapping to slot 1; its zero root proves nothing on its own. One
+        // slot, two packed halves: fixedUsd low, minFeeWei high.
+        uint256 dstEntry = _load(proxy, uint256(keccak256(abi.encode(uint256(HOME_EID), uint256(1)))));
+        assertEq(_field(dstEntry, 0, 16), 1, "dstConfigs[HOME_EID].fixedUsd: slot 1 entry offset 0");
+        assertEq(_field(dstEntry, 16, 16), 2, "dstConfigs[HOME_EID].minFeeWei: slot 1 entry offset 16");
     }
 
     function testVerifierSequentialLayout() public {

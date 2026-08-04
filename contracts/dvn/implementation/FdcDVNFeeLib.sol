@@ -177,7 +177,8 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         // price for a job FDC can never attest would be a misleading answer.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
-        uint128 fixedUsd = dstConfigs[_dstEid].fixedUsd;
+        DstConfig memory config = dstConfigs[_dstEid];
+        uint128 fixedUsd = config.fixedUsd;
         require(fixedUsd != 0, UnknownDestination(_dstEid));
         address feed = priceFeed;
         require(feed != address(0), PriceFeedNotSet());
@@ -198,6 +199,11 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
             require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
             _fee += rootRelayFee;
         }
+
+        // The floor guards the summed gas legs - the terms a collapsed model
+        // can shrink - before the margin is added, so the margin is never
+        // absorbed into covering gas.
+        _fee = Math.max(_fee, config.minFeeWei);
 
         require(srcNativeUsd != 0, InvalidSrcUsdPrice());
         // Round up to avoid quoting below the modelled cost.

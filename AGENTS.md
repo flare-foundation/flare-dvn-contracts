@@ -403,6 +403,14 @@ presence is what marks a destination configured at all.
   packet in its ~90s voting round and the worker batches per round, so charging
   per packet over-recovers as volume grows; lower `rootRelayGasUnits` to
   amortize.
+- A per-destination **`minFeeWei` floor** on the summed gas legs, in
+  source-native wei, with the converted `fixedUsd` added on top - so a
+  collapsed gas model (a dropped or unset PriceFeed entry, a zero L1 data
+  leg) is caught without the margin being absorbed into covering gas, and
+  the total never falls below `minFeeWei` plus the margin. Zero means no
+  floor, and the config key is required - a floorless destination says zero
+  out loud. It needs retuning when the native token's value drifts, which is
+  why the margin itself stays USD-denominated.
 - The **USD leg** converts `fixedUsd` at the PriceFeed's own
   `nativeTokenPriceUSD`, scaled by its `priceRatioDenominator` — read from the
   same call rather than hardcoded to 1e20, since it is owner-settable there.

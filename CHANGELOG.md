@@ -35,7 +35,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - `FdcDVNFeeLib` — send-side pricing entirely from LayerZero's on-chain
   PriceFeed: a destination `verifyPacket` gas leg, an FDC Merkle-root relaying
   gas leg (skipped for the configured `fdcHomeEid`, whose canonical `Relay`
-  already holds the root), and a per-destination fixed-USD term converted at
+  already holds the root), an optional per-destination `minFeeWei` floor on
+  the total quote, and a per-destination fixed-USD term converted at
   the PriceFeed's own `nativeTokenPriceUSD`. `fdcHomeEid` is a config field,
   not a constant: the exempt chain follows whichever FDC instance the mesh
   reads, and the deploy script cross-checks it against

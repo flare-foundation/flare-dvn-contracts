@@ -272,10 +272,14 @@ contract DeployDvnStack is Script {
                 require(prior != dstEid, "duplicate dstEid in dstConfigs");
             }
             console2.log(string.concat("Setting dst config for dstEid ", vm.toString(dstEid), "..."));
+            // Required, not defaulted: a floorless destination must say so
+            // with an explicit zero, so the omission is a decision rather
+            // than an accident the quote path cannot detect.
             deployedFeeLib.setDstConfig(
                 dstEid,
                 IFdcDVNFeeLib.DstConfig({
-                    fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd")))
+                    fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd"))),
+                    minFeeWei: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".minFeeWei")))
                 })
             );
         }

@@ -27,9 +27,16 @@ interface IFdcDVNFeeLib {
      *        per-epoch signing-policy relay, and margin. Converted to source
      *        native at quote time. Must be nonzero: it is the only margin over
      *        modelled gas cost, and marks the destination as configured.
+     * @param minFeeWei Floor on the summed gas legs, in source-native wei;
+     *        the converted `fixedUsd` is added on top, so the quote never
+     *        falls below `minFeeWei` plus the margin. Guards destinations
+     *        whose modelled gas legs can collapse - a dropped or unset
+     *        PriceFeed model, a zero L1 data entry - without letting the
+     *        margin be absorbed into covering gas. Zero means no floor.
      */
     struct DstConfig {
         uint128 fixedUsd;
+        uint128 minFeeWei;
     }
 
     /**
@@ -169,7 +176,8 @@ interface IFdcDVNFeeLib {
     )
         external view
         returns (
-            uint128 fixedUsd
+            uint128 fixedUsd,
+            uint128 minFeeWei
         );
 
     /**

@@ -148,10 +148,11 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setRootRelayGas(3, 4);
         assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas changed before the delay");
 
-        IFdcDVNFeeLib.DstConfig memory config = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2});
+        IFdcDVNFeeLib.DstConfig memory config = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2, minFeeWei: 0});
         bytes memory setDst = abi.encodeCall(feeLib.setDstConfig, (DST_EID, config));
         feeLib.setDstConfig(DST_EID, config);
-        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD, "dst config changed before the delay");
+        (uint128 fixedUsdBefore, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdBefore, FIXED_USD, "dst config changed before the delay");
 
         vm.warp(start + 1 days);
         feeLib.executeTimelockedCall(setGas);
@@ -159,7 +160,8 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.executeTimelockedCall(setDst);
         assertEq(feeLib.verifyGasUnits(), 1, "verify gas not applied after the delay");
         assertEq(feeLib.rootRelayGasUnits(), 3, "root relay gas not applied after the delay");
-        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD * 2, "dst config not applied after the delay");
+        (uint128 fixedUsdAfter, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdAfter, FIXED_USD * 2, "dst config not applied after the delay");
     }
 
     function testRemoveDstConfigStaysImmediateWhileTheTimelockIsArmed() public {
@@ -168,7 +170,8 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.setTimelockDuration(1 days);
 
         feeLib.removeDstConfig(DST_EID);
-        assertEq(feeLib.dstConfigs(DST_EID), 0, "removeDstConfig was delayed");
+        (uint128 fixedUsdRemoved, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdRemoved, 0, "removeDstConfig was delayed");
     }
 
     function testUpgradeWithMigrationData() public {
@@ -181,7 +184,8 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.priceFeed(), address(priceFeed), "wiring lost");
         assertEq(feeLib.verifyGasUnits(), VERIFY_GAS_UNITS, "verify gas lost");
         assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas lost");
-        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD, "dst config lost");
+        (uint128 fixedUsdKept, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdKept, FIXED_USD, "dst config lost");
         assertEq(feeLib.owner(), address(this), "owner lost");
     }
 
@@ -201,7 +205,8 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
         feeLib.setDstConfig(DST_EID, config);
 
-        assertEq(feeLib.dstConfigs(DST_EID), FIXED_USD);
+        (uint128 fixedUsdSet, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdSet, FIXED_USD);
     }
 
     function testSetDstConfigRevertInvalid() public {
@@ -231,7 +236,8 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
         feeLib.removeDstConfig(DST_EID);
 
-        assertEq(feeLib.dstConfigs(DST_EID), 0, "config not deleted");
+        (uint128 fixedUsdDeleted, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdDeleted, 0, "config not deleted");
 
         vm.expectRevert(
             abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, DST_EID)
@@ -298,6 +304,34 @@ contract FdcDVNFeeLibTest is Test {
         // root   = (5000*12 + 500000) * 0.25 gwei * 296000 = 41.44e18
         // fixed  = $0.30 / $0.0067 = 44.776119... FLR
         assertEq(fee, 126620119402985074627, "worked example drifted");
+    }
+
+    function testGetFeeFloorsTheGasLegsAtMinFeeWei() public {
+        // The floor guards the summed gas legs and the USD margin rides on
+        // top, so the margin is never absorbed into covering gas. From the
+        // worked example: verify 40.404e18 + root 41.44e18 gas legs.
+        uint256 computed = feeLib.getFee(DST_EID, 2, address(0), "");
+        uint256 gasLegs = 40_404_000_000_000_000_000 + 41_440_000_000_000_000_000;
+        uint256 usdTerm = computed - gasLegs;
+
+        uint128 floor = 1000e18;
+        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: floor}));
+        assertEq(
+            feeLib.getFee(DST_EID, 2, address(0), ""),
+            floor + usdTerm,
+            "the floor must replace the gas legs and keep the margin on top"
+        );
+
+        // A floor below the gas legs changes nothing.
+        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 1}));
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), computed, "a floor below the gas legs must not bind");
+    }
+
+    function testSetDstConfigStoresTheFloor() public {
+        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7e18}));
+        (uint128 fixedUsd, uint128 minFeeWei) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsd, FIXED_USD, "fixedUsd lost beside the floor");
+        assertEq(minFeeWei, 7e18, "the floor was not stored");
     }
 
     function testGetFeeMakesTwoSeparateEstimates() public {
@@ -635,7 +669,7 @@ contract FdcDVNFeeLibTest is Test {
 
     function _config() internal pure returns (IFdcDVNFeeLib.DstConfig memory) {
         return
-            IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD});
+            IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 0});
     }
 
     // A fresh proxy with the default wiring but custom native decimals.

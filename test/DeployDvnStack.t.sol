@@ -214,7 +214,7 @@ contract DeployDvnStackTest is Test {
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
     string private constant DST_ONE =
-        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]";
+        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]";
 
     function _fullConfig(address _relay) internal pure returns (string memory) {
         return string.concat(
@@ -236,7 +236,7 @@ contract DeployDvnStackTest is Test {
             "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
             "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
             "\"fdcHomeEid\":40294},",
-            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
             "}"
         );
     }
@@ -322,7 +322,8 @@ contract DeployDvnStackTest is Test {
         assertEq(feeLib.verifyCallDataSize(), 8_000, "verify callDataSize");
         assertEq(feeLib.rootRelayGasUnits(), 500_000, "root relay gasUnits");
         assertEq(feeLib.rootRelayCallDataSize(), 5_000, "root relay callDataSize");
-        assertEq(feeLib.dstConfigs(40161), 0.3e18, "dst fixedUsd");
+        (uint128 wiredFixedUsd, ) = feeLib.dstConfigs(40161);
+        assertEq(wiredFixedUsd, 0.3e18, "dst fixedUsd");
 
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
@@ -349,14 +350,15 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
             _fullConfig(address(relay)),
-            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
             ""
         );
         harness.runWith(_receiveOnly(json), address(harness));
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still deploy");
-        assertEq(feeLib.dstConfigs(40161), 0, "no destination should be priced");
+        (uint128 unpricedA, ) = feeLib.dstConfigs(40161);
+        assertEq(unpricedA, 0, "no destination should be priced");
         vm.expectRevert(
             abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(40161))
         );
@@ -387,7 +389,7 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
             _fullConfig(address(relay)),
-            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\"}]",
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
             ""
         );
         vm.expectRevert(bytes(_NOTHING_PRICED));
@@ -402,7 +404,8 @@ contract DeployDvnStackTest is Test {
 
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
-        assertEq(feeLib.dstConfigs(40161), 0, "no destination should be priced");
+        (uint128 unpricedB, ) = feeLib.dstConfigs(40161);
+        assertEq(unpricedB, 0, "no destination should be priced");
     }
 
     // ── CREATE3 deterministic addresses ───────────────────────────────────────
@@ -501,17 +504,20 @@ contract DeployDvnStackTest is Test {
         string memory config = _fullConfig(address(relay));
         harness.deployFeeLibOnly(config, address(harness));
         FdcDVNFeeLib orphan = harness.getDeployedFeeLib();
-        assertEq(orphan.dstConfigs(40161), 0.3e18, "the interrupted attempt should have priced 40161");
+        (uint128 orphanPriced, ) = orphan.dstConfigs(40161);
+        assertEq(orphanPriced, 0.3e18, "the interrupted attempt should have priced 40161");
 
         harness.runWith(config, address(harness));
 
         FdcDVNFeeLib fresh = harness.getDeployedFeeLib();
         assertTrue(address(fresh) != address(orphan), "the rerun reused the orphan");
         assertEq(address(harness.getDeployedDvn().feeLib()), address(fresh), "DVN not wired to the fresh lib");
-        assertEq(fresh.dstConfigs(40161), 0.3e18, "the fresh lib was not configured");
+        (uint128 freshPriced, ) = fresh.dstConfigs(40161);
+        assertEq(freshPriced, 0.3e18, "the fresh lib was not configured");
         assertEq(fresh.owner(), GOV, "the handover missed the fresh lib");
         assertEq(orphan.owner(), address(harness), "the orphan's governance was disturbed");
-        assertEq(orphan.dstConfigs(40161), 0.3e18, "the orphan's config was disturbed");
+        (uint128 orphanKept, ) = orphan.dstConfigs(40161);
+        assertEq(orphanKept, 0.3e18, "the orphan's config was disturbed");
     }
 
     function testTwoChainsAgreeOnTheDvnAddress() public {
@@ -727,12 +733,36 @@ contract DeployDvnStackTest is Test {
         }
     }
 
+    function testDstConfigMinFeeWeiIsApplied() public {
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"minFeeWei\":\"0\"",
+            "\"minFeeWei\":\"5000000000000000000\""
+        );
+        harness.runWith(json, address(harness));
+
+        (uint128 fixedUsd, uint128 minFeeWei) = harness.getDeployedFeeLib().dstConfigs(40161);
+        assertEq(fixedUsd, 0.3e18, "fixedUsd lost beside the floor");
+        assertEq(minFeeWei, 5e18, "the declared floor was not applied");
+    }
+
+    function testDstConfigWithoutMinFeeWeiAborts() public {
+        // Required, not defaulted: a floorless destination must say zero out
+        // loud, so a forgotten floor is a parse revert rather than a silently
+        // unguarded route.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(_fullConfig(address(relay)), ",\"minFeeWei\":\"0\"", "");
+        vm.expectRevert();
+        harness.runWith(json, address(harness));
+    }
+
     function testDuplicateDstEidReverts() public {
         MockRelay relay = _relayForStack();
         // Both entries carry a nonzero fixedUsd so the first setDstConfig
         // succeeds and the duplicate eid is what trips the guard.
         string memory dup =
-            "[{\"dstEid\":40161,\"fixedUsd\":\"1\"},{\"dstEid\":40161,\"fixedUsd\":\"2\"}]";
+            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"minFeeWei\":\"0\"},{\"dstEid\":40161,\"fixedUsd\":\"2\",\"minFeeWei\":\"0\"}]";
         vm.expectRevert(bytes("duplicate dstEid in dstConfigs"));
         harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
