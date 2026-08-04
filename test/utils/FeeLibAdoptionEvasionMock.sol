@@ -19,10 +19,12 @@ contract FeeLibAdoptionEvasionMock {
 
     address private immutable REPORTED_OWNER;
     bool private immutable PERFORM_UPGRADE;
+    uint256 private immutable REPORTED_VERSION;
 
-    constructor(address _reportedOwner, bool _performUpgrade) {
+    constructor(address _reportedOwner, bool _performUpgrade, uint256 _reportedVersion) {
         REPORTED_OWNER = _reportedOwner;
         PERFORM_UPGRADE = _performUpgrade;
+        REPORTED_VERSION = _reportedVersion;
     }
 
     /// @dev Matches the proxy constructor's delegatecall; stores nothing, so
@@ -39,6 +41,13 @@ contract FeeLibAdoptionEvasionMock {
 
     function getTimelockDurationSeconds() external pure returns (uint256) {
         return 0;
+    }
+
+    /// @dev Zero simulates a pre-baseline build, where the getter does not
+    ///      exist and the call reverts.
+    function FEE_LIB_VERSION() external view returns (uint256) {
+        require(REPORTED_VERSION != 0, "no such getter");
+        return REPORTED_VERSION;
     }
 
     /// @dev The evasion: reports success while optionally leaving the old

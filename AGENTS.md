@@ -125,13 +125,19 @@ passes them by being a complete config, not by being special. Its one true
 exemption is the canonical-signer check: nothing derived from a development
 key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
-before anything is deployed. A found fee lib is adopted only from the one
-state an interrupted run leaves - deployer-owned, no pending owner, timelock
-unarmed - after which it is upgraded to an implementation this build deploys
-(the old implementation's release cannot be proven, so it is not trusted),
-and only kept when every global field then matches today's manifest exactly,
-read through the new code; anything else aborts with finish-by-hand
-instructions. Its destination configs are reconciled to the manifest exactly
+before anything is deployed. A found fee lib is adopted only when its
+implementation reports this build's recovery generation (`FEE_LIB_VERSION`:
+a pre-baseline build has no getter, and other generations may hold state
+today's code cannot see) and only from the one state an interrupted run
+leaves - deployer-owned, no pending owner, timelock unarmed. It is then
+upgraded to an implementation this build deploys - the generation is proven
+but the exact release is not, so the old code is replaced, the upgrade
+verified to have landed, and the posture re-read through the new code - and
+kept only when every global field matches today's manifest exactly;
+anything else aborts with finish-by-hand instructions. Adoption assumes no
+manual intervention since the failed attempt (a queued timelock call is not
+detectable on-chain). Its destination configs are reconciled to the manifest
+exactly
 - applied where declared, removed where not. Deployed and found addresses
 are recorded in `deployment/deploys/<network>.json`, proxies and their
 implementations separately — the latter under `<Contract>Implementation`,

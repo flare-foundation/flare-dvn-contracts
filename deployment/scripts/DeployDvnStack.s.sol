@@ -251,12 +251,27 @@ contract DeployDvnStack is Script {
                 "found fee lib has an empty implementation slot"
             );
             FdcDVNFeeLib found = FdcDVNFeeLib(predicted);
-            _requireRecoveryPosture(found, _deployer);
-            // The old implementation's release cannot be proven, so it is not
-            // trusted: adoption upgrades the proxy to an implementation this
-            // build deploys, and the manifest check below then reads the
-            // earlier attempt's storage through today's code.
+            // Deployed before the gate below only so the gate can compare
+            // against this build's own value rather than a restated one.
             feeLibImplementation = address(new FdcDVNFeeLib());
+            // Only this build's recovery generation is adopted automatically:
+            // an older implementation may hold state today's code cannot see
+            // (an upgrade cannot backfill the enumeration sets), and on a
+            // pre-baseline build the getter does not exist at all.
+            try found.FEE_LIB_VERSION() returns (uint256 foundVersion) {
+                require(
+                    foundVersion == FdcDVNFeeLib(feeLibImplementation).FEE_LIB_VERSION(),
+                    "found fee lib is another recovery generation: migrate deliberately or finish by hand"
+                );
+            } catch {
+                revert("found fee lib predates the recovery baseline: finish the earlier attempt by hand");
+            }
+            _requireRecoveryPosture(found, _deployer);
+            // The old implementation's exact release still is not proven -
+            // only its generation - so it is not trusted: adoption upgrades
+            // the proxy to the implementation this build deployed, and the
+            // manifest check below then reads the earlier attempt's storage
+            // through today's code.
             found.upgradeToAndCall(feeLibImplementation, "");
             // The old implementation performed that upgrade; prove it landed
             // rather than trust it.

@@ -1172,7 +1172,8 @@ contract DeployDvnStackTest is Test {
         // adoption must not trust: one that reports success while leaving
         // itself in place is caught by the slot check, not believed.
         MockRelay relay = _relayForStack();
-        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), false));
+        uint256 current = new FdcDVNFeeLib().FEE_LIB_VERSION();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), false, current));
         _placeFeeLibProxyWith(address(harness), mock);
 
         vm.expectRevert(bytes("the adoption upgrade did not land: recover by hand"));
@@ -1185,10 +1186,36 @@ contract DeployDvnStackTest is Test {
         // code's answers, so only the re-read through this build's code can
         // catch the empty ownership namespace behind them.
         MockRelay relay = _relayForStack();
-        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), true));
+        uint256 current = new FdcDVNFeeLib().FEE_LIB_VERSION();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), true, current));
         _placeFeeLibProxyWith(address(harness), mock);
 
         vm.expectRevert(bytes("found fee lib is not deployer-owned: finish the earlier attempt by hand"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAFoundFeeLibPredatingTheBaselineAborts() public {
+        // A build from before the enumeration sets existed can hold priced
+        // destinations today's reconciliation cannot see; its missing version
+        // getter is what identifies it, and adoption must refuse.
+        MockRelay relay = _relayForStack();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), true, 0));
+        _placeFeeLibProxyWith(address(harness), mock);
+
+        vm.expectRevert(bytes("found fee lib predates the recovery baseline: finish the earlier attempt by hand"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAFoundFeeLibOfAnotherGenerationAborts() public {
+        // A future generation is refused the same way: cross-generation
+        // recovery is a reviewed migration, never an accident.
+        MockRelay relay = _relayForStack();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), true, 42));
+        _placeFeeLibProxyWith(address(harness), mock);
+
+        vm.expectRevert(
+            bytes("found fee lib is another recovery generation: migrate deliberately or finish by hand")
+        );
         harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 

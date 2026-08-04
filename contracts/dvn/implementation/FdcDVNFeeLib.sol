@@ -30,6 +30,13 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     // `fixedUsd` is 1e18-scaled USD.
     uint256 public constant USD_SCALE = 1e18;
 
+    // The automatic-recovery generation. A rerun after an interrupted
+    // deployment only adopts a fee lib whose implementation reports the
+    // generation its own build carries; bump this when storage layout or
+    // tracked-set semantics change, so cross-generation recovery is a
+    // deliberate migration rather than an accident.
+    uint256 public constant FEE_LIB_VERSION = 1;
+
     // Sequential proxy storage (initialized, not immutable). Append-only once
     // an implementation is live: never reorder/remove; add new state only at
     // the end. Ownership, initialization, and timelock use ERC-7201
