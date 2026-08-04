@@ -251,13 +251,6 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.removeDstConfig(DST_EID);
     }
 
-    function testFeeLibVersionIsPinned() public view {
-        // Restated deliberately: bumping the recovery generation must be
-        // acknowledged here, since it cuts automatic recovery off from every
-        // proxy of the previous generation.
-        assertEq(feeLib.FEE_LIB_VERSION(), 1, "recovery generation moved");
-    }
-
     function testConfiguredDstEidsMirrorTheConfigs() public {
         // The enumerable set is what answers "which destinations do we
         // support" on-chain, so it must track set and remove exactly, and an

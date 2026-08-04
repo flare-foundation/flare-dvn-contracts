@@ -105,13 +105,10 @@ aborts when the two disagree, so an RPC URL pasted under the wrong key cannot
 deploy another chain's stack and overwrite its address record.
 
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
-deploys the fee lib - or, rerunning after an interrupted broadcast, finds
-and adopts the one already at its deterministic address - applies
-`dstConfigs` to it, deploys the DVN with its
+deploys the fee lib, applies `dstConfigs` to it, deploys the DVN with its
 fee/message-library wiring, adds sources and pause roles, then arms the
-timelock and starts the two-step ownership transfer for the contracts the
-run manages, an adopted fee lib included — **each step only if the config
-asks for it**. A zero
+timelock and starts the two-step ownership transfer for the contracts
+deployed — **each step only if the config asks for it**. A zero
 `timelockDurationSeconds` leaves the timelock off; a zero `owner`, or one equal
 to the deploying key, leaves the **deployer holding immediate control of every
 proxy**. That is a legitimate testnet posture but must be declared, so a
@@ -125,24 +122,13 @@ passes them by being a complete config, not by being special. Its one true
 exemption is the canonical-signer check: nothing derived from a development
 key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
-before anything is deployed. A found fee lib is adopted only when its
-implementation reports this build's recovery generation (`FEE_LIB_VERSION`:
-a pre-baseline build has no getter, and other generations may hold state
-today's code cannot see) and only from the one state an interrupted run
-leaves - deployer-owned, no pending owner, timelock unarmed. It is then
-upgraded to an implementation this build deploys - the generation is proven
-but the exact release is not, so the old code is replaced, the upgrade
-verified to have landed, and the posture re-read through the new code - and
-kept only when every global field matches today's manifest exactly;
-anything else aborts with finish-by-hand instructions. Adoption assumes no
-manual intervention since the failed attempt (a queued timelock call is not
-detectable on-chain). Its destination configs are reconciled to the manifest
-exactly
-- applied where declared, removed where not. Deployed and found addresses
-are recorded in `deployment/deploys/<network>.json`, proxies and their
-implementations separately — the latter under `<Contract>Implementation`,
-for source verification and upgrade baselines; implementations are always
-this run's own.
+before anything is deployed. A rerun after an interrupted broadcast deploys
+a fresh fee lib and abandons the earlier attempt's - deployer-owned,
+unreferenced, harmless - so recovery carries no adoption machinery at all;
+only the DVN's address is single-use. Deployed addresses are recorded in
+`deployment/deploys/<network>.json`, proxies and their implementations
+separately — the latter under `<Contract>Implementation`, for source
+verification and upgrade baselines.
 The wrapper loads `.env` when present;
 `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
 come from the environment. The initial owner of every proxy is the account
@@ -161,24 +147,22 @@ destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
-**Both proxies sit at their deterministic addresses, always.** They go through
-a `Create3Deployer`, at an address fixed by a salt and the deploying account
-alone - so every chain agrees (`local` aside: it takes any signer, so its
-addresses are its own throwaways), even though `relay`, `receiveUln302` and
-`localEid` differ. Implementations are ordinary nonce deployments: their
-addresses differ per chain, and nothing keys on them. There is no other path: a
-config cannot name a fee lib address at all. A run that died between the two
-proxies simply reruns - it finds its own fee lib at the predicted address and
-adopts it whole: implementation replaced with this build's own, manifest
-configs applied, timelock armed, governance handed over, like a fresh deploy.
-Adoption also reconciles: configured destinations are enumerable on-chain
-(`getConfiguredDstEids`), so ones today's manifest does not name are removed
-rather than retained as quotable routes. A run that dies later, after the DVN
-proxy lands, cannot be rerun at all: the DVN's salt is consumed. Recover by
-hand instead - every remaining step is an ordinary owner call, and the deployer
-still holds ownership because the handover comes last. The salts are constants
-in the deploy script rather than config values, because their correctness *is*
-being identical everywhere, and four per-chain files are the one place that
+**The DVN sits at its deterministic address, always; nothing else does.**
+It goes through a `Create3Deployer`, at an address fixed by a salt and the
+deploying account alone - so every chain agrees (`local` aside: it takes any
+signer, so its addresses are its own throwaways), even though `relay`,
+`receiveUln302` and `localEid` differ. The DVN's address is the one that
+matters: OApps configure it and `ReceiveUln302` keys votes by it. The fee
+lib and the implementations are ordinary nonce deployments - nothing
+external references their addresses (the DVN reaches its fee lib through a
+getter), and a single-use fee-lib address would force a rerun after an
+interrupted broadcast into adopting leftovers instead of deploying fresh. A
+run that dies before the DVN lands therefore just reruns; one that dies
+after it cannot, since the DVN's salt is consumed - recover by hand instead:
+every remaining step is an ordinary owner call, and the deployer still holds
+ownership because the handover comes last. The salts are constants in the
+deploy script rather than config values, because their correctness *is*
+being identical everywhere, and per-chain files are the one place that
 cannot be enforced.
 
 Three properties are worth understanding:
@@ -190,19 +174,17 @@ Three properties are worth understanding:
   publish an address in advance - but that account must sign every chain's
   deployment. The script enforces that: `CANONICAL_DEPLOYER` pins the account
   (zero, blocking every non-local run, until it is chosen), and any other
-  signer is refused. Pinning the two proxy addresses - `EXPECTED_DVN_PROXY`
-  and `EXPECTED_FEE_LIB_PROXY` - is the whole production activation: which
-  salt pair is live follows from the pins, zero pins rehearsing at
-  `.rehearsal` addresses and set pins deploying production, so there is no
-  separate salt swap to forget. The pins must equal what the canonical
-  account and the production salts predict - never the live ones - so a pin
-  computed from anything else aborts before anything deploys. The frozen
-  deployer is then asked the same question on-chain, and every deploy's
-  returned address is held against its pin, so a drift between the compiled
-  derivation and the frozen runtime cannot land anywhere the pins do not
-  say. Claim
-  addresses on every planned chain early rather than leaving the key on the
-  critical path.
+  signer is refused. Pinning the DVN address - `EXPECTED_DVN_PROXY` - is the
+  whole production activation: which salt is live follows from the pin, zero
+  rehearsing at the `.rehearsal` address and set deploying production, so
+  there is no separate salt swap to forget. The pin must equal what the
+  canonical account and the production salt predict - never the live one -
+  so a pin computed from anything else aborts before anything deploys. The
+  frozen deployer is then asked the same question on-chain, and the deploy's
+  returned address is held against the pin, so a drift between the compiled
+  derivation and the frozen runtime cannot land anywhere the pin does not
+  say. Claim the address on every planned chain early rather than leaving
+  the key on the critical path.
 - **The address does not commit to the code**, unlike CREATE2. Verifying "the
   DVN is at 0xABC everywhere" still means checking code hashes per chain.
 - **The chain of custody is three links**: EIP-2470's factory, at one address
@@ -422,7 +404,7 @@ presence is what marks a destination configured at all.
   argument is the fail-closed incident lever — while the destination and gas
   setters traverse the timelock, since a mistyped value mis-prices a route
   with every gate still passing. The deploy script aligns owner and timelock
-  for the fee lib it deploys or adopts alike.
+  for the fee lib it deploys.
 - **Every input is pushed by LayerZero's price updater** — destination gas
   price, calldata rate, cross-chain price ratio, and the source native USD
   price. Nothing is read live from chain state, no FTSO feed is read, and no
