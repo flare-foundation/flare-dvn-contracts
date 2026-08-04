@@ -334,12 +334,12 @@ contract DeployDvnStackTest is Test {
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
 
-        // Timelock armed and governance nominated on both contracts
-        // (two-step: the deployer remains owner until governance accepts).
+        // Timelock armed and ownership handed to governance on both
+        // contracts (one step: immediate, the run's final act).
         assertEq(feeLib.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "fee lib timelock");
         assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "DVN timelock");
-        assertEq(feeLib.pendingOwner(), GOV, "fee lib governance not nominated");
-        assertEq(dvn.pendingOwner(), GOV, "DVN governance not nominated");
+        assertEq(feeLib.owner(), GOV, "fee lib governance not handed over");
+        assertEq(dvn.owner(), GOV, "DVN governance not handed over");
     }
 
     function testAbsentDstConfigsBehavesLikeEmpty() public {
@@ -509,9 +509,8 @@ contract DeployDvnStackTest is Test {
         assertTrue(address(fresh) != address(orphan), "the rerun reused the orphan");
         assertEq(address(harness.getDeployedDvn().feeLib()), address(fresh), "DVN not wired to the fresh lib");
         assertEq(fresh.dstConfigs(40161), 0.3e18, "the fresh lib was not configured");
-        assertEq(fresh.pendingOwner(), GOV, "the handover missed the fresh lib");
+        assertEq(fresh.owner(), GOV, "the handover missed the fresh lib");
         assertEq(orphan.owner(), address(harness), "the orphan's governance was disturbed");
-        assertEq(orphan.pendingOwner(), address(0), "the orphan was nominated");
         assertEq(orphan.dstConfigs(40161), 0.3e18, "the orphan's config was disturbed");
     }
 
@@ -828,7 +827,6 @@ contract DeployDvnStackTest is Test {
         harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
-        assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
     }
 
     function testKeepDeployerAsOwnerAllowsOwnerEqualToDeployer() public {
@@ -840,7 +838,6 @@ contract DeployDvnStackTest is Test {
         harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
-        assertEq(harness.getDeployedDvn().pendingOwner(), address(0), "nothing should be nominated");
     }
 
     function testKeepDeployerAsOwnerSetFalseStillRequiresAnOwner() public {

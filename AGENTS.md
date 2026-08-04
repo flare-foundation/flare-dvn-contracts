@@ -107,7 +107,7 @@ deploy another chain's stack and overwrite its address record.
 Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
 deploys the fee lib, applies `dstConfigs` to it, deploys the DVN with its
 fee/message-library wiring, adds sources and pause roles, then arms the
-timelock and starts the two-step ownership transfer for the contracts
+timelock and hands ownership to governance in one step for the contracts
 deployed — **each step only if the config asks for it**. A zero
 `timelockDurationSeconds` leaves the timelock off; a zero `owner`, or one equal
 to the deploying key, leaves the **deployer holding immediate control of every
@@ -450,11 +450,13 @@ presence is what marks a destination configured at all.
 
 ### Governance
 
-The contracts use two-step ownership (`Ownable2StepUpgradeable`) with
-renunciation disabled. For newly deployed proxies, `DeployDvnStack` uses the
-deployer as temporary owner, configures the stack, and then — **only when the
-config supplies a nonzero duration and owner** — arms the timelock and
-nominates governance, which must call `acceptOwnership`. A zero `owner`, or one
+The contracts use one-step ownership (`OwnableUpgradeable`) with renunciation
+disabled: a transfer is atomic and immediate, and unrecoverable if the target
+is wrong — a deliberate trade, with the deploy pre-flight's owner checks as
+the guard. For newly deployed proxies, `DeployDvnStack` uses the deployer as
+temporary owner, configures the stack, and then — **only when the config
+supplies a nonzero duration and owner** — arms the timelock and hands
+ownership over as its final act. A zero `owner`, or one
 equal to the deploying key, is rejected unless the config declares
 `keepDeployerAsOwner` — so a stack either names real governance or says out
 loud that the deploying key keeps it; a zero duration only warns.
@@ -481,9 +483,8 @@ cannot adjust one at once.
 - Immediate `onlyOwner`: `removeSourceConfig`, `removeMessageLibs` and
   `removeDstConfig` (the incident levers), `setPriceFeed` — whose zero argument
   is the documented quote-wide halt — `cancelTimelockedCall`, and
-  `transferOwnership`, whose two-step accept is its only friction because
-  `Ownable2StepUpgradeable`'s storage accessor is `private` and a subclass
-  cannot set `_pendingOwner` without reimplementing the two-step.
+  `transferOwnership` — one step and immediate, so the pre-flight's owner
+  checks are the only guard against a wrong address.
 
 Deploy is unaffected: the duration starts at zero and is armed last, so a run
 that applies destination configs still executes them immediately.
@@ -700,6 +701,6 @@ authoritative for the exact symbols used.
   `ReceiveUln302`)
 - `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2 machinery
   exercised by integration tests
-- `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` — two-step
+- `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` —
   upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
 - `forge-std` — Foundry test utilities

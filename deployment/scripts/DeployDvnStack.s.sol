@@ -34,8 +34,8 @@ import {Create3DeployerCode} from "./Create3DeployerCode.sol";
  *   3. DVN wired to the fee and send libraries; only the DVN is CREATE3.
  *   4. Inbound source configs.
  *   5. Pause roles.
- *   6. Timelock and governance nomination for the contracts deployed here,
- *      each only where the config supplies a nonzero duration or owner.
+ *   6. Timelock and one-step governance handover for the contracts deployed
+ *      here, each only where the config supplies a nonzero duration or owner.
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
@@ -390,8 +390,9 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // 6. Enable the timelock, then nominate governance for the contracts
-    //    deployed here; governance must accept ownership.
+    // 6. Enable the timelock, then hand ownership to governance for the
+    //    contracts deployed here - one step, immediate, so this must be the
+    //    last thing the deployer does.
     function _handOverGovernance(
         string memory _config,
         address _deployer
@@ -422,7 +423,7 @@ contract DeployDvnStack is Script {
         }
         if (_owner != address(0) && _owner != _deployer) {
             console2.log(
-                string.concat("Transferring ", _name, " ownership to governance (pending acceptOwnership)...")
+                string.concat("Transferring ", _name, " ownership to governance...")
             );
             OwnableWithTimelock(_contract).transferOwnership(_owner);
         }

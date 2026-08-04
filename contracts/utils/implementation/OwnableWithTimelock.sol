@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.35;
 
-import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {IOwnableWithTimelock} from "../../userInterfaces/IOwnableWithTimelock.sol";
 
 /**
  * @title OwnableWithTimelock
  * @notice Ownable extension that timelocks selected owner calls using a dedicated storage slot.
- * @dev Upgradeable: built on `Ownable2StepUpgradeable`; the concrete contract calls
- *      `__Ownable_init` from its `initialize`. Its own state lives at a fixed ERC-7201 slot,
- *      independent of the inherited namespaced storage.
+ * @dev Upgradeable: built on `OwnableUpgradeable`; the concrete contract calls
+ *      `__Ownable_init` from its `initialize`. Ownership transfer is one step - atomic and
+ *      immediate, unrecoverable if the target is wrong - by decision; the deploy pre-flight's
+ *      owner checks are the guard. Its own state lives at a fixed ERC-7201 slot, independent
+ *      of the inherited namespaced storage.
  */
-abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTimelock {
+abstract contract OwnableWithTimelock is OwnableUpgradeable, IOwnableWithTimelock {
 
     /// @custom:storage-location erc7201:utils.OwnableWithTimelock.State
     struct State {
@@ -111,7 +113,7 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
 
     /**
      * @notice Disabled to prevent permanently frozen administration; rotate
-     *         governance through two-step ownership transfer.
+     *         governance through `transferOwnership`.
      */
     function renounceOwnership()
         public

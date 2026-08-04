@@ -17,7 +17,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
   restricted to allowlisted message libraries, both rejecting non-empty per-DVN
   options; pricing delegated to a replaceable fee lib.
-- Governance: two-step ownership; `addSourceConfig`, `addMessageLibs`,
+- Governance: one-step ownership, renunciation disabled; `addSourceConfig`,
+  `addMessageLibs`,
   `setFeeLib`, `setDstConfig`, `setVerifyGas`, `setRootRelayGas`,
   `withdrawFee`, `upgradeToAndCall`, `setTimelockDuration`, and pause-role
   changes are timelocked; the removals (`removeSourceConfig`,

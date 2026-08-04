@@ -168,15 +168,13 @@ contract FdcVerifierDVNTest is Test {
         dvn.initialize(address(relay), address(uln), LOCAL_EID, address(this), address(0), new address[](0));
     }
 
-    function testOwnershipTransferTwoStep() public {
+    function testOwnershipTransferOneStep() public {
+        // One step by decision: atomic and immediate, unrecoverable if the
+        // target is wrong - the deploy pre-flight's owner checks are the
+        // guard, not an acceptance step.
         address newOwner = address(0xA11CE);
         dvn.transferOwnership(newOwner);
-        assertEq(dvn.owner(), address(this), "owner changed before accept");
-        assertEq(dvn.pendingOwner(), newOwner);
-
-        vm.prank(newOwner);
-        dvn.acceptOwnership();
-        assertEq(dvn.owner(), newOwner);
+        assertEq(dvn.owner(), newOwner, "ownership must move in one step");
     }
 
     function testRenounceOwnershipDisabled() public {
@@ -831,8 +829,6 @@ contract FdcVerifierDVNTest is Test {
 
         address newOwner = address(0xA11CE);
         dvn.transferOwnership(newOwner);
-        vm.prank(newOwner);
-        dvn.acceptOwnership();
 
         vm.warp(start + TIMELOCK);
         vm.prank(address(0xBEEF));
