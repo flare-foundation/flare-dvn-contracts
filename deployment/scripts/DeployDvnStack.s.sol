@@ -258,6 +258,15 @@ contract DeployDvnStack is Script {
             // earlier attempt's storage through today's code.
             feeLibImplementation = address(new FdcDVNFeeLib());
             found.upgradeToAndCall(feeLibImplementation, "");
+            // The old implementation performed that upgrade; prove it landed
+            // rather than trust it.
+            require(
+                vm.load(predicted, IMPLEMENTATION_SLOT) == bytes32(uint256(uint160(feeLibImplementation))),
+                "the adoption upgrade did not land: recover by hand"
+            );
+            // Posture again, now read through this build's code: the
+            // pre-upgrade answers came from the old implementation.
+            _requireRecoveryPosture(found, _deployer);
             _validateFoundFeeLib(predicted, feeLibConfig);
             feeLibAddr = predicted;
             deployedFeeLib = found;
@@ -545,8 +554,9 @@ contract DeployDvnStack is Script {
     // A found fee lib is only adopted from the one state an interrupted run
     // leaves behind: deployer-owned, nothing pending, timelock unarmed.
     // Anything else means a human already intervened - abort and let them
-    // finish by hand. Checked before the adoption upgrade, whose own guards
-    // this posture is exactly what satisfies.
+    // finish by hand. Checked twice: before the adoption upgrade, whose own
+    // guards this posture is exactly what satisfies, and after it, when the
+    // answers come from this build's code instead of the old one's.
     function _requireRecoveryPosture(
         FdcDVNFeeLib _lib,
         address _deployer

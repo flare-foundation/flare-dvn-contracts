@@ -12,6 +12,7 @@ import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {SingletonFactoryCode} from "./utils/SingletonFactoryCode.sol";
+import {FeeLibAdoptionEvasionMock} from "./utils/FeeLibAdoptionEvasionMock.sol";
 import {ISingletonFactory} from "../deployment/scripts/ISingletonFactory.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3Deployer} from "../contracts/utils/implementation/Create3Deployer.sol";
@@ -309,6 +310,26 @@ contract DeployDvnStackTest is Test {
             rootRelayCallDataSize: 5000,
             fdcHomeEid: _fdcHomeEid
         });
+    }
+
+    /// @dev A fee-lib proxy at `_namespace`'s deterministic address backed by
+    ///      an arbitrary implementation - what a hostile or ancient attempt
+    ///      would leave. The proxy constructor delegatecalls initialize on it.
+    function _placeFeeLibProxyWith(address _namespace, address _implementation) private returns (address) {
+        address create3Deployer = Create2.computeAddress(
+            CREATE3_DEPLOYER_SALT, keccak256(Create3DeployerCode.CREATION_CODE), SINGLETON_FACTORY
+        );
+        if (create3Deployer.code.length == 0) {
+            ISingletonFactory(SINGLETON_FACTORY).deploy(Create3DeployerCode.CREATION_CODE, CREATE3_DEPLOYER_SALT);
+        }
+        vm.prank(_namespace);
+        return ICreate3Deployer(create3Deployer).deploy(
+            FEE_LIB_PROXY_SALT,
+            abi.encodePacked(
+                type(FdcDVNFeeLibProxy).creationCode,
+                abi.encode(_implementation, _namespace, _manifestConfig(40294))
+            )
+        );
     }
 
     /// @dev The state a run that died between the proxies leaves behind: a fee
@@ -1143,6 +1164,31 @@ contract DeployDvnStackTest is Test {
         vm.store(existing, ERC1967_IMPLEMENTATION_SLOT, bytes32(0));
 
         vm.expectRevert(bytes("found fee lib has an empty implementation slot"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAnAdoptionUpgradeThatDoesNotLandAborts() public {
+        // The old implementation performs the upgrade, and is exactly what
+        // adoption must not trust: one that reports success while leaving
+        // itself in place is caught by the slot check, not believed.
+        MockRelay relay = _relayForStack();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), false));
+        _placeFeeLibProxyWith(address(harness), mock);
+
+        vm.expectRevert(bytes("the adoption upgrade did not land: recover by hand"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAdoptionPostureIsRereadThroughTheNewImplementation() public {
+        // This mock lies about governance while storing nothing, and its
+        // upgrade genuinely lands: the pre-upgrade posture passes on the old
+        // code's answers, so only the re-read through this build's code can
+        // catch the empty ownership namespace behind them.
+        MockRelay relay = _relayForStack();
+        address mock = address(new FeeLibAdoptionEvasionMock(address(harness), true));
+        _placeFeeLibProxyWith(address(harness), mock);
+
+        vm.expectRevert(bytes("found fee lib is not deployer-owned: finish the earlier attempt by hand"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
