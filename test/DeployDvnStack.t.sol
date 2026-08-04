@@ -438,9 +438,10 @@ contract DeployDvnStackTest is Test {
         assertEq(feeLib.dstConfigs(40161), 0, "no destination should be priced");
     }
 
-    function testEmptyDstConfigsWithAFoundFeeLibDoesNotTouchIt() public {
-        // Both conditions hold at once. Neither aborts, and the found fee
-        // lib must come through unmodified.
+    function testAnEmptyManifestClearsAFoundFeeLibsDestinations() public {
+        // The manifest is the whole truth on adoption: declaring nothing
+        // means supporting nothing, so the leftover destination is removed
+        // rather than silently retained as a quotable route.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         vm.prank(address(harness));
@@ -449,7 +450,8 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_receiveOnly(_stackConfig(address(relay), "[]")), address(harness));
 
         assertEq(harness.getWiredFeeLibAddr(), existing, "found fee lib not wired");
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "found fee lib's config was disturbed");
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0, "the undeclared destination survived");
+        assertEq(FdcDVNFeeLib(existing).getConfiguredDstEids().length, 0, "the configured set is not empty");
     }
 
     // ── CREATE3 deterministic addresses ───────────────────────────────────────
@@ -777,13 +779,15 @@ contract DeployDvnStackTest is Test {
         // Recovery is by detection: a run that died between the proxies left
         // its fee lib at the deterministic address, deployer-owned. A rerun
         // must adopt it whole - manifest configs applied, timelock armed,
-        // governance nominated. (Destinations the manifest dropped survive;
-        // see the adoption comment.) A config cannot name an address at all.
+        // governance nominated, undeclared destinations reconciled away. A
+        // config cannot name a fee lib address at all.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         address placedImpl = address(uint160(uint256(vm.load(existing, ERC1967_IMPLEMENTATION_SLOT))));
-        vm.prank(address(harness));
+        vm.startPrank(address(harness));
         FdcDVNFeeLib(existing).setDstConfig(40161, IFdcDVNFeeLib.DstConfig({fixedUsd: 0.9e18}));
+        FdcDVNFeeLib(existing).setDstConfig(40999, IFdcDVNFeeLib.DstConfig({fixedUsd: 1e18}));
+        vm.stopPrank();
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
@@ -803,6 +807,7 @@ contract DeployDvnStackTest is Test {
         // The manifest wins over leftover state, and the found lib is carried
         // through timelock arming and the governance handover like any other.
         assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "the manifest price was not applied");
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40999), 0, "a route the manifest does not name survived");
         assertEq(FdcDVNFeeLib(existing).getTimelockDurationSeconds(), TIMELOCK_SECONDS, "timelock not armed");
         assertEq(FdcDVNFeeLib(existing).owner(), address(harness), "handover is two-step; owner must not move yet");
         assertEq(FdcDVNFeeLib(existing).pendingOwner(), GOV, "found lib was not nominated for handover");
@@ -956,22 +961,25 @@ contract DeployDvnStackTest is Test {
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
 
-    function testDstConfigsAreAppliedToAFoundFeeLib() public {
-        // A config that both prices destinations and resumes over an existing
-        // fee lib: the manifest is applied to the found lib exactly as it
-        // would be to a fresh one, and prices it does not name are left alone.
+    function testDstConfigsAreReconciledOnAFoundFeeLib() public {
+        // Adoption applies what the manifest declares and removes what it
+        // does not: a route deleted from the manifest between the attempt and
+        // the rerun must not stay quotable.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         vm.prank(address(harness));
         FdcDVNFeeLib(existing).setDstConfig(40161, IFdcDVNFeeLib.DstConfig({fixedUsd: 0.3e18}));
 
-        // A different eid and price, so the application is visible.
+        // A different eid and price, so both directions are visible.
         string memory json = _stackConfig(address(relay), "[{\"dstEid\":40245,\"fixedUsd\":\"900000000000000000\"}]");
         harness.runWith(_receiveOnly(json), address(harness));
 
         assertEq(address(harness.getDeployedFeeLib()), existing, "the found lib was not adopted");
         assertEq(FdcDVNFeeLib(existing).dstConfigs(40245), 0.9e18, "the declared config was not applied");
-        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0.3e18, "an undeclared price was touched");
+        assertEq(FdcDVNFeeLib(existing).dstConfigs(40161), 0, "the undeclared destination survived");
+        uint32[] memory eids = FdcDVNFeeLib(existing).getConfiguredDstEids();
+        assertEq(eids.length, 1, "the configured set was not reconciled");
+        assertEq(eids[0], 40245, "the wrong destination survived");
     }
 
     function testImplementationsAreRecordedSeparatelyFromProxies() public {

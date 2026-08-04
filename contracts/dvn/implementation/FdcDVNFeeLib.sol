@@ -4,6 +4,7 @@ pragma solidity ^0.8.35;
 import {ILayerZeroPriceFeed} from
     "@layerzerolabs/lz-evm-messagelib-v2/contracts/interfaces/ILayerZeroPriceFeed.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {OwnableWithTimelock} from "../../utils/implementation/OwnableWithTimelock.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
@@ -20,6 +21,8 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
  *      path (immediate while the duration is zero).
  */
 contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
+    using EnumerableSet for EnumerableSet.UintSet;
+
     // Caps `10 ** decimals` and rejects mistyped values; covers realistic
     // native tokens.
     uint8 public constant MAX_NATIVE_DECIMALS = 36;
@@ -49,6 +52,10 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
 
     // LayerZero PriceFeed on this chain; zero disables quoting (fail closed).
     address public priceFeed;
+
+    // Mirrors the nonzero `dstConfigs` keys, so the supported destination set
+    // is an on-chain fact rather than an event replay.
+    EnumerableSet.UintSet private configuredDstEids;
 
     /// @dev Disables initializers so the logic contract cannot be taken over.
     ///      The upgrade validator flags any constructor, hence the waiver;
@@ -90,6 +97,8 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         // margin over modelled cost.
         require(_dstEid != 0 && _config.fixedUsd != 0, InvalidConfig());
         dstConfigs[_dstEid] = _config;
+        // An upsert: add reports false when the eid is already tracked.
+        configuredDstEids.add(_dstEid);
         emit DstConfigSet(_dstEid, _config);
     }
 
@@ -102,7 +111,22 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     {
         require(dstConfigs[_dstEid].fixedUsd != 0, UnknownDestination(_dstEid));
         delete dstConfigs[_dstEid];
+        // Configured implies tracked, so this cannot report false.
+        configuredDstEids.remove(_dstEid);
         emit DstConfigRemoved(_dstEid);
+    }
+
+    /// @inheritdoc IFdcDVNFeeLib
+    function getConfiguredDstEids()
+        external view
+        returns (uint32[] memory _dstEids)
+    {
+        uint256[] memory values = configuredDstEids.values();
+        _dstEids = new uint32[](values.length);
+        for (uint256 i = 0; i < values.length; i++) {
+            // Values only ever enter through setDstConfig's uint32 parameter.
+            _dstEids[i] = uint32(values[i]);
+        }
     }
 
     /// @inheritdoc IIFdcDVNFeeLib

@@ -239,10 +239,9 @@ contract DeployDvnStack is Script {
         // can only hold what this account deployed under this salt, so code
         // there is a prior run that died before the DVN. A config cannot name
         // a fee lib address at all - nothing can wire one from elsewhere. The
-        // found lib is adopted whole: configured and handed over below like
-        // a fresh deploy. One caveat: destinations the earlier attempt priced
-        // but today's manifest dropped survive, since configured eids are not
-        // enumerable on-chain - remove them via removeDstConfig.
+        // found lib is adopted whole: configured, reconciled - destinations
+        // today's manifest does not name are removed, the configured set
+        // being enumerable - and handed over below like a fresh deploy.
         address predicted = create3.addressOf(_deployer, _feeLibSalt());
         if (predicted.code.length > 0) {
             // Checked before calling through the proxy: an empty slot would
@@ -293,10 +292,25 @@ contract DeployDvnStack is Script {
     )
         internal
     {
+        // Adoption reconciles before anything is applied: the manifest is the
+        // whole truth, so destinations the earlier attempt priced but today's
+        // manifest does not name are removed, not retained.
+        if (feeLibFound) {
+            uint32[] memory configured = deployedFeeLib.getConfiguredDstEids();
+            for (uint256 i = 0; i < configured.length; i++) {
+                if (_manifestDeclaresDst(_config, configured[i])) {
+                    continue;
+                }
+                console2.log(
+                    string.concat("Removing undeclared dst config for dstEid ", vm.toString(configured[i]), "...")
+                );
+                deployedFeeLib.removeDstConfig(configured[i]);
+            }
+        }
         // Absent and empty are the same state, and `_dstConfigExists` reports
         // both.
         if (!_dstConfigExists(_config, 0)) {
-            console2.log("WARNING: no dstConfigs - nothing newly priced (an adopted lib keeps its old entries)");
+            console2.log("WARNING: no dstConfigs - no destination can be quoted");
             return;
         }
         if (address(deployedFeeLib) == address(0)) {
@@ -765,6 +779,25 @@ contract DeployDvnStack is Script {
     {
         // Element existence, not a field (see _sourceExists).
         return vm.keyExistsJson(_config, string.concat(".dstConfigs[", vm.toString(_index), "]"));
+    }
+
+    // Whether the manifest prices `_dstEid`; linear, like the apply loop.
+    function _manifestDeclaresDst(
+        string memory _config,
+        uint32 _dstEid
+    )
+        internal view
+        returns (bool)
+    {
+        for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
+            uint32 declared = _toUint32(
+                vm.parseJsonUint(_config, string.concat(".dstConfigs[", vm.toString(i), "].dstEid"))
+            );
+            if (declared == _dstEid) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Warn when the source floor is below the default receive-ULN

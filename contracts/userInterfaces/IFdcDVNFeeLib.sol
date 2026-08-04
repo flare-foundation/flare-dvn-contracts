@@ -173,6 +173,13 @@ interface IFdcDVNFeeLib {
         );
 
     /**
+     * @notice The destination endpoint ids currently priced. Enumerable so
+     *         the supported destination set is an on-chain fact.
+     * @return _dstEids The endpoint ids with a nonzero `dstConfigs` entry.
+     */
+    function getConfiguredDstEids() external view returns (uint32[] memory _dstEids);
+
+    /**
      * @notice The LayerZero PriceFeed the gas term is quoted from (zero
      *         address when unset; quotes revert while unset).
      */

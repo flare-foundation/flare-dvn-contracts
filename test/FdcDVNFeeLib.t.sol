@@ -251,6 +251,25 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.removeDstConfig(DST_EID);
     }
 
+    function testConfiguredDstEidsMirrorTheConfigs() public {
+        // The enumerable set is what answers "which destinations do we
+        // support" on-chain, so it must track set and remove exactly, and an
+        // upsert must not duplicate.
+        uint32[] memory eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "setUp configures exactly one destination");
+        assertEq(eids[0], DST_EID, "the configured eid is missing");
+
+        feeLib.setDstConfig(DST_EID, _config());
+        feeLib.setDstConfig(40999, _config());
+        eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 2, "upsert duplicated, or the add was missed");
+
+        feeLib.removeDstConfig(DST_EID);
+        eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "remove did not shrink the set");
+        assertEq(eids[0], 40999, "the wrong eid was removed");
+    }
+
     // ── Pricing-source wiring ─────────────────────────────────────────────────
 
     function testSetPriceFeedStoresAndEmits() public {
