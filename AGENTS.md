@@ -126,14 +126,15 @@ key is ever published, so local runs take any signer.
 The pre-flight also warns on a zero timelock or empty pause-role sets, all
 before anything is deployed. A found fee lib is adopted only from the one
 state an interrupted run leaves - deployer-owned, no pending owner, timelock
-unarmed - and only when every global field matches today's manifest exactly;
-anything else aborts with finish-by-hand instructions rather than reconciling
-silently. Deployed and found addresses are recorded in
-`deployment/deploys/<network>.json`, proxies and their implementations
-separately — the latter under `<Contract>Implementation`, for source
-verification and upgrade baselines. A found proxy's implementation is read
-from its ERC-1967 slot and recorded as `WIRED`, since the run that deployed
-it died before its own recorder ran.
+unarmed - after which it is upgraded to an implementation this build deploys
+(the old implementation's release cannot be proven, so it is not trusted),
+and only kept when every global field then matches today's manifest exactly,
+read through the new code; anything else aborts with finish-by-hand
+instructions rather than reconciling silently. Deployed and found addresses
+are recorded in `deployment/deploys/<network>.json`, proxies and their
+implementations separately — the latter under `<Contract>Implementation`,
+for source verification and upgrade baselines; implementations are always
+this run's own.
 The wrapper loads `.env` when present;
 `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
 come from the environment. The initial owner of every proxy is the account
@@ -160,17 +161,17 @@ addresses are its own throwaways), even though `relay`, `receiveUln302` and
 addresses differ per chain, and nothing keys on them. There is no other path: a
 config cannot name a fee lib address at all. A run that died between the two
 proxies simply reruns - it finds its own fee lib at the predicted address and
-adopts it whole: manifest configs applied, timelock armed, governance handed
-over, like a fresh deploy. The one thing adoption cannot do is forget:
-destinations the earlier attempt priced but today's manifest dropped survive,
-since configured eids are not enumerable on-chain - remove them via
-`removeDstConfig`. A run that dies later, after the
-DVN proxy lands, cannot be rerun at all: the DVN's salt is consumed. Recover by
-hand instead - every remaining step is an ordinary owner call, and the deployer
-still holds ownership because the handover comes last. The salts are constants
-in the deploy script rather than config values, because their correctness *is*
-being identical everywhere, and four per-chain files are the one place that
-cannot be enforced.
+adopts it whole: implementation replaced with this build's own, manifest
+configs applied, timelock armed, governance handed over, like a fresh deploy.
+The one thing adoption cannot do is forget: destinations the earlier attempt
+priced but today's manifest dropped survive, since configured eids are not
+enumerable on-chain - remove them via `removeDstConfig`. A run that dies later,
+after the DVN proxy lands, cannot be rerun at all: the DVN's salt is consumed.
+Recover by hand instead - every remaining step is an ordinary owner call, and
+the deployer still holds ownership because the handover comes last. The salts
+are constants in the deploy script rather than config values, because their
+correctness *is* being identical everywhere, and four per-chain files are the
+one place that cannot be enforced.
 
 Three properties are worth understanding:
 

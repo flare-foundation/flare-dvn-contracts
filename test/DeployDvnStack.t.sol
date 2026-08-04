@@ -77,12 +77,8 @@ contract DeployHarness is DeployDvnStack {
         _requireLandedOnPin(_deployed, _pin, _what);
     }
 
-    function validateFoundFeeLib(
-        address _feeLib,
-        address _deployer,
-        IIFdcDVNFeeLib.FeeLibConfig calldata _manifest
-    ) external view {
-        _validateFoundFeeLib(_feeLib, _deployer, _manifest);
+    function validateFoundFeeLib(address _feeLib, IIFdcDVNFeeLib.FeeLibConfig calldata _manifest) external view {
+        _validateFoundFeeLib(_feeLib, _manifest);
     }
 
     function checkDefaultUlnConfirmations(address _receiveUln302, uint32 _srcEid, uint16 _required)
@@ -785,6 +781,7 @@ contract DeployDvnStackTest is Test {
         // see the adoption comment.) A config cannot name an address at all.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
+        address placedImpl = address(uint160(uint256(vm.load(existing, ERC1967_IMPLEMENTATION_SLOT))));
         vm.prank(address(harness));
         FdcDVNFeeLib(existing).setDstConfig(40161, IFdcDVNFeeLib.DstConfig({fixedUsd: 0.9e18}));
 
@@ -792,15 +789,16 @@ contract DeployDvnStackTest is Test {
 
         assertEq(harness.getWiredFeeLibAddr(), existing, "the existing fee lib was not wired");
         assertEq(address(harness.getDeployedFeeLib()), existing, "the found lib was not adopted");
-        // Its implementation is recorded from the proxy's ERC-1967 slot: the
-        // run that deployed it died before its recorder ran.
+        // The old implementation's release cannot be proven, so adoption must
+        // have upgraded the proxy to an implementation this run deployed.
         (address feeLibImpl, ) = harness.getImplementations();
+        assertTrue(feeLibImpl != address(0), "no implementation recorded");
+        assertTrue(feeLibImpl != placedImpl, "the earlier attempt's implementation was kept");
         assertEq(
-            feeLibImpl,
             address(uint160(uint256(vm.load(existing, ERC1967_IMPLEMENTATION_SLOT)))),
-            "the found lib's implementation was not read from its slot"
+            feeLibImpl,
+            "the proxy was not upgraded to this run's implementation"
         );
-        assertTrue(feeLibImpl != address(0), "slot read returned zero");
         assertEq(address(harness.getDeployedDvn().feeLib()), existing, "DVN not wired to the existing lib");
         // The manifest wins over leftover state, and the found lib is carried
         // through timelock arming and the governance handover like any other.
@@ -1088,37 +1086,37 @@ contract DeployDvnStackTest is Test {
         );
 
         IIFdcDVNFeeLib.FeeLibConfig memory manifest = _manifestConfig(40294);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.srcNativeDecimals = 6;
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.priceFeed = address(0xDEAD);
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.verifyGasUnits = 1;
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.verifyCallDataSize = 1;
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.rootRelayGasUnits = 1;
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         manifest = _manifestConfig(40294);
         manifest.rootRelayCallDataSize = 1;
         vm.expectRevert(message);
-        harness.validateFoundFeeLib(existing, address(harness), manifest);
+        harness.validateFoundFeeLib(existing, manifest);
 
         // The whole-run path uses the same gate.
         _relayForStack();

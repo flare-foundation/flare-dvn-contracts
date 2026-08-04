@@ -112,8 +112,8 @@ contract DeployDvnStack is Script {
     // Address actually wired; equals deployedFeeLib whenever a feeLib block
     // exists.
     address internal feeLibAddr;
-    // Implementations behind the proxies: deployed here, or for a found
-    // proxy, read from its ERC-1967 slot.
+    // Implementations behind the proxies, always deployed by this run:
+    // adoption upgrades a found proxy to its own implementation.
     address internal feeLibImplementation;
     address internal dvnImplementation;
     // Set by _resolveCreate3 before anything deploys; every proxy this run
@@ -245,15 +245,23 @@ contract DeployDvnStack is Script {
         // enumerable on-chain - remove them via removeDstConfig.
         address predicted = create3.addressOf(_deployer, _feeLibSalt());
         if (predicted.code.length > 0) {
-            // Read before calling through the proxy: an empty slot would make
-            // every getter below die with a bare delegatecall failure. It is
-            // also the record - the run that deployed this proxy died before
-            // its recorder ran, so the slot is the only source left.
-            feeLibImplementation = address(uint160(uint256(vm.load(predicted, IMPLEMENTATION_SLOT))));
-            require(feeLibImplementation != address(0), "found fee lib has an empty implementation slot");
-            _validateFoundFeeLib(predicted, _deployer, feeLibConfig);
+            // Checked before calling through the proxy: an empty slot would
+            // make every getter below die with a bare delegatecall failure.
+            require(
+                vm.load(predicted, IMPLEMENTATION_SLOT) != bytes32(0),
+                "found fee lib has an empty implementation slot"
+            );
+            FdcDVNFeeLib found = FdcDVNFeeLib(predicted);
+            _requireRecoveryPosture(found, _deployer);
+            // The old implementation's release cannot be proven, so it is not
+            // trusted: adoption upgrades the proxy to an implementation this
+            // build deploys, and the manifest check below then reads the
+            // earlier attempt's storage through today's code.
+            feeLibImplementation = address(new FdcDVNFeeLib());
+            found.upgradeToAndCall(feeLibImplementation, "");
+            _validateFoundFeeLib(predicted, feeLibConfig);
             feeLibAddr = predicted;
-            deployedFeeLib = FdcDVNFeeLib(predicted);
+            deployedFeeLib = found;
             feeLibFound = true;
             console2.log(string.concat("Found FdcDVNFeeLib already deployed: ", vm.toString(predicted)));
             return;
@@ -521,27 +529,41 @@ contract DeployDvnStack is Script {
     }
 
     // A found fee lib is only adopted from the one state an interrupted run
-    // leaves behind - deployer-owned, nothing pending, timelock unarmed -
-    // and only when it matches today's manifest exactly. Anything else means
-    // a human changed something between the attempts; abort and let them
-    // finish by hand rather than reconcile silently.
+    // leaves behind: deployer-owned, nothing pending, timelock unarmed.
+    // Anything else means a human already intervened - abort and let them
+    // finish by hand. Checked before the adoption upgrade, whose own guards
+    // this posture is exactly what satisfies.
+    function _requireRecoveryPosture(
+        FdcDVNFeeLib _lib,
+        address _deployer
+    )
+        internal view
+    {
+        require(
+            _lib.owner() == _deployer,
+            "found fee lib is not deployer-owned: finish the earlier attempt by hand"
+        );
+        require(
+            _lib.pendingOwner() == address(0),
+            "found fee lib has a pending owner: finish the earlier handover by hand"
+        );
+        require(
+            _lib.getTimelockDurationSeconds() == 0,
+            "found fee lib has a timelock armed: finish the earlier attempt by hand"
+        );
+    }
+
+    // A found fee lib must match today's manifest exactly; a disagreement
+    // means the manifest changed between the attempts - abort rather than
+    // reconcile silently. Runs after the adoption upgrade, so these getters
+    // prove today's code reads the earlier attempt's storage correctly.
     function _validateFoundFeeLib(
         address _feeLib,
-        address _deployer,
         IIFdcDVNFeeLib.FeeLibConfig memory _manifest
     )
         internal view
     {
         FdcDVNFeeLib lib = FdcDVNFeeLib(_feeLib);
-        require(lib.owner() == _deployer, "found fee lib is not deployer-owned: finish the earlier attempt by hand");
-        require(
-            lib.pendingOwner() == address(0),
-            "found fee lib has a pending owner: finish the earlier handover by hand"
-        );
-        require(
-            lib.getTimelockDurationSeconds() == 0,
-            "found fee lib has a timelock armed: finish the earlier attempt by hand"
-        );
         // The exempt chain has no setter, so a lib from an older run - or one
         // predating the field, whose missing getter makes this revert - would
         // keep exempting a destination that needs relaying. Only an upgrade
@@ -794,19 +816,17 @@ contract DeployDvnStack is Script {
         // Lines formatted for save-deployed-addresses.ts. Found addresses
         // log as WIRED; the record keeps the latest known address per
         // component (it is not an authoritative current-stack manifest).
-        _logImplementation(feeLibImplementation, !feeLibFound, "FdcDVNFeeLib");
+        _logImplementation(feeLibImplementation, "FdcDVNFeeLib");
         _logContract(!feeLibFound, feeLibAddr, "FdcDVNFeeLib");
-        _logImplementation(dvnImplementation, true, "FdcVerifierDVN");
+        _logImplementation(dvnImplementation, "FdcVerifierDVN");
         _logContract(true, address(deployedDvn), "FdcVerifierDVN");
     }
 
     // Implementations are needed for source verification and as upgrade
-    // baselines, so record them under their own name. A found proxy's
-    // implementation was read from its ERC-1967 slot, not deployed here, so
-    // it logs as WIRED.
+    // baselines, so record them under their own name. Always deployed by
+    // this run: adoption upgrades a found proxy to its own implementation.
     function _logImplementation(
         address _addr,
-        bool _deployedHere,
         string memory _name
     )
         internal view
@@ -815,10 +835,7 @@ contract DeployDvnStack is Script {
             return;
         }
         console2.log(
-            string.concat(
-                _deployedHere ? "DEPLOYED: " : "WIRED: ",
-                _name, "Implementation, ", _name, ".sol: ", vm.toString(_addr)
-            )
+            string.concat("DEPLOYED: ", _name, "Implementation, ", _name, ".sol: ", vm.toString(_addr))
         );
     }
 
