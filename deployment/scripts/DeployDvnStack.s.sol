@@ -29,12 +29,13 @@ import {Create3DeployerCode} from "./Create3DeployerCode.sol";
  *   1. The fee lib, deployed here - or found at its deterministic address
  *      and adopted, when rerunning after an interrupted broadcast. Every
  *      network needs one - step 3 refuses a DVN without it.
- *   2. Destination configs for a newly deployed fee lib.
+ *   2. Destination configs for the managed fee lib, deployed or adopted.
  *   3. DVN wired to the fee and send libraries.
  *   4. Inbound source configs.
  *   5. Pause roles.
- *   6. Timelock and two-step governance handover, for contracts deployed here
- *      and only where the config supplies a nonzero duration and owner.
+ *   6. Timelock and two-step governance handover, for contracts this run
+ *      manages - deployed or adopted - and only where the config supplies a
+ *      nonzero duration and owner.
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
@@ -160,6 +161,7 @@ contract DeployDvnStack is Script {
     {
         _validateGovernanceConfig(_config, _deployer);
         _resolveCreate3();
+        _requireDeployerAgreesWithPins(_deployer, EXPECTED_DVN_PROXY, EXPECTED_FEE_LIB_PROXY);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -237,9 +239,10 @@ contract DeployDvnStack is Script {
         // can only hold what this account deployed under this salt, so code
         // there is a prior run that died before the DVN. A config cannot name
         // a fee lib address at all - nothing can wire one from elsewhere. The
-        // found lib is adopted whole: configured and handed over below exactly
-        // as if this run had deployed it, so a rerun ends where an
-        // uninterrupted run would have.
+        // found lib is adopted whole: configured and handed over below like
+        // a fresh deploy. One caveat: destinations the earlier attempt priced
+        // but today's manifest dropped survive, since configured eids are not
+        // enumerable on-chain - remove them via removeDstConfig.
         address predicted = create3.addressOf(_deployer, _feeLibSalt());
         if (predicted.code.length > 0) {
             // Read before calling through the proxy: an empty slot would make
@@ -271,6 +274,7 @@ contract DeployDvnStack is Script {
             )
         );
         deployedFeeLib = FdcDVNFeeLib(feeLibAddr);
+        _requireLandedOnPin(feeLibAddr, EXPECTED_FEE_LIB_PROXY, "fee lib");
     }
 
     // 2. Per-destination pricing, on the managed fee lib - deployed or
@@ -284,7 +288,7 @@ contract DeployDvnStack is Script {
         // Absent and empty are the same state, and `_dstConfigExists` reports
         // both.
         if (!_dstConfigExists(_config, 0)) {
-            console2.log("WARNING: no dstConfigs - no destination can be quoted");
+            console2.log("WARNING: no dstConfigs - nothing newly priced (an adopted lib keeps its old entries)");
             return;
         }
         if (address(deployedFeeLib) == address(0)) {
@@ -362,6 +366,7 @@ contract DeployDvnStack is Script {
                 )
             )
         );
+        _requireLandedOnPin(address(deployedDvn), EXPECTED_DVN_PROXY, "DVN");
     }
 
     // 4. Add inbound source configs.
@@ -419,9 +424,9 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // 6. Enable the timelock, then nominate governance for contracts
-    //    deployed here; existing contracts are untouched, and governance
-    //    must accept ownership.
+    // 6. Enable the timelock, then nominate governance for the contracts
+    //    this run manages, an adopted fee lib included; governance must
+    //    accept ownership.
     function _handOverGovernance(
         string memory _config,
         address _deployer
@@ -539,8 +544,8 @@ contract DeployDvnStack is Script {
         );
         // The exempt chain has no setter, so a lib from an older run - or one
         // predating the field, whose missing getter makes this revert - would
-        // keep exempting a destination that needs relaying, with no way to
-        // correct it short of a new fee lib.
+        // keep exempting a destination that needs relaying. Only an upgrade
+        // with a migration could correct it; this script must not adopt it.
         require(
             lib.fdcHomeEid() == _manifest.fdcHomeEid,
             "existing fee lib exempts a different chain from root relaying"
@@ -636,6 +641,47 @@ contract DeployDvnStack is Script {
             _predictProxy(_deployer, PRODUCTION_FEE_LIB_SALT) == _feeLibPin,
             "fee lib would not land at the pinned address: wrong pin value or wrong account"
         );
+    }
+
+    // The preflight pins were checked against the restated derivation from
+    // the compiled OpenZeppelin library; deployments execute the frozen
+    // deployer's runtime. In production the two sources of truth must agree,
+    // asked of the frozen deployer itself, so a derivation drift cannot
+    // deploy anywhere the pins do not say.
+    function _requireDeployerAgreesWithPins(
+        address _deployer,
+        address _dvnPin,
+        address _feeLibPin
+    )
+        internal view
+    {
+        if (_dvnPin == address(0)) {
+            return;
+        }
+        require(
+            create3.addressOf(_deployer, PRODUCTION_DVN_SALT) == _dvnPin,
+            "frozen deployer disagrees with the DVN pin"
+        );
+        require(
+            create3.addressOf(_deployer, PRODUCTION_FEE_LIB_SALT) == _feeLibPin,
+            "frozen deployer disagrees with the fee lib pin"
+        );
+    }
+
+    // And the landing itself must agree once more: the address deploy()
+    // returned is what everything downstream wires, so it is the value the
+    // pin has to hold against, not only the predictions.
+    function _requireLandedOnPin(
+        address _deployed,
+        address _pin,
+        string memory _what
+    )
+        internal pure
+    {
+        if (_pin == address(0)) {
+            return;
+        }
+        require(_deployed == _pin, string.concat(_what, " landed off its production pin"));
     }
 
     // Which salt pair is live follows from the pins alone: zero pins

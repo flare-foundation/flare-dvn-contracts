@@ -69,6 +69,14 @@ contract DeployHarness is DeployDvnStack {
         return _predictProxy(_deployer, _salt);
     }
 
+    function requireDeployerAgreesWithPins(address _deployer, address _dvnPin, address _feeLibPin) external view {
+        _requireDeployerAgreesWithPins(_deployer, _dvnPin, _feeLibPin);
+    }
+
+    function requireLandedOnPin(address _deployed, address _pin, string calldata _what) external pure {
+        _requireLandedOnPin(_deployed, _pin, _what);
+    }
+
     function validateFoundFeeLib(
         address _feeLib,
         address _deployer,
@@ -683,6 +691,39 @@ contract DeployDvnStackTest is Test {
         harness.requirePinnedAddresses(address(0xBAD), dvnPin, feeLibPin);
     }
 
+    function testTheFrozenDeployerMustAgreeWithThePins() public {
+        // The preflight predicts with the compiled OZ derivation; deployments
+        // execute the frozen runtime. Production asks the frozen deployer
+        // itself, so a derivation drift cannot pass the pins yet land
+        // elsewhere.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        address deployer = address(0xACC);
+        address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
+        address feeLibPin = harness.predictProxy(deployer, PRODUCTION_FEE_LIB_SALT);
+
+        // Agreement passes; zero pins are the rehearsal phase and skip.
+        harness.requireDeployerAgreesWithPins(deployer, dvnPin, feeLibPin);
+        harness.requireDeployerAgreesWithPins(deployer, address(0), address(0));
+
+        vm.expectRevert(bytes("frozen deployer disagrees with the DVN pin"));
+        harness.requireDeployerAgreesWithPins(deployer, feeLibPin, feeLibPin);
+
+        vm.expectRevert(bytes("frozen deployer disagrees with the fee lib pin"));
+        harness.requireDeployerAgreesWithPins(deployer, dvnPin, dvnPin);
+    }
+
+    function testDeploymentsMustLandOnActivePins() public {
+        // The value deploy() returned is what everything downstream wires, so
+        // it is checked against the pin directly, not only the predictions.
+        harness.requireLandedOnPin(address(0xAB), address(0), "fee lib");
+        harness.requireLandedOnPin(address(0xAB), address(0xAB), "fee lib");
+
+        vm.expectRevert(bytes("fee lib landed off its production pin"));
+        harness.requireLandedOnPin(address(0xAB), address(0xCD), "fee lib");
+    }
+
     function testThePredictionMatchesTheDeployer() public {
         // The pin check restates the derivation rather than asking the
         // deployer; the two must agree or the pins would guard a fiction.
@@ -740,8 +781,8 @@ contract DeployDvnStackTest is Test {
         // Recovery is by detection: a run that died between the proxies left
         // its fee lib at the deterministic address, deployer-owned. A rerun
         // must adopt it whole - manifest configs applied, timelock armed,
-        // governance nominated - so it ends exactly where an uninterrupted
-        // run would have. A config cannot name a fee lib address at all.
+        // governance nominated. (Destinations the manifest dropped survive;
+        // see the adoption comment.) A config cannot name an address at all.
         MockRelay relay = _relayForStack();
         address existing = _placeFeeLibFor(address(harness), 40294);
         vm.prank(address(harness));
@@ -824,7 +865,8 @@ contract DeployDvnStackTest is Test {
     function testAFoundFeeLibExemptingADifferentChainReverts() public {
         // fdcHomeEid has no setter, so a lib from an older run - or one
         // predating the field - would keep exempting a chain that needs
-        // relaying, and no later governance call could correct it.
+        // relaying; only an upgrade with a migration could correct it, so
+        // the script must refuse to adopt the mismatch.
         MockRelay relay = _relayForStack();
         _placeFeeLibFor(address(harness), 30295);
         vm.expectRevert(bytes("existing fee lib exempts a different chain from root relaying"));

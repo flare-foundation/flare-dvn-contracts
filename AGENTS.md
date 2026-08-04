@@ -108,8 +108,9 @@ deploys the fee lib - or, rerunning after an interrupted broadcast, finds
 and adopts the one already at its deterministic address - applies
 `dstConfigs` to it, deploys the DVN with its
 fee/message-library wiring, adds sources and pause roles, then arms the
-timelock and starts the two-step ownership transfer for the contracts created
-by that run — **each step only if the config asks for it**. A zero
+timelock and starts the two-step ownership transfer for the contracts the
+run manages, an adopted fee lib included — **each step only if the config
+asks for it**. A zero
 `timelockDurationSeconds` leaves the timelock off; a zero `owner`, or one equal
 to the deploying key, leaves the **deployer holding immediate control of every
 proxy**. That is a legitimate testnet posture but must be declared, so a
@@ -160,7 +161,10 @@ addresses differ per chain, and nothing keys on them. There is no other path: a
 config cannot name a fee lib address at all. A run that died between the two
 proxies simply reruns - it finds its own fee lib at the predicted address and
 adopts it whole: manifest configs applied, timelock armed, governance handed
-over, exactly as if this run had deployed it. A run that dies later, after the
+over, like a fresh deploy. The one thing adoption cannot do is forget:
+destinations the earlier attempt priced but today's manifest dropped survive,
+since configured eids are not enumerable on-chain - remove them via
+`removeDstConfig`. A run that dies later, after the
 DVN proxy lands, cannot be rerun at all: the DVN's salt is consumed. Recover by
 hand instead - every remaining step is an ordinary owner call, and the deployer
 still holds ownership because the handover comes last. The salts are constants
@@ -183,7 +187,11 @@ Three properties are worth understanding:
   `.rehearsal` addresses and set pins deploying production, so there is no
   separate salt swap to forget. The pins must equal what the canonical
   account and the production salts predict - never the live ones - so a pin
-  computed from anything else aborts before anything deploys. Claim
+  computed from anything else aborts before anything deploys. The frozen
+  deployer is then asked the same question on-chain, and every deploy's
+  returned address is held against its pin, so a drift between the compiled
+  derivation and the frozen runtime cannot land anywhere the pins do not
+  say. Claim
   addresses on every planned chain early rather than leaving the key on the
   critical path.
 - **The address does not commit to the code**, unlike CREATE2. Verifying "the
