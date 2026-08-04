@@ -35,8 +35,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - `FdcDVNFeeLib` — send-side pricing entirely from LayerZero's on-chain
   PriceFeed: a destination `verifyPacket` gas leg, an FDC Merkle-root relaying
   gas leg (skipped for the configured `fdcHomeEid`, whose canonical `Relay`
-  already holds the root), an optional per-destination `minFeeWei` floor on
-  the total quote, and a per-destination fixed-USD term converted at
+  already holds the root), a per-destination `minFeeWei` floor on the two
+  gas legs, and a per-destination fixed-USD term added on top, converted at
   the PriceFeed's own `nativeTokenPriceUSD`. `fdcHomeEid` is a config field,
   not a constant: the exempt chain follows whichever FDC instance the mesh
   reads, and the deploy script cross-checks it against
@@ -52,7 +52,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   one run; the DVN lands at a CREATE3 address every chain shares, the fee
   lib is an ordinary per-chain deployment, and a rerun after a confirmed
   pre-DVN failure deploys fresh rather than reusing), and a TypeScript
-  deployment helper toolchain.
+  deployment helper toolchain - post-broadcast on-chain verification reads
+  the deployed stack back and gates the address record.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/

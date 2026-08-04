@@ -178,8 +178,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
         DstConfig memory config = dstConfigs[_dstEid];
-        uint128 fixedUsd = config.fixedUsd;
-        require(fixedUsd != 0, UnknownDestination(_dstEid));
+        require(config.fixedUsd != 0, UnknownDestination(_dstEid));
         address feed = priceFeed;
         require(feed != address(0), PriceFeedNotSet());
 
@@ -194,10 +193,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         _fee = verifyFee;
 
         if (_dstEid != fdcHomeEid) {
-            (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
-                ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
-            require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
-            _fee += rootRelayFee;
+            _fee += _rootRelayFee(feed, _dstEid);
         }
 
         // The floor guards the summed gas legs - the terms a collapsed model
@@ -208,11 +204,24 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         require(srcNativeUsd != 0, InvalidSrcUsdPrice());
         // Round up to avoid quoting below the modelled cost.
         _fee += Math.mulDiv(
-            fixedUsd,
+            config.fixedUsd,
             uint256(ratioDenominator) * (10 ** srcNativeDecimals),
             USD_SCALE * uint256(srcNativeUsd),
             Math.Rounding.Ceil
         );
+    }
+
+    function _rootRelayFee(
+        address _feed,
+        uint32 _dstEid
+    )
+        private view
+        returns (uint256)
+    {
+        (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
+            ILayerZeroPriceFeed(_feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
+        require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
+        return rootRelayFee;
     }
 
     /**

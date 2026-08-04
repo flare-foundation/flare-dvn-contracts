@@ -761,8 +761,10 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         // Both entries carry a nonzero fixedUsd so the first setDstConfig
         // succeeds and the duplicate eid is what trips the guard.
-        string memory dup =
-            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"minFeeWei\":\"0\"},{\"dstEid\":40161,\"fixedUsd\":\"2\",\"minFeeWei\":\"0\"}]";
+        string memory dup = string.concat(
+            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"minFeeWei\":\"0\"},",
+            "{\"dstEid\":40161,\"fixedUsd\":\"2\",\"minFeeWei\":\"0\"}]"
+        );
         vm.expectRevert(bytes("duplicate dstEid in dstConfigs"));
         harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
