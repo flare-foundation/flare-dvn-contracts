@@ -302,6 +302,17 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts when excess `msg.value` cannot be returned to the
+     *         `verifyPacket` caller.
+     * @param recipient The caller receiving the refund.
+     * @param amount The attempted refund in wei.
+     */
+    error ExcessFeeRefundFailed(
+        address recipient,
+        uint256 amount
+    );
+
+    /**
      * @notice Reverts when `assignJob` receives non-zero `msg.value`; the DVN
      *         is paid via `getFee` and has no native-recovery path.
      */
@@ -329,9 +340,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Verifies an FDC proof of a source `PacketSent` log and forwards
      *         its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.
-     * @dev Forwards all `msg.value` to the Relay, which must cover its fee.
-     *      The Relay does **not** refund an overpayment, so send exactly
-     *      `protocolFeeInWei`; any buffer is lost on every call.
+     * @dev Forwards exactly `effectiveRelayFee()` to the Relay and refunds any
+     *      excess to the caller after verification. The caller must accept the
+     *      refund when it overpays; an exact payment requires no receive hook.
      *      The proof must meet the source confirmation floor; the proven
      *      count is forwarded. A submission that does not strengthen the
      *      active vote reverts atomically (`AlreadyVerified`). Probe
@@ -342,6 +353,18 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         IEVMTransaction.Proof calldata _proof
     )
         external payable;
+
+    /**
+     * @notice Returns the fee this DVN currently forwards for one FDC proof.
+     * @dev Returns zero while the DVN is exempt in the Relay; otherwise
+     *      returns `protocolFeeInWei(FDC_PROTOCOL_ID)`. The configured Relay
+     *      must expose `feeExemptAddress`; legacy Relays without that getter
+     *      are not supported.
+     * @return The effective Relay verification fee in wei.
+     */
+    function effectiveRelayFee()
+        external view
+        returns (uint256);
 
     /**
      * @notice Returns whether the FDC root for a voting round is finalized.

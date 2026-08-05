@@ -1142,18 +1142,51 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket{value: 1 ether}(_validProof());
 
         assertEq(address(relay).balance, 1 ether, "fee not forwarded");
+        assertEq(relay.lastValue(), 1 ether, "wrong fee forwarded");
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
-    function testVerifyPacketForwardsOverpayment() public {
+    function testEffectiveRelayFeeUsesFeeForNonExemptDvn() public {
         relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        vm.deal(address(this), 3 ether);
 
-        // msg.value >= fee, and the full value is forwarded to the relay.
+        assertEq(dvn.effectiveRelayFee(), 1 ether);
+    }
+
+    function testEffectiveRelayFeeIsZeroForExemptDvn() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        relay.setFeeExempt(address(dvn), true);
+
+        assertEq(dvn.effectiveRelayFee(), 0);
+    }
+
+    function testVerifyPacketRefundsOverpayment() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        address worker = address(0xBEEF);
+        vm.deal(worker, 3 ether);
+
+        vm.prank(worker);
         dvn.verifyPacket{value: 3 ether}(_validProof());
 
-        assertEq(address(relay).balance, 3 ether, "overpayment not forwarded");
+        assertEq(address(relay).balance, 1 ether, "wrong fee retained by Relay");
+        assertEq(relay.lastValue(), 1 ether, "overpayment forwarded to Relay");
+        assertEq(worker.balance, 2 ether, "overpayment not refunded");
         assertEq(address(dvn).balance, 0, "value stuck in verifier");
+    }
+
+    function testVerifyPacketRefundsAllValueForExemptDvn() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        relay.setFeeExempt(address(dvn), true);
+        address worker = address(0xBEEF);
+        vm.deal(worker, 3 ether);
+
+        vm.prank(worker);
+        dvn.verifyPacket{value: 3 ether}(_validProof());
+
+        assertEq(address(relay).balance, 0, "exempt Relay fee charged");
+        assertEq(relay.lastValue(), 0, "value forwarded for exempt DVN");
+        assertEq(worker.balance, 3 ether, "full value not refunded");
+        assertEq(address(dvn).balance, 0, "value stuck in verifier");
+        assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
     function testVerifyPacketRedundantSubmissionReverts() public {
@@ -1423,6 +1456,29 @@ contract FdcVerifierDVNTest is Test {
             )
         );
         dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertExcessFeeRefundFailed() public {
+        // This test contract has no receive/fallback. Exact payment works in
+        // testVerifyPacketForwardsExactRelayFee, but its overpayment cannot be
+        // returned and must roll the whole verification back.
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        vm.deal(address(this), 3 ether);
+        IEVMTransaction.Proof memory proof = _validProof();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.ExcessFeeRefundFailed.selector,
+                address(this),
+                2 ether
+            )
+        );
+        dvn.verifyPacket{value: 3 ether}(proof);
+
+        assertEq(address(this).balance, 3 ether, "failed refund lost caller value");
+        assertEq(address(relay).balance, 0, "failed refund left Relay payment");
+        assertEq(relay.verifyCallCount(), 0, "failed refund left Relay state");
+        assertFalse(_hasVote(_defaultHeader(), _defaultPayloadHash()), "failed refund left ULN vote");
     }
 
     function testVerifyPacketRevertInvalidProof() public {
@@ -1732,7 +1788,7 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 
-    function testFuzzVerifyPacketForwardsFee(
+    function testFuzzVerifyPacketForwardsFeeAndRefundsExcess(
         uint96 _fee,
         uint96 _extra
     )
@@ -1740,11 +1796,15 @@ contract FdcVerifierDVNTest is Test {
     {
         relay.setFee(FDC_PROTOCOL_ID_T, _fee);
         uint256 value = uint256(_fee) + uint256(_extra);
-        vm.deal(address(this), value);
+        address worker = address(0xBEEF);
+        vm.deal(worker, value);
 
+        vm.prank(worker);
         dvn.verifyPacket{value: value}(_validProof());
 
-        assertEq(address(relay).balance, value);
+        assertEq(address(relay).balance, uint256(_fee));
+        assertEq(relay.lastValue(), uint256(_fee));
+        assertEq(worker.balance, uint256(_extra));
         assertEq(address(dvn).balance, 0);
     }
 

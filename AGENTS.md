@@ -333,9 +333,12 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
-1. Reads the `Relay` fee (`protocolFeeInWei`) and requires `msg.value` covers
-   it; `verifyPacket` is `payable` and forwards the value to `relay.verify`, so
-   a future non-zero protocol fee cannot brick verification.
+1. Reads the Relay's fee exemption for this DVN and, when non-exempt, its
+   configured FDC fee; `effectiveRelayFee` returns zero for an exempt DVN and
+   `protocolFeeInWei` otherwise. `verifyPacket` requires `msg.value` to cover
+   that effective fee and forwards exactly it to `relay.verify`. This verifier
+   version requires the updated Relay's `feeExemptAddress` getter; it does not
+   support a legacy Relay without that getter.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Authenticity follows the configured Relay: native Flare
    consensus, or the mirror trust described in the trust model.
@@ -357,6 +360,10 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
    atomically, rolling the Relay fee back with it — the gas is still spent),
    then calls `ReceiveUln302.verify(packetHeader, payloadHash,
    provenConfirmations)` — the proof's proven value, not the config floor.
+8. Refunds any `msg.value` above the effective Relay fee to the original caller
+   as the final external action. A failed refund reverts the Relay payment and
+   ULN vote atomically. Because the DVN forwards the exact fee, it needs no
+   payable `receive` or `fallback` for Relay refunds.
 
 ### Send side
 

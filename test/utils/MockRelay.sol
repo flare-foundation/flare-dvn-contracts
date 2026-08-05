@@ -19,6 +19,7 @@ contract MockRelay {
     // test that set only the correct arguments fails loudly on a mismatched
     // protocol id or round instead of silently passing.
     mapping(uint256 protocolId => uint256) public feeByProtocol;
+    mapping(address account => bool) public feeExemptAddress;
     mapping(uint256 protocolId => mapping(uint256 votingRound => bool)) public finalizedByProtocolRound;
 
     // Zero marks a pure mirror, matching the canonical Relay: only the chain
@@ -68,6 +69,15 @@ contract MockRelay {
         feeByProtocol[_protocolId] = _fee;
     }
 
+    function setFeeExempt(
+        address _account,
+        bool _exempt
+    )
+        external
+    {
+        feeExemptAddress[_account] = _exempt;
+    }
+
     function setFinalized(
         uint256 _protocolId,
         uint256 _votingRound,
@@ -108,6 +118,8 @@ contract MockRelay {
         if (verifyShouldRevert) {
             revert MockRelayRevert();
         }
+        uint256 fee = feeExemptAddress[msg.sender] ? 0 : feeByProtocol[_protocolId];
+        require(msg.value >= fee, "too low fee");
         lastProtocolId = _protocolId;
         lastVotingRound = _votingRound;
         lastLeaf = _leaf;
@@ -127,6 +139,12 @@ contract MockRelay {
                     revert(add(result, 0x20), mload(result))
                 }
             }
+        }
+        uint256 refund = msg.value - fee;
+        if (refund != 0) {
+            // solhint-disable-next-line avoid-low-level-calls
+            (bool success, ) = payable(msg.sender).call{value: refund}("");
+            require(success, "refund failed");
         }
         return verifyReturn;
     }

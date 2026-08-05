@@ -12,6 +12,7 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
 import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
+import {IIRelayFeeExemption} from "../interface/IIRelayFeeExemption.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
@@ -98,15 +99,16 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external payable
         whenNotPaused
     {
-        uint256 relayFee = relay.protocolFeeInWei(FDC_PROTOCOL_ID);
+        uint256 relayFee = effectiveRelayFee();
         require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
+        uint256 excessFee = msg.value - relayFee;
 
         // The canonical Relay reverts internally on an invalid Merkle proof;
         // InvalidProof() only fires if a Relay returns false without
         // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(_proof.data));
         require(
-            relay.verify{value: msg.value}(
+            relay.verify{value: relayFee}(
                 FDC_PROTOCOL_ID,
                 _proof.data.votingRound,
                 leaf,
@@ -154,6 +156,14 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         );
 
         _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
+
+        // Refund only after verification and the ULN vote. A failed refund
+        // reverts the entire transaction, including the Relay payment and vote.
+        if (excessFee != 0) {
+            // solhint-disable-next-line avoid-low-level-calls
+            (bool success, ) = payable(msg.sender).call{value: excessFee}("");
+            require(success, ExcessFeeRefundFailed(msg.sender, excessFee));
+        }
     }
 
     /**
@@ -368,6 +378,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         onlyOwnerWithTimelock
     {
         super.upgradeToAndCall(_newImplementation, _data);
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
+    function effectiveRelayFee()
+        public view
+        returns (uint256)
+    {
+        if (IIRelayFeeExemption(address(relay)).feeExemptAddress(address(this))) {
+            return 0;
+        }
+        return relay.protocolFeeInWei(FDC_PROTOCOL_ID);
     }
 
     /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the
