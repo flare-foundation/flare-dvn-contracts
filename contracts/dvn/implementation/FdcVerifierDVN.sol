@@ -12,7 +12,7 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
 import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
-import {IIRelayFeeExemption} from "../interface/IIRelayFeeExemption.sol";
+import {IRelayFeeExemption} from "../interface/IRelayFeeExemption.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
@@ -385,7 +385,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         public view
         returns (uint256)
     {
-        if (IIRelayFeeExemption(address(relay)).feeExemptAddress(address(this))) {
+        if (IRelayFeeExemption(address(relay)).feeExemptAddress(address(this))) {
             return 0;
         }
         return relay.protocolFeeInWei(FDC_PROTOCOL_ID);

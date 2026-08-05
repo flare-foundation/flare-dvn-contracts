@@ -2,11 +2,13 @@
 pragma solidity >=0.8.4 <0.9;
 
 /**
- * @title IIRelayFeeExemption
+ * @title IRelayFeeExemption
  * @notice Supplemental interface for the Relay fee-exemption getter that is
  *         not yet present in the pinned `flare-periphery` `IRelay` interface.
+ *         A foreign contract's ABI, so a single `I`: the `II` prefix marks
+ *         this repo's own governance-facing interfaces.
  */
-interface IIRelayFeeExemption {
+interface IRelayFeeExemption {
 
     /**
      * @notice Returns whether an account is exempt from Relay protocol fees.
