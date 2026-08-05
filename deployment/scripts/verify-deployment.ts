@@ -121,10 +121,7 @@ async function main(): Promise<void> {
     keylessCode !== undefined && keccak256(keylessCode) === KEYLESS_CREATE2_DEPLOYER_CODE_HASH
   );
   const factoryCode = await client.getCode({ address: CREATE3_FACTORY, ...at });
-  check(
-    "Create3Factory code hash",
-    factoryCode !== undefined && keccak256(factoryCode) === CREATE3_FACTORY_CODE_HASH
-  );
+  check("Create3Factory code hash", factoryCode !== undefined && keccak256(factoryCode) === CREATE3_FACTORY_CODE_HASH);
 
   // Proxies exist and their ERC-1967 slots hold this run's implementations.
   const readable: Record<string, boolean> = {};
