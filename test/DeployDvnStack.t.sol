@@ -13,6 +13,20 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
 import {ICreate3Factory} from "../deployment/scripts/ICreate3Factory.sol";
 
+/// @dev A Relay predating the fee-exemption getter: everything the deploy
+///      pre-flight needs except `feeExemptAddress`.
+contract LegacyRelay {
+    address public signingPolicySetter;
+
+    function setSigningPolicySetter(
+        address _setter
+    )
+        external
+    {
+        signingPolicySetter = _setter;
+    }
+}
+
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
 contract DeployHarness is DeployDvnStack {
@@ -540,6 +554,21 @@ contract DeployDvnStackTest is Test {
         (, address secondDvnImplementation) = harness.getImplementations();
         assertTrue(secondDvnImplementation != dvnImplementation, "the nonce bump did not move the implementation");
         assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
+    }
+
+    function testARelayWithoutTheFeeExemptionGetterAbortsTheRun() public {
+        // Every verifyPacket reads the exemption, so a Relay without the getter
+        // leaves a stack that cannot verify while it keeps selling jobs. The
+        // call reverts on the empty response; the run must not reach a
+        // deployment.
+        _placeKeylessCreate2Deployer();
+        vm.warp(1_000_000);
+        LegacyRelay relay = new LegacyRelay();
+        relay.setSigningPolicySetter(address(0x5165));
+
+        vm.expectRevert();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(address(harness.getDeployedDvn()), address(0), "the DVN was deployed anyway");
     }
 
     function testWithoutTheKeylessDeployerTheRunAborts() public {

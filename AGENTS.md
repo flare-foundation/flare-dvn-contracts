@@ -120,7 +120,10 @@ zero `owner`, so none of them deploys until it either names governance or
 declares the flag. **No network is exempt from the config gates** — `local`
 passes them by being a complete config, not by being special. Its one true
 exemption is the canonical-signer check: nothing derived from a development key
-is ever published, so local runs take any signer. The pre-flight also warns on
+is ever published, so local runs take any signer. It also rejects a Relay
+predating the `feeExemptAddress` getter, which every `verifyPacket` reads:
+without the check that stack deploys clean and then cannot verify anything
+while it keeps selling jobs. The pre-flight also warns on
 a zero timelock or empty pause-role sets, all before anything is deployed. A
 rerun after an interrupted broadcast deploys a fresh fee lib and abandons the
 earlier attempt's, so recovery carries no adoption machinery at all; only the

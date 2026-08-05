@@ -14,6 +14,7 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
+import {IRelayFeeExemption} from "../../contracts/dvn/interface/IRelayFeeExemption.sol";
 import {ICreate3Factory} from "./ICreate3Factory.sol";
 import {Create3FactoryCode} from "./Create3FactoryCode.sol";
 
@@ -161,6 +162,7 @@ contract DeployDvnStack is Script {
     {
         _setDeploymentMode();
         _validateGovernanceConfig(_config, _deployer);
+        _checkRelayFeeExemption(vm.parseJsonAddress(_config, ".relay"));
         _resolveCreate3();
         _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(EXPECTED_DVN_PROXY));
         _deployFeeLib(_config, _deployer);
@@ -498,6 +500,20 @@ contract DeployDvnStack is Script {
         } else {
             require(!claimsHome, "fdcHomeEid must not be this chain's eid: its Relay is a mirror");
         }
+    }
+
+    // Every verifyPacket reads the Relay's fee exemption for this DVN, so a
+    // Relay predating that getter leaves the stack unable to verify anything
+    // while it keeps selling jobs. Calling a function a contract does not have
+    // reverts on the empty response, which this turns into an abort before the
+    // stack exists.
+    function _checkRelayFeeExemption(
+        address _relay
+    )
+        internal view
+    {
+        // The queried account is irrelevant: only that the getter answers.
+        IRelayFeeExemption(_relay).feeExemptAddress(address(0));
     }
 
     // Whether the fee lib can quote anything. The JSON is authoritative:
