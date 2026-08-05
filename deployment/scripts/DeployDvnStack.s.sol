@@ -14,9 +14,8 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
-import {ICreate3Deployer} from "../../contracts/userInterfaces/ICreate3Deployer.sol";
-import {ISingletonFactory} from "./ISingletonFactory.sol";
-import {Create3DeployerCode} from "./Create3DeployerCode.sol";
+import {ICreate3Factory} from "./ICreate3Factory.sol";
+import {Create3FactoryCode} from "./Create3FactoryCode.sol";
 
 // solhint-disable no-console
 
@@ -45,26 +44,29 @@ contract DeployDvnStack is Script {
     // before a full simulated deploy instead of after one.
     uint256 internal constant MAX_TIMELOCK_DURATION_SECONDS = 7 days;
 
-    // EIP-2470, deployed from a pre-signed transaction so it holds the same
-    // address on every chain it has been pushed to. Verified present on Flare,
-    // Songbird, Coston2, Ethereum, Sepolia, Base Sepolia and Arbitrum.
-    address internal constant SINGLETON_FACTORY = 0xce0042B868300000d44A59004Da54A005ffdcf9f;
+    // The keyless CREATE2 deployer (Arachnid's deterministic-deployment
+    // proxy), deployed from a pre-signed transaction so it holds the same
+    // address on every chain it has been pushed to. Verified present on all
+    // 21 USDT0 EVM chains and 42 of 43 top mainnets probed on 2026-08-05,
+    // Flare, Songbird, Coston and Coston2 included.
+    address internal constant KEYLESS_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
-    // Its runtime code hash (read from Flare; the pre-signed transaction makes
-    // it identical everywhere). An address is not code: a chain with the wrong
-    // bytes there - a counterfeit chain, corrupt fork state, a wrong RPC - must
-    // abort rather than hand the deployment to whatever answers.
-    bytes32 internal constant SINGLETON_FACTORY_CODE_HASH =
-        0xc4d5542b53a8b779595a20a8ddd60e58a6c49d3c3decc2df83ced1c69c8ca807;
+    // Its runtime code hash (read from Flare and Ethereum, byte-identical).
+    // An address is not code: a chain with the wrong bytes there - a
+    // counterfeit chain, corrupt fork state, a wrong RPC - must abort rather
+    // than hand the deployment to whatever answers.
+    bytes32 internal constant KEYLESS_CREATE2_DEPLOYER_CODE_HASH =
+        0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989;
 
     // All salts are fixed rather than configured, because their correctness
     // is that every chain uses the same value: a per-chain file is the one
     // place where that cannot be enforced. Changing any of them moves an
     // address permanently, so a redeployment bumps the version deliberately,
-    // in code. The deployer has one salt only: it holds ownerless shared
-    // infrastructure, so a rehearsal placing the frozen bytes at the
-    // production address is the deployment production then reuses.
-    bytes32 internal constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
+    // in code. The factory's salt is a staging value: the canonical
+    // (salt, address) belongs to flare-smart-contracts-v2 and is adopted
+    // when it freezes its build - until then every factory this places, and
+    // every address minted through one, is disposable.
+    bytes32 internal constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
     // Both DVN salts stay defined; which one is live follows from the
     // non-local effective pin alone (_dvnSalt), so there is no separate salt
     // swap to make - or forget - at production activation. Only the DVN
@@ -76,15 +78,16 @@ contract DeployDvnStack is Script {
     bytes32 internal constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
     bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal");
 
-    // Where CREATE3_DEPLOYER_SALT puts the frozen deployer. Recorded rather than
-    // only computed, so a change to the salt or the factory is caught too.
-    address internal constant CREATE3_DEPLOYER = 0x4FAE96038011841666FCE9F1AB9A651aB324fC97;
+    // Where CREATE3_FACTORY_SALT puts the frozen factory. Recorded rather
+    // than only computed, so a change to the salt or the deployer is caught
+    // too.
+    address internal constant CREATE3_FACTORY = 0xFe40aB0937f12986532049d9B643c6E5be7A66F4;
 
     // The runtime the frozen creation code leaves behind, checked on reuse as
-    // well as after deployment: the CREATE2 pin only proves where the deployer
+    // well as after deployment: the CREATE2 pin only proves where the factory
     // must be, not that this chain's copy of it is genuine.
-    bytes32 internal constant CREATE3_DEPLOYER_CODE_HASH =
-        0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667;
+    bytes32 internal constant CREATE3_FACTORY_CODE_HASH =
+        0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541;
 
     // The account the DVN address derives from: CREATE3 salts are namespaced
     // by the deploying account, so a run signed by any other key would deploy
@@ -111,7 +114,7 @@ contract DeployDvnStack is Script {
     address internal dvnImplementation;
     // Set by _resolveCreate3 before anything deploys; the DVN proxy goes
     // through it.
-    ICreate3Deployer internal create3;
+    ICreate3Factory internal create3;
     // Set by run() when the network is local: anvil signers cannot satisfy a
     // pin derived from the canonical account, and nothing local deploys is
     // ever published, so local treats the pin as inactive and rehearses.
@@ -435,39 +438,45 @@ contract DeployDvnStack is Script {
 
     // The DVN proxy goes through this: an address that follows the deployer's
     // nonce could not match another chain's, and for the one address OApps
-    // configure there is no configuration under which we want that. A chain
-    // holding neither the deployer nor the EIP-2470 factory fails here; the
-    // remedy is to push the factory's pre-signed transaction, not to deploy
-    // non-uniformly.
+    // configure there is no configuration under which we want that. The
+    // factory contract lives in flare-smart-contracts-v2; this places its
+    // frozen bytes where absent. A chain holding neither the factory nor the
+    // keyless CREATE2 deployer fails here; the remedy is to push the
+    // deployer's pre-signed transaction, not to deploy non-uniformly.
     function _resolveCreate3() internal {
         address predicted = Create2.computeAddress(
-            CREATE3_DEPLOYER_SALT,
-            keccak256(Create3DeployerCode.CREATION_CODE),
-            SINGLETON_FACTORY
+            CREATE3_FACTORY_SALT,
+            keccak256(Create3FactoryCode.CREATION_CODE),
+            KEYLESS_CREATE2_DEPLOYER
         );
-        require(predicted == CREATE3_DEPLOYER, "Create3Deployer salt or factory changed: addresses would diverge");
+        require(predicted == CREATE3_FACTORY, "Create3Factory salt or deployer changed: addresses would diverge");
         if (predicted.code.length == 0) {
             // Covers absence too: an empty or missing account hashes to zero
-            // or to keccak(""), never to the factory's code.
+            // or to keccak(""), never to the deployer's code.
             require(
-                SINGLETON_FACTORY.codehash == SINGLETON_FACTORY_CODE_HASH,
-                "no genuine EIP-2470 factory on this chain"
+                KEYLESS_CREATE2_DEPLOYER.codehash == KEYLESS_CREATE2_DEPLOYER_CODE_HASH,
+                "no genuine keyless CREATE2 deployer on this chain"
             );
-            address deployed = ISingletonFactory(SINGLETON_FACTORY).deploy(
-                Create3DeployerCode.CREATION_CODE,
-                CREATE3_DEPLOYER_SALT
+            // Raw salt-then-init-code calldata: the deployer has no ABI. It
+            // reverts on failure and returns the address as 20 raw bytes.
+            // solhint-disable-next-line avoid-low-level-calls
+            (bool ok, bytes memory ret) = KEYLESS_CREATE2_DEPLOYER.call(
+                abi.encodePacked(CREATE3_FACTORY_SALT, Create3FactoryCode.CREATION_CODE)
             );
-            // A mismatch means the factory or the salt is not what we think.
-            require(deployed == predicted, "Create3Deployer landed at an unexpected address");
-            console2.log(string.concat("Deployed Create3Deployer: ", vm.toString(deployed)));
+            require(ok, "keyless CREATE2 deployer rejected the deployment");
+            require(ret.length == 20, "unexpected return from the keyless CREATE2 deployer");
+            address deployed = address(bytes20(ret));
+            // A mismatch means the deployer or the salt is not what we think.
+            require(deployed == predicted, "Create3Factory landed at an unexpected address");
+            console2.log(string.concat("Deployed Create3Factory: ", vm.toString(deployed)));
         }
         // Deployed by this run or found already there, the code must be the
         // frozen runtime before anything is deployed through it.
         require(
-            predicted.codehash == CREATE3_DEPLOYER_CODE_HASH,
-            "unexpected code at the Create3Deployer address"
+            predicted.codehash == CREATE3_FACTORY_CODE_HASH,
+            "unexpected code at the Create3Factory address"
         );
-        create3 = ICreate3Deployer(predicted);
+        create3 = ICreate3Factory(predicted);
     }
 
     // The FDC home chain is the one destination charged no root relay, so a
@@ -564,8 +573,8 @@ contract DeployDvnStack is Script {
 
     // The preflight pin was checked against the restated derivation from
     // the compiled OpenZeppelin library; deployments execute the frozen
-    // deployer's runtime. In production the two sources of truth must agree,
-    // asked of the frozen deployer itself, so a derivation drift cannot
+    // factory's runtime. In production the two sources of truth must agree,
+    // asked of the frozen factory itself, so a derivation drift cannot
     // deploy anywhere the pin does not say.
     function _requireDeployerAgreesWithPin(
         address _deployer,
@@ -577,8 +586,8 @@ contract DeployDvnStack is Script {
             return;
         }
         require(
-            create3.addressOf(_deployer, PRODUCTION_DVN_SALT) == _dvnPin,
-            "frozen deployer disagrees with the DVN pin"
+            create3.computeAddress(_deployer, PRODUCTION_DVN_SALT) == _dvnPin,
+            "frozen factory disagrees with the DVN pin"
         );
     }
 
@@ -626,8 +635,8 @@ contract DeployDvnStack is Script {
         return localRun ? address(0) : _configuredPin;
     }
 
-    // Restates the Create3Deployer's derivation - the caller-namespaced salt,
-    // then CREATE3 - so the pins hold before the deployer exists on a chain,
+    // Restates the Create3Factory's derivation - the caller-namespaced salt,
+    // then CREATE3 - so the pins hold before the factory exists on a chain,
     // and independently of the contract they are checking.
     function _predictProxy(
         address _deployer,
@@ -636,7 +645,7 @@ contract DeployDvnStack is Script {
         internal pure
         returns (address)
     {
-        return Create3.computeAddress(keccak256(abi.encode(_deployer, _salt)), CREATE3_DEPLOYER);
+        return Create3.computeAddress(keccak256(abi.encode(_deployer, _salt)), CREATE3_FACTORY);
     }
 
     function _network() internal view returns (string memory) {

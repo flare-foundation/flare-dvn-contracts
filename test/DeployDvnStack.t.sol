@@ -2,19 +2,16 @@
 pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
-import {VmSafe} from "forge-std/Vm.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
-import {SingletonFactoryCode} from "./utils/SingletonFactoryCode.sol";
-import {ISingletonFactory} from "../deployment/scripts/ISingletonFactory.sol";
+import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
-import {Create3Deployer} from "../contracts/utils/implementation/Create3Deployer.sol";
-import {Create3DeployerCode} from "../deployment/scripts/Create3DeployerCode.sol";
-import {ICreate3Deployer} from "../contracts/userInterfaces/ICreate3Deployer.sol";
+import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
+import {ICreate3Factory} from "../deployment/scripts/ICreate3Factory.sol";
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
@@ -301,7 +298,7 @@ contract DeployDvnStackTest is Test {
     }
 
     function _relayForStack() internal returns (MockRelay relay) {
-        _placeSingletonFactory();
+        _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         relay = new MockRelay();
         // The fixtures model the FDC home chain - localEid and fdcHomeEid are
@@ -410,8 +407,8 @@ contract DeployDvnStackTest is Test {
 
     // ── CREATE3 deterministic addresses ───────────────────────────────────────
 
-    address private constant SINGLETON_FACTORY = 0xce0042B868300000d44A59004Da54A005ffdcf9f;
-    bytes32 private constant CREATE3_DEPLOYER_SALT = keccak256("flare.dvn.Create3Deployer.v1");
+    address private constant KEYLESS_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    bytes32 private constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
     // Restated live salt, mirroring the script's _dvnSalt while the pin is
     // zero. Setting the pin flips the script to the production salt, so
     // activation deliberately fails this suite until this is flipped with it.
@@ -424,40 +421,34 @@ contract DeployDvnStackTest is Test {
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
-        ICreate3Deployer deployer = ICreate3Deployer(harness.getCreate3());
+        ICreate3Factory factory = ICreate3Factory(harness.getCreate3());
         assertEq(
-            address(deployer),
+            address(factory),
             Create2.computeAddress(
-                CREATE3_DEPLOYER_SALT,
-                keccak256(Create3DeployerCode.CREATION_CODE),
-                SINGLETON_FACTORY
+                CREATE3_FACTORY_SALT,
+                keccak256(Create3FactoryCode.CREATION_CODE),
+                KEYLESS_CREATE2_DEPLOYER
             ),
-            "deployer not at its own predicted address"
+            "factory not at its own predicted address"
         );
         // The harness is the caller here; under `forge script` broadcast it is
         // the signing account instead, which is why the salt is namespaced.
         assertEq(
             address(harness.getDeployedDvn()),
-            deployer.addressOf(address(harness), DVN_PROXY_SALT),
+            factory.computeAddress(address(harness), DVN_PROXY_SALT),
             "DVN not at the predicted address"
         );
     }
 
-    function testFrozenCreationCodeMatchesTheSource() public view {
-        // Only the production build settings mean anything here: coverage
-        // compiles without via_ir and with instrumentation, so its recompiled
-        // creation code legitimately differs from the frozen bytes.
-        if (vm.isContext(VmSafe.ForgeContext.Coverage)) {
-            return;
-        }
-        // The bytes are what addresses derive from, so if these part ways the
-        // bytes win and Create3Deployer.sol is merely a stale description. Before
-        // anything is deployed, re-freeze; afterwards, leave them and fix the
-        // source or accept that it documents an older build.
+    function testFrozenCreationCodeHashIsPinned() public pure {
+        // The factory's source lives in flare-smart-contracts-v2, so there is
+        // no source here to compare against; the hash restated from the blob's
+        // own provenance note pins the bytes against accidental edits. A
+        // deliberate re-freeze updates both together.
         assertEq(
-            keccak256(Create3DeployerCode.CREATION_CODE),
-            keccak256(type(Create3Deployer).creationCode),
-            "frozen creation code no longer matches Create3Deployer.sol"
+            keccak256(Create3FactoryCode.CREATION_CODE),
+            bytes32(0xdfeb35836a48d904a2360bd3b772fabeda2e116a2fdba84440f8ed2a4478ad26),
+            "frozen creation code changed: re-freeze deliberately, and only before deploying"
         );
     }
 
@@ -470,13 +461,13 @@ contract DeployDvnStackTest is Test {
 
         assertEq(
             harness.getCreate3(),
-            0x4FAE96038011841666FCE9F1AB9A651aB324fC97,
-            "Create3Deployer moved: bump CREATE3_DEPLOYER, and only before deploying"
+            0xFe40aB0937f12986532049d9B643c6E5be7A66F4,
+            "Create3Factory moved: bump CREATE3_FACTORY, and only before deploying"
         );
         assertEq(
             harness.getCreate3().codehash,
-            bytes32(0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667),
-            "Create3Deployer runtime changed: update CREATE3_DEPLOYER_CODE_HASH with it"
+            bytes32(0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541),
+            "Create3Factory runtime changed: update CREATE3_FACTORY_CODE_HASH with it"
         );
     }
 
@@ -484,13 +475,13 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
-        ICreate3Deployer deployer = ICreate3Deployer(harness.getCreate3());
+        ICreate3Factory factory = ICreate3Factory(harness.getCreate3());
         address dvn = address(harness.getDeployedDvn());
 
         // What a second chain would compute for the same account and salt.
         vm.chainId(30295);
         vm.setNonce(address(harness), 99);
-        assertEq(deployer.addressOf(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
+        assertEq(factory.computeAddress(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
     }
 
     function testARerunAfterAnInterruptedBroadcastDeploysFresh() public {
@@ -551,47 +542,50 @@ contract DeployDvnStackTest is Test {
         assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
     }
 
-    function testWithoutTheSingletonFactoryTheRunAborts() public {
+    function testWithoutTheKeylessDeployerTheRunAborts() public {
         // Deploying with nonce-derived addresses instead would silently break
-        // the property; the remedy is to push EIP-2470's pre-signed transaction.
+        // the property; the remedy is to push the deployer's pre-signed
+        // transaction. Forge's test EVM ships the deployer built in, so its
+        // absence has to be manufactured.
         vm.warp(1_000_000);
         MockRelay relay = new MockRelay();
         relay.setSigningPolicySetter(address(0xBEEF));
+        vm.etch(KEYLESS_CREATE2_DEPLOYER, hex"");
 
-        vm.expectRevert(bytes("no genuine EIP-2470 factory on this chain"));
+        vm.expectRevert(bytes("no genuine keyless CREATE2 deployer on this chain"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAKeylessDeployerWithTheWrongCodeAbortsTheRun() public {
+        // The deployer is trusted by hash, not by address: on a counterfeit
+        // chain, corrupt fork state or a wrong RPC, whatever answers at the
+        // canonical address must not be handed the deployment.
+        MockRelay relay = _relayForStack();
+        vm.etch(KEYLESS_CREATE2_DEPLOYER, hex"60006000fd");
+
+        vm.expectRevert(bytes("no genuine keyless CREATE2 deployer on this chain"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
     function testAFactoryWithTheWrongCodeAbortsTheRun() public {
-        // The factory is trusted by hash, not by address: on a counterfeit
-        // chain, corrupt fork state or a wrong RPC, whatever answers at the
-        // canonical address must not be handed the deployment.
-        MockRelay relay = _relayForStack();
-        vm.etch(SINGLETON_FACTORY, hex"60006000fd");
-
-        vm.expectRevert(bytes("no genuine EIP-2470 factory on this chain"));
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-    }
-
-    function testADeployerWithTheWrongCodeAbortsTheRun() public {
-        // Reuse is also by hash: CREATE2 fixes where the deployer must be,
+        // Reuse is also by hash: CREATE2 fixes where the factory must be,
         // not that this chain's copy of it is the frozen runtime.
         MockRelay relay = _relayForStack();
-        vm.etch(0x4FAE96038011841666FCE9F1AB9A651aB324fC97, hex"60006000fd");
+        vm.etch(0xFe40aB0937f12986532049d9B643c6E5be7A66F4, hex"60006000fd");
 
-        vm.expectRevert(bytes("unexpected code at the Create3Deployer address"));
+        vm.expectRevert(bytes("unexpected code at the Create3Factory address"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
-    function testTheDeployerIsReusedOnASecondRun() public {
+    function testTheFactoryIsReusedOnASecondRun() public {
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), address(harness));
-        address deployer = harness.getCreate3();
+        address factory = harness.getCreate3();
 
-        // A second stack on the same chain finds the deployer already there.
+        // A second stack on the same chain finds the factory already there.
         DeployHarness second = new DeployHarness();
         second.runWith(_fullConfig(address(relay)), address(second));
-        assertEq(second.getCreate3(), deployer, "deployer redeployed");
+        assertEq(second.getCreate3(), factory, "factory redeployed");
         assertTrue(
             address(second.getDeployedDvn()) != address(harness.getDeployedDvn()),
             "two callers reached one address"
@@ -661,9 +655,9 @@ contract DeployDvnStackTest is Test {
         harness.requirePinnedAddress(address(0xBAD), dvnPin);
     }
 
-    function testTheFrozenDeployerMustAgreeWithThePins() public {
+    function testTheFrozenFactoryMustAgreeWithThePins() public {
         // The preflight predicts with the compiled OZ derivation; deployments
-        // execute the frozen runtime. Production asks the frozen deployer
+        // execute the frozen runtime. Production asks the frozen factory
         // itself, so a derivation drift cannot pass the pins yet land
         // elsewhere.
         MockRelay relay = _relayForStack();
@@ -676,7 +670,7 @@ contract DeployDvnStackTest is Test {
         harness.requireDeployerAgreesWithPin(deployer, dvnPin);
         harness.requireDeployerAgreesWithPin(deployer, address(0));
 
-        vm.expectRevert(bytes("frozen deployer disagrees with the DVN pin"));
+        vm.expectRevert(bytes("frozen factory disagrees with the DVN pin"));
         harness.requireDeployerAgreesWithPin(deployer, address(0xD00D));
     }
 
@@ -698,7 +692,7 @@ contract DeployDvnStackTest is Test {
 
         assertEq(
             harness.predictProxy(address(harness), DVN_PROXY_SALT),
-            ICreate3Deployer(harness.getCreate3()).addressOf(address(harness), DVN_PROXY_SALT),
+            ICreate3Factory(harness.getCreate3()).computeAddress(address(harness), DVN_PROXY_SALT),
             "restated derivation disagrees with the deployer"
         );
         assertEq(
@@ -708,28 +702,43 @@ contract DeployDvnStackTest is Test {
         );
     }
 
-    function testAFactoryThatReportsFailureAbortsTheRun() public {
-        // EIP-2470 returns zero rather than reverting when CREATE2 fails, so
-        // without the landed-where check the run would carry on and every later
-        // call would hit an address with no code. One constant return, so a
-        // mocked call rather than a contract: the code still has to be there,
-        // because the run checks the factory exists before calling it.
+    function testAKeylessDeployerThatRevertsAbortsTheRun() public {
+        // The deployer reverts when its inner CREATE2 fails (a taken salt, a
+        // reverting constructor); the run must stop there, not carry on to
+        // an address with no code. Empty match data mocks every call.
         MockRelay relay = _relayForStack();
-        vm.mockCall(
-            SINGLETON_FACTORY,
-            abi.encodeWithSelector(ISingletonFactory.deploy.selector),
-            abi.encode(address(0))
-        );
+        vm.mockCallRevert(KEYLESS_CREATE2_DEPLOYER, bytes(""), bytes(""));
 
-        vm.expectRevert(bytes("Create3Deployer landed at an unexpected address"));
+        vm.expectRevert(bytes("keyless CREATE2 deployer rejected the deployment"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
-    /// @dev The real factory's runtime, not a mock: the script pins its code
-    ///      hash, and EIP-2470 is stateless, so the bytes are all there is.
-    function _placeSingletonFactory() private {
-        if (SINGLETON_FACTORY.code.length == 0) {
-            vm.etch(SINGLETON_FACTORY, SingletonFactoryCode.RUNTIME);
+    function testAKeylessDeployerReturningGarbageAbortsTheRun() public {
+        // The deployer returns the deployed address as 20 raw bytes; anything
+        // else means whatever answered is not the genuine deployer mid-call.
+        // An ABI-encoded word is the plausible wrong shape.
+        MockRelay relay = _relayForStack();
+        vm.mockCall(KEYLESS_CREATE2_DEPLOYER, bytes(""), abi.encode(address(0)));
+
+        vm.expectRevert(bytes("unexpected return from the keyless CREATE2 deployer"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAKeylessDeployerAnsweringOffPredictionAbortsTheRun() public {
+        // A well-shaped 20-byte answer that is not the predicted address:
+        // the run must abort before wiring anything to it.
+        MockRelay relay = _relayForStack();
+        vm.mockCall(KEYLESS_CREATE2_DEPLOYER, bytes(""), abi.encodePacked(address(0xBAD)));
+
+        vm.expectRevert(bytes("Create3Factory landed at an unexpected address"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    /// @dev The real deployer's runtime, not a mock: the script pins its code
+    ///      hash, and the deployer is stateless, so the bytes are all there is.
+    function _placeKeylessCreate2Deployer() private {
+        if (KEYLESS_CREATE2_DEPLOYER.code.length == 0) {
+            vm.etch(KEYLESS_CREATE2_DEPLOYER, KeylessCreate2DeployerCode.RUNTIME);
         }
     }
 

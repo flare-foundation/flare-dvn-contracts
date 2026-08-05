@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.35;
+
+/**
+ * @title Create3FactoryCode
+ * @notice The exact creation code of flare-smart-contracts-v2's
+ *         `Create3Factory`, frozen. The factory's source of truth lives in
+ *         that repository, not here; these bytes are what the deploy script
+ *         places on chains where the factory is absent.
+ * @dev STAGING freeze: built from sc-v2 commit `a9852202` (branch
+ *      `relay-safe-governance`,
+ *      `contracts/utils/implementation/Create3Factory.sol`) with
+ *      solc 0.8.35+commit.47b9dedd, via_ir, optimizer runs 200, cancun.
+ *      The factory's address is a CREATE2 address over these bytes, and the
+ *      DVN address derives from the factory's, so a recompile must never
+ *      replace them silently. When sc-v2 freezes its canonical build and
+ *      salt, re-freeze from that build and adopt its salt and address;
+ *      every address minted from this staging freeze is disposable by
+ *      definition.
+ */
+library Create3FactoryCode {
+    bytes internal constant CREATION_CODE =
+        hex"60808060405234601557610366908161001a8239f35b5f80fdfe608060405260"
+        hex"04361015610011575f80fd5b5f3560e01c806341b555831461022f5763cdcb76"
+        hex"0a1461002f575f80fd5b604036600319011261022b5760043560243567ffffff"
+        hex"ffffffffff811161022b573660238201121561022b5780600401359067ffffff"
+        hex"ffffffffff821161022b57366024838301011161022b5761008683336102b756"
+        hex"5b6100b161009330836102e7565b600160155260145261d6945f526017601e20"
+        hex"6001600160a01b031690565b3b610218575f6020604051946100d082601f1960"
+        hex"1f8401160187610281565b808652806024838801960186378501015234471061"
+        hex"0201578251156101f25760405160208101907f73365f5f37365f34f06012573d"
+        hex"5f5f3e3d5ffd5b005f526014600cf3000000008252601c8152610129603c8261"
+        hex"0281565b8051156101e35751905ff5916001600160a01b038316156101c4575f"
+        hex"918291519034855af1156101c457600160155260145261d6945f526017601e20"
+        hex"6001600160a01b0316803b156101b5576020916040519160018060a01b031691"
+        hex"8281527f290afdae231a3fc0bbae8b1af63698b0a1d79b21ad17df0342dfb952"
+        hex"fe74f8e5843392a3604051908152f35b63173ee2fd60e31b5f5260045ffd5b3d"
+        hex"6101d85763b06ebf3d60e01b5f5260045ffd5b6040513d5f823e3d90fd5b6313"
+        hex"28927760e21b5f5260045ffd5b63fa7edf2760e01b5f5260045ffd5b4763cf47"
+        hex"918160e01b5f526004523460245260445ffd5b836345d74a5360e11b5f526004"
+        hex"5260245ffd5b5f80fd5b3461022b57604036600319011261022b576004356001"
+        hex"600160a01b038116810361022b5761026f610093610268602093602435906102"
+        hex"b7565b30906102e7565b6040516001600160a01b039091168152f35b90601f80"
+        hex"19910116810190811067ffffffffffffffff8211176102a357604052565b634e"
+        hex"487b7160e01b5f52604160045260245ffd5b604080516001600160a01b039092"
+        hex"16602083019081528282019390935281526102e1606082610281565b51902090"
+        hex"565b600b91604051917f57a34f6e879358dd76825d6700df87013ad6a3fb43c0"
+        hex"d0c602f70a8772c153bd6040840152602083015281520160ff81536055902060"
+        hex"01600160a01b03169056fea2646970667358221220c5b4b6eb1fa56fc9cdf4e8"
+        hex"81dcb7444f0b29c0f5c90d83216ce4921f2ab7e75b64736f6c63430008230033";
+}

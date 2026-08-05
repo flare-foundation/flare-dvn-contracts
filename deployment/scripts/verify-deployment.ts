@@ -14,10 +14,10 @@ import { createPublicClient, http, keccak256, getAddress } from "viem";
 
 // Restated from DeployDvnStack.s.sol, deliberately: a drift between the
 // script's pins and these fails verification rather than passing silently.
-const SINGLETON_FACTORY = "0xce0042B868300000d44A59004Da54A005ffdcf9f" as const;
-const SINGLETON_FACTORY_CODE_HASH = "0xc4d5542b53a8b779595a20a8ddd60e58a6c49d3c3decc2df83ced1c69c8ca807";
-const CREATE3_DEPLOYER = "0x4FAE96038011841666FCE9F1AB9A651aB324fC97" as const;
-const CREATE3_DEPLOYER_CODE_HASH = "0x1e7149aa56cbfb78f5559312c8a648569ebf95caa9d9380bb301ac6e1a9d4667";
+const KEYLESS_CREATE2_DEPLOYER = "0x4e59b44847b379578588920cA78FbF26c0B4956C" as const;
+const KEYLESS_CREATE2_DEPLOYER_CODE_HASH = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989";
+const CREATE3_FACTORY = "0xFe40aB0937f12986532049d9B643c6E5be7A66F4" as const;
+const CREATE3_FACTORY_CODE_HASH = "0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541";
 const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
 
 const CHAIN_IDS: Record<string, number> = {
@@ -115,15 +115,15 @@ async function main(): Promise<void> {
   checkEq("chain id", CHAIN_IDS[network], await client.getChainId());
 
   // Custody: both fixed-address links hold their pinned runtimes.
-  const factoryCode = await client.getCode({ address: SINGLETON_FACTORY, ...at });
+  const keylessCode = await client.getCode({ address: KEYLESS_CREATE2_DEPLOYER, ...at });
   check(
-    "EIP-2470 factory code hash",
-    factoryCode !== undefined && keccak256(factoryCode) === SINGLETON_FACTORY_CODE_HASH
+    "keyless CREATE2 deployer code hash",
+    keylessCode !== undefined && keccak256(keylessCode) === KEYLESS_CREATE2_DEPLOYER_CODE_HASH
   );
-  const deployerCode = await client.getCode({ address: CREATE3_DEPLOYER, ...at });
+  const factoryCode = await client.getCode({ address: CREATE3_FACTORY, ...at });
   check(
-    "Create3Deployer code hash",
-    deployerCode !== undefined && keccak256(deployerCode) === CREATE3_DEPLOYER_CODE_HASH
+    "Create3Factory code hash",
+    factoryCode !== undefined && keccak256(factoryCode) === CREATE3_FACTORY_CODE_HASH
   );
 
   // Proxies exist and their ERC-1967 slots hold this run's implementations.

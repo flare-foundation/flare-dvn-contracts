@@ -49,7 +49,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   a `dvn/` domain folder.
 - Foundry + Soldeer setup, a config-driven `DeployDvnStack` script (fee lib +
   DVN + pricing/source configs + roles + timelock + governance handover in
-  one run; the DVN lands at a CREATE3 address every chain shares, the fee
+  one run; the DVN lands at a CREATE3 address every chain shares, minted
+  through flare-smart-contracts-v2's `Create3Factory`, the fee
   lib is an ordinary per-chain deployment, and a rerun after a confirmed
   pre-DVN failure deploys fresh rather than reusing), and a TypeScript
   deployment helper toolchain - post-broadcast on-chain verification reads

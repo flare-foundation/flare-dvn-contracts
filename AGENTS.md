@@ -119,56 +119,53 @@ Only `local` declares it; `coston2`, `sepolia` and `base-sepolia` ship a bare
 zero `owner`, so none of them deploys until it either names governance or
 declares the flag. **No network is exempt from the config gates** — `local`
 passes them by being a complete config, not by being special. Its one true
-exemption is the canonical-signer check: nothing derived from a development
-key is ever published, so local runs take any signer.
-The pre-flight also warns on a zero timelock or empty pause-role sets, all
-before anything is deployed. A rerun after an interrupted broadcast deploys
-a fresh fee lib and abandons the earlier attempt's, so recovery carries no
-adoption machinery at all; only the DVN's address is single-use. Rerun only
-after a confirmed pre-DVN failure: resolve every submitted receipt first and
-check the predicted DVN address is still codeless, since an in-flight DVN
-transaction could consume the salt while the retry broadcasts. The abandoned
-fee lib is unreferenced but real - a live, upgradeable, deployer-owned proxy
-that the failed run never recorded - so inventory it from the broadcast
-receipts, and optionally disable it with `setPriceFeed(0)` once its status
-is conclusive. Before anything is recorded, `verify-deployment.ts` reads
-the chain back and compares what actually landed: the pinned factory and
-`Create3Deployer` runtime hashes, proxy code and ERC-1967 implementation
-slots, governance and timelock state, the DVN wiring and message libs, and
-the complete enumerable source/destination configuration against the chain
-config. A mismatch aborts and the recorder never runs — the broadcast is
-final either way; only the curated record is gated. Reads default to the
-latest block (`--slow` already waited out confirmations);
-`VERIFY_BLOCK_TAG=finalized` buys reorg-proof reads at the cost of the
-chain's finality delay. `pnpm verify_dvn <network>` re-runs it standalone.
-Deployed addresses are then recorded in
-`deployment/deploys/<network>.json`, proxies and their implementations
-separately — the latter under `<Contract>Implementation`, for source
-verification and upgrade baselines.
-The wrapper loads `.env` when present;
-`<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may also
-come from the environment. The initial owner of every proxy is the account
-forge signs with. Arguments after `<network>` pass through to `forge script`,
-so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
+exemption is the canonical-signer check: nothing derived from a development key
+is ever published, so local runs take any signer. The pre-flight also warns on
+a zero timelock or empty pause-role sets, all before anything is deployed. A
+rerun after an interrupted broadcast deploys a fresh fee lib and abandons the
+earlier attempt's, so recovery carries no adoption machinery at all; only the
+DVN's address is single-use. Rerun only after a confirmed pre-DVN failure:
+resolve every submitted receipt first and check the predicted DVN address is
+still codeless, since an in-flight DVN transaction could consume the salt while
+the retry broadcasts. The abandoned fee lib is unreferenced but real - a live,
+upgradeable, deployer-owned proxy that the failed run never recorded - so
+inventory it from the broadcast receipts, and optionally disable it with
+`setPriceFeed(0)` once its status is conclusive. Before anything is recorded,
+`verify-deployment.ts` reads the chain back and compares what actually landed:
+the pinned keyless-deployer and `Create3Factory` runtime hashes, proxy code and
+ERC-1967 implementation slots, governance and timelock state, the DVN wiring
+and message libs, and the complete enumerable source/destination configuration
+against the chain config. A mismatch aborts and the recorder never runs — the
+broadcast is final either way; only the curated record is gated. Reads default
+to the latest block (`--slow` already waited out confirmations);
+`VERIFY_BLOCK_TAG=finalized` buys reorg-proof reads at the cost of the chain's
+finality delay. `pnpm verify_dvn <network>` re-runs it standalone. Deployed
+addresses are then recorded in `deployment/deploys/<network>.json`, proxies and
+their implementations separately — the latter under `<Contract>Implementation`,
+for source verification and upgrade baselines. The wrapper loads `.env` when
+present; `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY`
+may also come from the environment. The initial owner of every proxy is the
+account forge signs with. Arguments after `<network>` pass through to `forge
+script`, so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
 `--ledger`) signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is
 then neither required nor used, and the address record is still written because
 the wrapper is not bypassed. The one refused pass-through is `--resume`: it
 replays the broadcast queue without re-simulating `run()`, skipping the
-script's checks and producing nothing for the recorder - re-run instead,
-under the receipt condition above.
-Broadcasts are serialized (`--slow`): each transaction is sent only after
-its predecessor confirmed and succeeded, so an on-chain revert stops the run
-there instead of letting later transactions land against missing state.
-A receive-only chain still gets a fee lib with no
+script's checks and producing nothing for the recorder - re-run instead, under
+the receipt condition above. Broadcasts are serialized (`--slow`): each
+transaction is sent only after its predecessor confirmed and succeeded, so an
+on-chain revert stops the run there instead of letting later transactions land
+against missing state. A receive-only chain still gets a fee lib with no
 destination configs, so its outbound quotes fail closed instead of quoting
 zero; allowlisting a send library while pricing nothing is rejected, since the
 two settings contradict each other.
 
 **The DVN sits at its deterministic address, always; no other application
-contract does** (the `Create3Deployer` and the factory are deterministic
-infrastructure).
-It goes through a `Create3Deployer`, at an address fixed by a salt and the
-deploying account alone - so every chain agrees (`local` aside: it takes any
+contract does** (the `Create3Factory` and the keyless CREATE2 deployer are
+deterministic infrastructure).
+It goes through flare-smart-contracts-v2's `Create3Factory`, at an
+address fixed by a salt and the deploying account alone - so every chain
+agrees (`local` aside: it takes any
 signer, so its addresses are its own throwaways), even though `relay`,
 `receiveUln302` and `localEid` differ. The DVN's address is the one that
 matters: OApps configure it and `ReceiveUln302` keys votes by it. The fee
@@ -208,20 +205,24 @@ Three properties are worth understanding:
   the key on the critical path.
 - **The address does not commit to the code**, unlike CREATE2. Verifying "the
   DVN is at 0xABC everywhere" still means checking code hashes per chain.
-- **The chain of custody is three links**: EIP-2470's factory, at one address
-  on every chain because it came from a pre-signed transaction, deploys the
-  `Create3Deployer` under a fixed salt, which in turn deploys the DVN proxy.
-  Both fixed-address links are trusted by pinned code hash, never by address
-  alone. The deployer's hash is checked on every run, found or freshly
-  deployed; the factory is consulted - and hash-checked - only on a chain
-  where the deployer is not yet present. There, counterfeit code at either
-  address - a wrong RPC, a non-canonical fork - aborts the run, as does a
-  missing factory; the remedy is to push its pre-signed transaction, not to
-  deploy non-uniformly. A factory reporting failure - EIP-2470 returns the
-  zero address rather than reverting - also aborts. The deployer deploys from
-  creation code frozen in `Create3DeployerCode.sol` - a recompile must never
-  move the address - and the compiler input that reproduces those bytes byte
-  for byte is archived under `deployment/reference-builds/Create3Deployer.v1/`.
+- **The chain of custody is three links**: the keyless CREATE2 deployer, at
+  one address on every chain because it came from a pre-signed transaction,
+  deploys the `Create3Factory` under a fixed salt, which in turn deploys the
+  DVN proxy. Both fixed-address links are trusted by pinned code hash, never
+  by address alone. The factory's hash is checked on every run, found or
+  freshly deployed; the keyless deployer is consulted - and hash-checked -
+  only on a chain where the factory is not yet present. There, counterfeit
+  code at either address - a wrong RPC, a non-canonical fork - aborts the
+  run, as does a missing keyless deployer; the remedy is to push its
+  pre-signed transaction, not to deploy non-uniformly. The deployer
+  answering wrongly mid-call - a revert, or anything but a 20-byte address
+  back - also aborts. The factory's contract lives in
+  flare-smart-contracts-v2, not here; its creation code is frozen in
+  `Create3FactoryCode.sol`, a **staging freeze** from sc-v2 commit
+  `a9852202` (a recompile must never move the address silently). When sc-v2
+  freezes its canonical build and salt, re-freeze from that build and adopt
+  its salt and address; every address minted from the staging freeze is
+  disposable by definition.
 
 Redeploying a stack on a chain that already has one needs a new salt, which
 means bumping the version in the script deliberately. At that point that
