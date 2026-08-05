@@ -1973,12 +1973,12 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAddPauserRejectsZeroAddress() public {
-        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        vm.expectRevert(IPausableWithRoles.ZeroPauseRoleAccount.selector);
         dvn.addPausers(_one(address(0)));
     }
 
     function testAddUnpauserRejectsZeroAddress() public {
-        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        vm.expectRevert(IPausableWithRoles.ZeroPauseRoleAccount.selector);
         dvn.addUnpausers(_one(address(0)));
     }
 
