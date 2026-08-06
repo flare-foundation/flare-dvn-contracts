@@ -665,13 +665,15 @@ contract DeployDvnStackTest is Test {
         // The two meshes are separated by their deploying accounts, so which
         // account a run is measured against follows from the chain id alone.
         // An unlisted chain reads as testnet, which fails closed.
-        uint256[4] memory mainnets = [uint256(14), 19, 1, 42161];
+        uint256[3] memory mainnets = [uint256(14), 1, 42161];
         for (uint256 i = 0; i < mainnets.length; i++) {
             vm.chainId(mainnets[i]);
             assertTrue(harness.isMainnetChain(), "mainnet chain id read as testnet");
         }
 
-        uint256[4] memory testnets = [uint256(114), 11155111, 84532, 31337];
+        // Songbird (19) sits with the testnets deliberately: LayerZero has no
+        // endpoint there yet, so it is not in the mainnet mesh.
+        uint256[5] memory testnets = [uint256(114), 11155111, 84532, 31337, 19];
         for (uint256 i = 0; i < testnets.length; i++) {
             vm.chainId(testnets[i]);
             assertFalse(harness.isMainnetChain(), "testnet chain id read as mainnet");

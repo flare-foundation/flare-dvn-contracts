@@ -645,7 +645,8 @@ contract DeployDvnStack is Script {
     // inferred, and the list must grow with _network()'s. An unlisted chain
     // reads as testnet, which fails closed: a mainnet run then checks against
     // the testnet mesh's account and pin, neither of which its signer or
-    // address can satisfy, so it aborts before deploying.
+    // address can satisfy, so it aborts before deploying. Songbird is absent
+    // for that reason - LayerZero has no endpoint there yet.
     function _isMainnetChain() internal view returns (bool) {
         uint256 chainId = block.chainid;
         return chainId == 14 // Flare
