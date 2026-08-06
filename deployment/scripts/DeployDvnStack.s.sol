@@ -70,7 +70,10 @@ contract DeployDvnStack is Script {
     bytes32 internal constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
     // Both DVN salts stay defined; which one is live follows from the
     // non-local effective pin alone (_dvnSalt), so there is no separate salt
-    // swap to make - or forget - at production activation. Only the DVN
+    // swap to make - or forget - at production activation. One production
+    // salt covers both meshes: the factory namespaces it by the deploying
+    // account, so mainnet and testnet reach different addresses through
+    // their different canonical accounts. Only the DVN
     // application proxy is deterministic: its address is what OApps configure
     // and ReceiveUln302 keys votes by. The fee lib is an ordinary nonce
     // deployment - no external integration requires a predetermined or
@@ -90,19 +93,27 @@ contract DeployDvnStack is Script {
     bytes32 internal constant CREATE3_FACTORY_CODE_HASH =
         0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541;
 
-    // The account the DVN address derives from: CREATE3 salts are namespaced
-    // by the deploying account, so a run signed by any other key would deploy
-    // a parallel DVN at an address no other chain agrees with. Zero until the
-    // account is chosen, which blocks every non-local run.
-    address internal constant CANONICAL_DEPLOYER = address(0);
+    // Two meshes, each with its own address: Flare and the mainnets share
+    // one, Coston2 and the testnets another. The separation is the deploying
+    // account, since the factory namespaces the salt by it - so each mesh
+    // names its own account and its own resulting address, and a run signed
+    // by the other mesh's key aborts before deploying.
+    //
+    // The account the DVN address derives from: a run signed by any other key
+    // would deploy a parallel DVN at an address no other chain in that mesh
+    // agrees with. Zero until the account is chosen, which blocks every
+    // non-local run on that mesh.
+    address internal constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address internal constant TESTNET_CANONICAL_DEPLOYER = address(0);
 
-    // The production DVN address, and the whole production activation: while
-    // zero, every run rehearses - deploying at the rehearsal-salt address,
-    // claiming nothing production-shaped. Setting it moves every run to the
-    // production salt, whose prediction must then equal the pin, so a pin
-    // computed from anything but the production salt and the canonical
-    // account aborts instead of landing elsewhere.
-    address internal constant EXPECTED_DVN_PROXY = address(0);
+    // The mesh's DVN address, and its whole production activation: while
+    // zero, its runs rehearse - deploying at the rehearsal-salt address,
+    // claiming nothing production-shaped. Setting it moves that mesh's runs
+    // to the production salt, whose prediction must then equal the pin, so a
+    // pin computed from anything but the production salt and that mesh's
+    // canonical account aborts instead of landing elsewhere.
+    address internal constant MAINNET_EXPECTED_DVN_PROXY = address(0);
+    address internal constant TESTNET_EXPECTED_DVN_PROXY = address(0);
 
     // Internal so the test harness can drive `_run` and inspect the result.
     FdcDVNFeeLib internal deployedFeeLib;
@@ -164,7 +175,7 @@ contract DeployDvnStack is Script {
         _validateGovernanceConfig(_config, _deployer);
         _checkRelayFeeExemption(vm.parseJsonAddress(_config, ".relay"));
         _resolveCreate3();
-        _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(EXPECTED_DVN_PROXY));
+        _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(_configuredDvnPin()));
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -341,7 +352,7 @@ contract DeployDvnStack is Script {
                 )
             )
         );
-        _requireLandedOnPin(address(deployedDvn), _effectiveDvnPin(EXPECTED_DVN_PROXY), "DVN");
+        _requireLandedOnPin(address(deployedDvn), _effectiveDvnPin(_configuredDvnPin()), "DVN");
     }
 
     // 4. Add inbound source configs.
@@ -557,16 +568,17 @@ contract DeployDvnStack is Script {
         string memory _networkName,
         address _deployer
     )
-        internal pure
+        internal view
     {
         if (keccak256(bytes(_networkName)) == keccak256(bytes("local"))) {
             return;
         }
         require(
-            _deployer == CANONICAL_DEPLOYER,
-            "not the canonical deployer: the DVN address derives from that account, so it must sign every chain"
+            _deployer == _canonicalDeployer(),
+            "not this mesh's canonical deployer: the DVN address derives from that account, so it must sign"
+            " every chain in the mesh"
         );
-        _requirePinnedAddress(_deployer, EXPECTED_DVN_PROXY);
+        _requirePinnedAddress(_deployer, _configuredDvnPin());
     }
 
     // The pin is checked against a prediction computed from the production
@@ -626,7 +638,43 @@ contract DeployDvnStack is Script {
     // Which salt is live follows from the effective pin alone: zero
     // rehearses, set deploys production. There is no third state to forget.
     function _dvnSalt() internal view returns (bytes32) {
-        return _effectiveDvnPin(EXPECTED_DVN_PROXY) == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+        return _effectiveDvnPin(_configuredDvnPin()) == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+    }
+
+    // Which mesh this chain belongs to. Mainnet ids are listed rather than
+    // inferred, and the list must grow with _network()'s. An unlisted chain
+    // reads as testnet, which fails closed: a mainnet run then checks against
+    // the testnet mesh's account and pin, neither of which its signer or
+    // address can satisfy, so it aborts before deploying.
+    function _isMainnetChain() internal view returns (bool) {
+        uint256 chainId = block.chainid;
+        return chainId == 14 // Flare
+            || chainId == 1 // Ethereum
+            || chainId == 42161; // Arbitrum
+    }
+
+    // Parameterized so the selection is testable while both meshes' constants
+    // are still zero: passing the constants in leaves only their order to
+    // review, and picking the wrong one is a test failure rather than a
+    // deployment measured against the other mesh.
+    function _selectForMesh(
+        address _mainnet,
+        address _testnet
+    )
+        internal view
+        returns (address)
+    {
+        return _isMainnetChain() ? _mainnet : _testnet;
+    }
+
+    // The mesh's account and address. Every check reads them through here, so
+    // a chain can only ever be measured against its own mesh.
+    function _canonicalDeployer() internal view returns (address) {
+        return _selectForMesh(MAINNET_CANONICAL_DEPLOYER, TESTNET_CANONICAL_DEPLOYER);
+    }
+
+    function _configuredDvnPin() internal view returns (address) {
+        return _selectForMesh(MAINNET_EXPECTED_DVN_PROXY, TESTNET_EXPECTED_DVN_PROXY);
     }
 
     // The run mode, resolved inside the shared orchestration so run() and

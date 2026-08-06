@@ -193,14 +193,24 @@ Three properties are worth understanding:
   chain is deployed anyone can read it and claim the same address on a chain
   not yet reached. Namespacing makes that harmless, and makes it safe to
   publish an address in advance - but that account must sign every chain's
-  deployment. The script enforces that: `CANONICAL_DEPLOYER` pins the account
-  (zero, blocking every non-local run, until it is chosen), and any other
-  signer is refused. Pinning the DVN address - `EXPECTED_DVN_PROXY` - is the
-  whole production activation: which salt is live follows from the pin, zero
-  rehearsing at the `.rehearsal` address and set deploying production, so
-  there is no separate salt swap to forget. The pin must equal what the
-  canonical account and the production salt predict - never the live one -
-  so a pin computed from anything else aborts before anything deploys. The
+  deployment. **There are two meshes** - Flare with the mainnets, Coston2
+  with the testnets - each at its own address, separated by its own
+  deploying account: the factory namespaces the one production salt by
+  `msg.sender`, so two accounts reach two addresses without a second salt to
+  keep in sync. Which mesh a run belongs to follows from its chain id
+  (`_isMainnetChain`, a list that must grow with `_network`'s); an unlisted
+  chain reads as testnet, which fails closed because its signer and address
+  then satisfy neither testnet constant. The script enforces the rest:
+  `MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER` pin the account
+  (zero, blocking every non-local run on that mesh, until it is chosen), and
+  any other signer is refused. Pinning the DVN address -
+  `MAINNET_EXPECTED_DVN_PROXY` / `TESTNET_EXPECTED_DVN_PROXY` - is the whole
+  production activation for its mesh: which salt is live follows from that
+  mesh's pin, zero rehearsing at the `.rehearsal` address and set deploying
+  production, so there is no separate salt swap to forget. The pin must equal
+  what that mesh's canonical account and the production salt predict - never
+  the live one - so a pin computed from anything else aborts before anything
+  deploys. The
   frozen deployer is then asked the same question on-chain, and the deploy's
   returned address is held against the pin, so a drift between the compiled
   derivation and the frozen runtime cannot land anywhere the pin does not

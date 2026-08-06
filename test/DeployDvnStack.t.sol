@@ -62,12 +62,28 @@ contract DeployHarness is DeployDvnStack {
         return _network();
     }
 
-    function requireCanonicalDeployer(string calldata _networkName, address _deployer) external pure {
+    function requireCanonicalDeployer(string calldata _networkName, address _deployer) external view {
         _requireCanonicalDeployer(_networkName, _deployer);
     }
 
-    function canonicalDeployer() external pure returns (address) {
-        return CANONICAL_DEPLOYER;
+    function canonicalDeployer() external view returns (address) {
+        return _canonicalDeployer();
+    }
+
+    function configuredDvnPin() external view returns (address) {
+        return _configuredDvnPin();
+    }
+
+    function isMainnetChain() external view returns (bool) {
+        return _isMainnetChain();
+    }
+
+    function selectForMesh(address _mainnet, address _testnet) external view returns (address) {
+        return _selectForMesh(_mainnet, _testnet);
+    }
+
+    function dvnSalt() external view returns (bytes32) {
+        return _dvnSalt();
     }
 
     function requirePinnedAddress(address _deployer, address _dvnPin) external pure {
@@ -427,8 +443,16 @@ contract DeployDvnStackTest is Test {
     // zero. Setting the pin flips the script to the production salt, so
     // activation deliberately fails this suite until this is flipped with it.
     bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
-    // Restated production salt, which the pin check predicts against.
+    // Restated production salt, which the pin check predicts against. One
+    // salt for both meshes: the factory namespaces it by the deploying
+    // account, so the two canonical accounts reach two addresses.
     bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
+
+    // Restated activation constants, per mesh.
+    address private constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address private constant MAINNET_EXPECTED_DVN_PROXY = address(0);
+    address private constant TESTNET_CANONICAL_DEPLOYER = address(0);
+    address private constant TESTNET_EXPECTED_DVN_PROXY = address(0);
 
     function testTheDvnLandsWhereThePredictionSays() public {
         MockRelay relay = _relayForStack();
@@ -622,16 +646,64 @@ contract DeployDvnStackTest is Test {
     }
 
     function testARealNetworkRefusesAnyOtherSigner() public {
-        // The addresses only match across chains if one account signs them
+        // The addresses only match across a mesh if one account signs them
         // all; a run signed by anything else must die before deploying a
         // parallel stack nothing else agrees with.
         vm.expectRevert(
-            bytes("not the canonical deployer: the DVN address derives from that account, so it must sign every chain")
+            bytes(
+                "not this mesh's canonical deployer: the DVN address derives from that account, so it must sign"
+                " every chain in the mesh"
+            )
         );
         harness.requireCanonicalDeployer("coston2", address(0xBAD));
 
         // The pinned account itself passes.
         harness.requireCanonicalDeployer("coston2", harness.canonicalDeployer());
+    }
+
+    function testTheMeshFollowsTheChainId() public {
+        // The two meshes are separated by their deploying accounts, so which
+        // account a run is measured against follows from the chain id alone.
+        // An unlisted chain reads as testnet, which fails closed.
+        uint256[4] memory mainnets = [uint256(14), 19, 1, 42161];
+        for (uint256 i = 0; i < mainnets.length; i++) {
+            vm.chainId(mainnets[i]);
+            assertTrue(harness.isMainnetChain(), "mainnet chain id read as testnet");
+        }
+
+        uint256[4] memory testnets = [uint256(114), 11155111, 84532, 31337];
+        for (uint256 i = 0; i < testnets.length; i++) {
+            vm.chainId(testnets[i]);
+            assertFalse(harness.isMainnetChain(), "testnet chain id read as mainnet");
+        }
+
+        vm.chainId(999_999);
+        assertFalse(harness.isMainnetChain(), "an unlisted chain must not read as mainnet");
+    }
+
+    function testTheMeshSelectionPicksTheMatchingValue() public {
+        // Driven with distinct values, since both meshes' real constants are
+        // still zero and would make either branch look right.
+        address mainnetValue = address(0xAAAA);
+        address testnetValue = address(0xBBBB);
+
+        vm.chainId(14);
+        assertEq(harness.selectForMesh(mainnetValue, testnetValue), mainnetValue, "mainnet took the testnet value");
+
+        vm.chainId(114);
+        assertEq(harness.selectForMesh(mainnetValue, testnetValue), testnetValue, "testnet took the mainnet value");
+    }
+
+    function testEachMeshIsMeasuredAgainstItsOwnAccountAndPin() public {
+        // Restated, so filling either mesh's constants without updating the
+        // other's checks fails here rather than at a deployment.
+        vm.chainId(14);
+        assertEq(harness.canonicalDeployer(), MAINNET_CANONICAL_DEPLOYER, "mainnet took the wrong account");
+        assertEq(harness.configuredDvnPin(), MAINNET_EXPECTED_DVN_PROXY, "mainnet took the wrong pin");
+
+        vm.chainId(114);
+        assertEq(harness.canonicalDeployer(), TESTNET_CANONICAL_DEPLOYER, "testnet took the wrong account");
+        assertEq(harness.configuredDvnPin(), TESTNET_EXPECTED_DVN_PROXY, "testnet took the wrong pin");
     }
 
     function testLocalTakesAnySigner() public view {
