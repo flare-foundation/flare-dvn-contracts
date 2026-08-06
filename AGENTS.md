@@ -688,10 +688,37 @@ in `requiredDVNs`.
 
 The contract never trusts data decoded off-chain — it re-derives the header and
 payload hash from the FDC-attested event, so a faulty off-chain decode can only
-cause a revert, never a false verification. One standing assumption: the
-attested `PacketSent` event's `sendLibrary` field is not validated — the
-verifier checks the configured source Endpoint as emitter and therefore trusts
-that Endpoint's send-library registration governance.
+cause a revert, never a false verification.
+
+**One accepted risk, stated in full: a packet's `sender` is only as honest as
+the source send library.** `EndpointV2` emits `PacketSent(encodedPayload,
+options, sendLibrary)` with `encodedPayload` taken verbatim from whichever send
+library the *sending* app is configured to use; the Endpoint does not check
+that those bytes match the packet it asked for (`EndpointV2.sol`, the `emit`
+directly after `ISendLib(...).send`). A library registered on that Endpoint can
+therefore emit a header naming any `sender` — including another OApp's trusted
+peer — for a message that OApp never sent. The log is genuine, FDC attests it
+honestly, and this verifier votes for it. The victim cannot prevent it by
+configuration, since the attacker routes through their own app and their own
+library. The precondition is not attacker-controlled: the Endpoint owner must
+register a malicious library, or an already-registered one must be compromised.
+
+**Accepted rather than fixed, deliberately.** An Endpoint-owner compromise
+opens cheaper doors than this one — swapping a destination's default receive
+library bypasses DVNs entirely for OApps on default configs — and the available
+fix carries a liveness risk likelier than the attack it prevents. That fix: the
+third event field is Endpoint-written and unforgeable, so the expected library
+could be pinned per source in `SourceConfig` and checked in `verifyPacket` (a
+few lines; appending to a mapping-value struct is layout-safe, so there is no
+deploy deadline). The costs are that a stale pin after a LayerZero library
+migration takes that route down for the length of the `addSourceConfig`
+timelock, and that OApps using a non-default send library would stop verifying.
+This is also not a deviation from the ecosystem: LayerZero's own reference DVN
+does no on-chain source verification at all — its `execute()` checks a signer
+quorum over arbitrary calldata and never parses a packet — so no DVN enforces
+this on-chain; we could only because the attested log is parsed in the
+contract. **Reopen if** this DVN is ever presented as independent of LayerZero
+infrastructure, because the pin is what would make that claim literally true.
 
 **Upgradeability is part of the trust model.** The verifier is a UUPS proxy, so
 verification authenticity trusts Flare's signing-policy voter set (+
