@@ -125,6 +125,15 @@ lint-deployment:
   - corepack enable pnpm
   - pnpm lint-sol-deployment
 
+# The wrapper is bash, so forge cannot reach it; these two flags are what the
+# documented recovery runbook rests on.
+wrapper-flags:
+  stage: lint
+  image: node:24
+  needs: []
+  script:
+  - bash deployment/scripts/check-wrapper-flags.sh
+
 lint-ts:
   stage: lint
   image: node:24

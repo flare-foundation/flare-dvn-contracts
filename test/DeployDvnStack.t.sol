@@ -1129,6 +1129,28 @@ contract DeployDvnStackTest is Test {
         harness.runWith(json, address(harness));
     }
 
+    function testMalformedDstConfigElementRevertsLoudly() public {
+        // The destination sentinel's mirror of the source one: a typo'd
+        // element must abort the whole run rather than silently truncating
+        // the loop and leaving that destination unpriced. Exercised through a
+        // complete deployment, since `_dstConfigExists` alone is unit tested.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"minFeeWei\":\"0\"}]",
+            ",\"minFeeWei\":\"0\"},{\"dstEidTypo\":40245}]"
+        );
+        // Proves the abort is the element being parsed, not the loop stopping
+        // short of it: the sentinel keys on element existence, so a typo'd
+        // element still enters the loop and dies on its own field parse.
+        assertTrue(harness.dstConfigExists(json, 1), "malformed element must still enter the loop");
+
+        // No selector, for the reason given on the source-side test: the abort
+        // is Foundry's own parse failure.
+        vm.expectRevert();
+        harness.runWith(json, address(harness));
+    }
+
     function testMalformedSourceElementRevertsLoudly() public {
         // A typo'd element must abort the deploy, not silently truncate.
         MockRelay relay = _relayForStack();
