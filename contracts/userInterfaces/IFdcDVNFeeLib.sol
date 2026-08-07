@@ -101,6 +101,11 @@ interface IFdcDVNFeeLib {
     error InvalidConfig();
 
     /**
+     * @notice Reverts when a batch setter's parallel arrays differ in length.
+     */
+    error LengthMismatch();
+
+    /**
      * @notice Reverts when the source native decimals are outside the
      *         supported range (1..36) at initialization.
      */

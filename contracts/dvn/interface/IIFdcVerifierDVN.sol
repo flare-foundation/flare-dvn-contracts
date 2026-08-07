@@ -38,30 +38,33 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         external;
 
     /**
-     * @notice Adds the verification config for a source chain. Reverts if the
-     *         source is already configured; to update, remove it first.
-     * @param _srcEid LayerZero endpoint id of the source chain.
-     * @param _config The configuration.
+     * @notice Adds the verification config for one or more source chains.
+     *         Reverts if a source is already configured; to update, remove it
+     *         first. All-or-nothing: one bad entry reverts the batch.
+     * @param _srcEids LayerZero endpoint ids of the source chains.
+     * @param _configs The configurations, positionally matching `_srcEids`.
      * @dev Owner-timelocked because adding a source can weaken verification;
      *      with a nonzero duration, anyone may execute the queued call after
-     *      the delay.
+     *      the delay. Batching makes one queued call cover a whole mesh
+     *      onboarding instead of one per source.
      */
     function addSourceConfig(
-        uint32 _srcEid,
-        SourceConfig calldata _config
+        uint32[] calldata _srcEids,
+        SourceConfig[] calldata _configs
     )
         external;
 
     /**
-     * @notice Removes a source config, blocking new proofs until it is
-     *         re-added.
-     * @param _srcEid LayerZero endpoint id of the source chain.
+     * @notice Removes one or more source configs, blocking new proofs until
+     *         they are re-added. All-or-nothing: an unconfigured entry
+     *         reverts the batch.
+     * @param _srcEids LayerZero endpoint ids of the source chains.
      * @dev Immediate for incident response. Stored `ReceiveUln302` votes
      *      remain committable, so this is not a complete kill switch
      *      (AGENTS.md).
      */
     function removeSourceConfig(
-        uint32 _srcEid
+        uint32[] calldata _srcEids
     )
         external;
 

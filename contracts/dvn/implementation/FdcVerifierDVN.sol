@@ -193,35 +193,45 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
     /// @inheritdoc IIFdcVerifierDVN
     function addSourceConfig(
-        uint32 _srcEid,
-        SourceConfig calldata _config
+        uint32[] calldata _srcEids,
+        SourceConfig[] calldata _configs
     )
         external
         onlyOwnerWithTimelock
     {
-        require(_srcEid != 0, InvalidEid());
-        require(_config.fdcSourceId != bytes32(0), InvalidSourceConfig());
-        require(_config.sourceEndpointV2 != address(0), ZeroAddress());
-        require(_config.requiredConfirmations > 0, InvalidConfirmations());
-        require(sourceConfigs[_srcEid].fdcSourceId == bytes32(0), SourceAlreadyConfigured(_srcEid));
-        sourceConfigs[_srcEid] = _config;
-        // Always new: the already-configured require above proves it.
-        configuredSrcEids.add(_srcEid);
-        emit SourceConfigAdded(_srcEid, _config);
+        require(_srcEids.length == _configs.length, LengthMismatch());
+
+        for (uint256 i = 0; i < _srcEids.length; i++) {
+            uint32 srcEid = _srcEids[i];
+            SourceConfig calldata config = _configs[i];
+            require(srcEid != 0, InvalidEid());
+            require(config.fdcSourceId != bytes32(0), InvalidSourceConfig());
+            require(config.sourceEndpointV2 != address(0), ZeroAddress());
+            require(config.requiredConfirmations > 0, InvalidConfirmations());
+            // Also catches a duplicate within the batch, on its second pass.
+            require(sourceConfigs[srcEid].fdcSourceId == bytes32(0), SourceAlreadyConfigured(srcEid));
+            sourceConfigs[srcEid] = config;
+            // Always new: the already-configured require above proves it.
+            configuredSrcEids.add(srcEid);
+            emit SourceConfigAdded(srcEid, config);
+        }
     }
 
     /// @inheritdoc IIFdcVerifierDVN
     function removeSourceConfig(
-        uint32 _srcEid
+        uint32[] calldata _srcEids
     )
         external
         onlyOwner
     {
-        require(sourceConfigs[_srcEid].fdcSourceId != bytes32(0), SourceNotConfigured(_srcEid));
-        delete sourceConfigs[_srcEid];
-        // Always present: the require above proves it.
-        configuredSrcEids.remove(_srcEid);
-        emit SourceConfigRemoved(_srcEid);
+        for (uint256 i = 0; i < _srcEids.length; i++) {
+            uint32 srcEid = _srcEids[i];
+            require(sourceConfigs[srcEid].fdcSourceId != bytes32(0), SourceNotConfigured(srcEid));
+            delete sourceConfigs[srcEid];
+            // Always present: the require above proves it.
+            configuredSrcEids.remove(srcEid);
+            emit SourceConfigRemoved(srcEid);
+        }
     }
 
     /// @inheritdoc IIFdcVerifierDVN

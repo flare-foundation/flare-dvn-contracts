@@ -271,6 +271,11 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error InvalidSourceConfig();
 
     /**
+     * @notice Reverts when a batch setter's parallel arrays differ in length.
+     */
+    error LengthMismatch();
+
+    /**
      * @notice Reverts when the caller is not an allowed message library.
      */
     error OnlyMessageLib();

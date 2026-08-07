@@ -57,7 +57,7 @@ contract FdcDVNFeeLibTest is Test {
         feeLib = FdcDVNFeeLib(
             address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), _initConfig()))
         );
-        feeLib.setDstConfig(DST_EID, _config());
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(_config()));
         priceFeed.setNativePriceUSD(SRC_NATIVE_USD);
     }
 
@@ -149,8 +149,8 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas changed before the delay");
 
         IFdcDVNFeeLib.DstConfig memory config = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2, minFeeWei: 0});
-        bytes memory setDst = abi.encodeCall(feeLib.setDstConfig, (DST_EID, config));
-        feeLib.setDstConfig(DST_EID, config);
+        bytes memory setDst = abi.encodeCall(feeLib.setDstConfig, (_eids(DST_EID), _dstConfigs(config)));
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(config));
         (uint128 fixedUsdBefore, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdBefore, FIXED_USD, "dst config changed before the delay");
 
@@ -169,7 +169,7 @@ contract FdcDVNFeeLibTest is Test {
         // affordable: you can always stop selling, just not reprice, at once.
         feeLib.setTimelockDuration(1 days);
 
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfig(_eids(DST_EID));
         (uint128 fixedUsdRemoved, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdRemoved, 0, "removeDstConfig was delayed");
     }
@@ -203,7 +203,7 @@ contract FdcDVNFeeLibTest is Test {
 
         vm.expectEmit(true, true, true, true);
         emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
-        feeLib.setDstConfig(DST_EID, config);
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(config));
 
         (uint128 fixedUsdSet, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdSet, FIXED_USD);
@@ -213,14 +213,14 @@ contract FdcDVNFeeLibTest is Test {
         IFdcDVNFeeLib.DstConfig memory config = _config();
 
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(0, config);
+        feeLib.setDstConfig(_eids(0), _dstConfigs(config));
 
         // A zero fixedUsd would quote at bare modelled gas cost, and is also
         // how an unconfigured destination is detected.
         config = _config();
         config.fixedUsd = 0;
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(DST_EID, config);
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(config));
     }
 
     function testSetDstConfigRevertNonOwner() public {
@@ -228,13 +228,13 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        feeLib.setDstConfig(DST_EID, _config());
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(_config()));
     }
 
     function testRemoveDstConfigDeletes() public {
         vm.expectEmit(true, true, true, true);
         emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfig(_eids(DST_EID));
 
         (uint128 fixedUsdDeleted, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdDeleted, 0, "config not deleted");
@@ -249,7 +249,7 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
         );
-        feeLib.removeDstConfig(1);
+        feeLib.removeDstConfig(_eids(1));
     }
 
     function testRemoveDstConfigRevertNonOwner() public {
@@ -257,7 +257,85 @@ contract FdcDVNFeeLibTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfig(_eids(DST_EID));
+    }
+
+    function testSetDstConfigWritesEveryBatchEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+        IFdcDVNFeeLib.DstConfig[] memory configs = new IFdcDVNFeeLib.DstConfig[](2);
+        configs[0] = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2, minFeeWei: 0});
+        configs[1] = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7});
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigSet(eids[0], configs[0]);
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigSet(eids[1], configs[1]);
+        feeLib.setDstConfig(eids, configs);
+
+        (uint128 upserted, ) = feeLib.dstConfigs(DST_EID);
+        (, uint128 floor) = feeLib.dstConfigs(40999);
+        assertEq(upserted, FIXED_USD * 2, "first entry not upserted");
+        assertEq(floor, 7, "second entry not written");
+        assertEq(feeLib.getConfiguredDstEids().length, 2, "both eids must be tracked");
+    }
+
+    function testSetDstConfigRevertLengthMismatch() public {
+        uint32[] memory twoEids = new uint32[](2);
+        twoEids[0] = DST_EID;
+        twoEids[1] = 40999;
+        IFdcDVNFeeLib.DstConfig[] memory twoConfigs = new IFdcDVNFeeLib.DstConfig[](2);
+        twoConfigs[0] = _config();
+        twoConfigs[1] = _config();
+
+        vm.expectRevert(IFdcDVNFeeLib.LengthMismatch.selector);
+        feeLib.setDstConfig(twoEids, _dstConfigs(_config()));
+
+        // The surplus direction is the one only a length check catches: the
+        // loop is bounded by the eids, so an extra config would be dropped.
+        vm.expectRevert(IFdcDVNFeeLib.LengthMismatch.selector);
+        feeLib.setDstConfig(_eids(DST_EID), twoConfigs);
+    }
+
+    function testSetDstConfigRevertsWholeBatchOnOneBadEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = 40999;
+        eids[1] = DST_EID;
+        IFdcDVNFeeLib.DstConfig[] memory configs = new IFdcDVNFeeLib.DstConfig[](2);
+        configs[0] = _config();
+        configs[1] = IFdcDVNFeeLib.DstConfig({fixedUsd: 0, minFeeWei: 0});
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfig(eids, configs);
+
+        (uint128 fixedUsd, ) = feeLib.dstConfigs(40999);
+        assertEq(fixedUsd, 0, "the valid entry must not survive the revert");
+    }
+
+    function testRemoveDstConfigDeletesEveryBatchEntry() public {
+        feeLib.setDstConfig(_eids(40999), _dstConfigs(_config()));
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+
+        feeLib.removeDstConfig(eids);
+
+        assertEq(feeLib.getConfiguredDstEids().length, 0, "both eids must be gone");
+    }
+
+    function testRemoveDstConfigRevertsWholeBatchOnUnpriced() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(40999))
+        );
+        feeLib.removeDstConfig(eids);
+
+        (uint128 fixedUsd, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsd, FIXED_USD, "the removable entry must survive the revert");
     }
 
     function testConfiguredDstEidsMirrorTheConfigs() public {
@@ -268,12 +346,12 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(eids.length, 1, "setUp configures exactly one destination");
         assertEq(eids[0], DST_EID, "the configured eid is missing");
 
-        feeLib.setDstConfig(DST_EID, _config());
-        feeLib.setDstConfig(40999, _config());
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(_config()));
+        feeLib.setDstConfig(_eids(40999), _dstConfigs(_config()));
         eids = feeLib.getConfiguredDstEids();
         assertEq(eids.length, 2, "upsert duplicated, or the add was missed");
 
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfig(_eids(DST_EID));
         eids = feeLib.getConfiguredDstEids();
         assertEq(eids.length, 1, "remove did not shrink the set");
         assertEq(eids[0], 40999, "the wrong eid was removed");
@@ -315,7 +393,10 @@ contract FdcDVNFeeLibTest is Test {
         uint256 usdTerm = computed - gasLegs;
 
         uint128 floor = 1000e18;
-        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: floor}));
+        feeLib.setDstConfig(
+            _eids(DST_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: floor}))
+        );
         assertEq(
             feeLib.getFee(DST_EID, 2, address(0), ""),
             floor + usdTerm,
@@ -323,12 +404,15 @@ contract FdcDVNFeeLibTest is Test {
         );
 
         // A floor below the gas legs changes nothing.
-        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 1}));
+        feeLib.setDstConfig(_eids(DST_EID), _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 1})));
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), computed, "a floor below the gas legs must not bind");
     }
 
     function testSetDstConfigStoresTheFloor() public {
-        feeLib.setDstConfig(DST_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7e18}));
+        feeLib.setDstConfig(
+            _eids(DST_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7e18}))
+        );
         (uint128 fixedUsd, uint128 minFeeWei) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsd, FIXED_USD, "fixedUsd lost beside the floor");
         assertEq(minFeeWei, 7e18, "the floor was not stored");
@@ -462,7 +546,7 @@ contract FdcDVNFeeLibTest is Test {
         // The home chain's canonical Relay already holds the FDC root, so there
         // is no mirror to push to and nothing to charge for.
         priceFeed.setPrice(HOME_EID, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
-        feeLib.setDstConfig(HOME_EID, _config());
+        feeLib.setDstConfig(_eids(HOME_EID), _dstConfigs(_config()));
 
         assertEq(
             feeLib.getFee(HOME_EID, 2, address(0), ""),
@@ -484,7 +568,7 @@ contract FdcDVNFeeLibTest is Test {
         // not on the destination being a Flare-family chain.
         uint32 flareMainnetEid = 30295;
         priceFeed.setPrice(flareMainnetEid, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
-        feeLib.setDstConfig(flareMainnetEid, _config());
+        feeLib.setDstConfig(_eids(flareMainnetEid), _dstConfigs(_config()));
 
         assertEq(
             feeLib.getFee(flareMainnetEid, 2, address(0), ""),
@@ -503,7 +587,7 @@ contract FdcDVNFeeLibTest is Test {
         FdcDVNFeeLib lib = FdcDVNFeeLib(
             address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), config))
         );
-        lib.setDstConfig(DST_EID, _config());
+        lib.setDstConfig(_eids(DST_EID), _dstConfigs(_config()));
 
         assertEq(
             lib.getFee(DST_EID, 2, address(0), ""),
@@ -552,7 +636,7 @@ contract FdcDVNFeeLibTest is Test {
         // On the home branch the root-relay leg is skipped, so the verify guard
         // is the only gas guard on the path.
         uint32 flareEid = HOME_EID;
-        feeLib.setDstConfig(flareEid, _config());
+        feeLib.setDstConfig(_eids(flareEid), _dstConfigs(_config()));
         // No PriceFeed entry for this eid at all: gasPriceInUnit defaults to 0.
         vm.expectRevert(
             abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, flareEid)
@@ -672,6 +756,19 @@ contract FdcDVNFeeLibTest is Test {
             IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 0});
     }
 
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) internal pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _dstConfigs(
+        IFdcDVNFeeLib.DstConfig memory _cfg
+    ) internal pure returns (IFdcDVNFeeLib.DstConfig[] memory cfgs) {
+        cfgs = new IFdcDVNFeeLib.DstConfig[](1);
+        cfgs[0] = _cfg;
+    }
+
     // A fresh proxy with the default wiring but custom native decimals.
     function _freshLib(uint8 _decimals) internal returns (FdcDVNFeeLib) {
         IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
@@ -679,7 +776,7 @@ contract FdcDVNFeeLibTest is Test {
         FdcDVNFeeLib lib = FdcDVNFeeLib(
             address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), config))
         );
-        lib.setDstConfig(DST_EID, _config());
+        lib.setDstConfig(_eids(DST_EID), _dstConfigs(_config()));
         return lib;
     }
 

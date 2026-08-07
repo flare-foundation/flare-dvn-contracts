@@ -81,7 +81,10 @@ contract SequentialStorageLayoutTest is Test {
 
         // configuredDstEids (EnumerableSet.UintSet) is two slots: the values
         // array then its position mapping. An entry pins both.
-        FdcDVNFeeLib(proxy).setDstConfig(HOME_EID, IFdcDVNFeeLib.DstConfig({fixedUsd: 1, minFeeWei: 2}));
+        FdcDVNFeeLib(proxy).setDstConfig(
+            _eids(HOME_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: 1, minFeeWei: 2}))
+        );
         assertEq(_load(proxy, 3), 1, "configuredDstEids values length: slot 3");
         assertEq(
             _load(proxy, uint256(keccak256(abi.encode(uint256(3))))),
@@ -122,12 +125,14 @@ contract SequentialStorageLayoutTest is Test {
         // declaration produces. Left empty, slots 2-5 read zero under any
         // declaration order and no assertion over them can tell orders apart.
         dvn.addSourceConfig(
-            SRC_EID,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
-                requiredConfirmations: REQ_CONFS
-            })
+            _eids(SRC_EID),
+            _sourceConfigs(
+                IFdcVerifierDVN.SourceConfig({
+                    fdcSourceId: SOURCE_ID,
+                    sourceEndpointV2: SOURCE_ENDPOINT,
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
         );
         address proxy = address(dvn);
 
@@ -191,6 +196,26 @@ contract SequentialStorageLayoutTest is Test {
 
     function _load(address _proxy, uint256 _slot) private view returns (uint256) {
         return uint256(vm.load(_proxy, bytes32(_slot)));
+    }
+
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) private pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _sourceConfigs(
+        IFdcVerifierDVN.SourceConfig memory _cfg
+    ) private pure returns (IFdcVerifierDVN.SourceConfig[] memory cfgs) {
+        cfgs = new IFdcVerifierDVN.SourceConfig[](1);
+        cfgs[0] = _cfg;
+    }
+
+    function _dstConfigs(
+        IFdcDVNFeeLib.DstConfig memory _cfg
+    ) private pure returns (IFdcDVNFeeLib.DstConfig[] memory cfgs) {
+        cfgs = new IFdcDVNFeeLib.DstConfig[](1);
+        cfgs[0] = _cfg;
     }
 
     /// @dev Extracts `_bytes` bytes at byte `_offset` of a packed slot.

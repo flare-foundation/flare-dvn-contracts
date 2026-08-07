@@ -276,29 +276,32 @@ contract DeployDvnStack is Script {
         if (address(deployedFeeLib) == address(0)) {
             return;
         }
-        for (uint256 i = 0; _dstConfigExists(_config, i); i++) {
+        // The setter takes the whole batch, so size the arrays first.
+        uint256 count = 0;
+        while (_dstConfigExists(_config, count)) {
+            count++;
+        }
+        uint32[] memory dstEids = new uint32[](count);
+        IFdcDVNFeeLib.DstConfig[] memory dstConfigs = new IFdcDVNFeeLib.DstConfig[](count);
+        for (uint256 i = 0; i < count; i++) {
             string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
             uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
             // setDstConfig is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
-                uint32 prior = _toUint32(
-                    vm.parseJsonUint(_config, string.concat(".dstConfigs[", vm.toString(j), "].dstEid"))
-                );
-                require(prior != dstEid, "duplicate dstEid in dstConfigs");
+                require(dstEids[j] != dstEid, "duplicate dstEid in dstConfigs");
             }
             console2.log(string.concat("Setting dst config for dstEid ", vm.toString(dstEid), "..."));
+            dstEids[i] = dstEid;
             // Required, not defaulted: a floorless destination must say so
             // with an explicit zero, so the omission is a decision rather
             // than an accident the quote path cannot detect.
-            deployedFeeLib.setDstConfig(
-                dstEid,
-                IFdcDVNFeeLib.DstConfig({
-                    fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd"))),
-                    minFeeWei: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".minFeeWei")))
-                })
-            );
+            dstConfigs[i] = IFdcDVNFeeLib.DstConfig({
+                fixedUsd: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".fixedUsd"))),
+                minFeeWei: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".minFeeWei")))
+            });
         }
+        deployedFeeLib.setDstConfig(dstEids, dstConfigs);
     }
 
     // 3. Deploy and initialize the DVN proxy with deployer ownership and
@@ -362,21 +365,9 @@ contract DeployDvnStack is Script {
         internal
     {
         address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
+        // The setter takes the whole batch, so size the arrays first.
         uint256 sourceCount = 0;
-        for (uint256 i = 0; _sourceExists(_config, i); i++) {
-            string memory path = string.concat(".sources[", vm.toString(i), "]");
-            uint16 requiredConfirmations = _toUint16(
-                vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
-            );
-            IFdcVerifierDVN.SourceConfig memory sourceConfig = IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
-                sourceEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".sourceEndpointV2")),
-                requiredConfirmations: requiredConfirmations
-            });
-            uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
-            console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEid), "..."));
-            deployedDvn.addSourceConfig(srcEid, sourceConfig);
-            _checkDefaultUlnConfirmations(receiveUln302, srcEid, sourceConfig.requiredConfirmations);
+        while (_sourceExists(_config, sourceCount)) {
             sourceCount++;
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
@@ -384,7 +375,25 @@ contract DeployDvnStack is Script {
         // deploy that adds sources later via addSourceConfig.
         if (sourceCount == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
+            return;
         }
+        uint32[] memory srcEids = new uint32[](sourceCount);
+        IFdcVerifierDVN.SourceConfig[] memory sourceConfigs = new IFdcVerifierDVN.SourceConfig[](sourceCount);
+        for (uint256 i = 0; i < sourceCount; i++) {
+            string memory path = string.concat(".sources[", vm.toString(i), "]");
+            uint16 requiredConfirmations = _toUint16(
+                vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
+            );
+            sourceConfigs[i] = IFdcVerifierDVN.SourceConfig({
+                fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
+                sourceEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".sourceEndpointV2")),
+                requiredConfirmations: requiredConfirmations
+            });
+            srcEids[i] = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
+            console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEids[i]), "..."));
+            _checkDefaultUlnConfirmations(receiveUln302, srcEids[i], requiredConfirmations);
+        }
+        deployedDvn.addSourceConfig(srcEids, sourceConfigs);
     }
 
     // 5. Grant pause roles before enabling the timelock or handing over

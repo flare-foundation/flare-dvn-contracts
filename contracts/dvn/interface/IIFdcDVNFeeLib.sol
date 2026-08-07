@@ -63,27 +63,31 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
         external;
 
     /**
-     * @notice Sets (or updates) the pricing config for a destination chain.
-     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @notice Sets (or updates) the pricing config for one or more
+     *         destination chains. All-or-nothing: one bad entry reverts the
+     *         batch.
+     * @param _dstEids LayerZero endpoint ids of the destination chains.
      * @dev Owner-timelocked: a mistyped `fixedUsd` mis-prices the route while
      *      every gate still passes.
-     * @param _config The configuration. `fixedUsd` must be nonzero: it is the
-     *        only margin over modelled gas cost, and its presence is what
-     *        marks the destination as configured.
+     * @param _configs The configurations, positionally matching `_dstEids`.
+     *        Each `fixedUsd` must be nonzero: it is the only margin over
+     *        modelled gas cost, and its presence is what marks the
+     *        destination as configured.
      */
     function setDstConfig(
-        uint32 _dstEid,
-        DstConfig calldata _config
+        uint32[] calldata _dstEids,
+        DstConfig[] calldata _configs
     )
         external;
 
     /**
-     * @notice Removes a destination's pricing config; quotes for it revert
-     *         afterwards.
-     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @notice Removes the pricing config of one or more destinations; quotes
+     *         for them revert afterwards. All-or-nothing: an unpriced entry
+     *         reverts the batch.
+     * @param _dstEids LayerZero endpoint ids of the destination chains.
      */
     function removeDstConfig(
-        uint32 _dstEid
+        uint32[] calldata _dstEids
     )
         external;
 

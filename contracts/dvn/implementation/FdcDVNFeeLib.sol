@@ -86,33 +86,42 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
 
     /// @inheritdoc IIFdcDVNFeeLib
     function setDstConfig(
-        uint32 _dstEid,
-        DstConfig calldata _config
+        uint32[] calldata _dstEids,
+        DstConfig[] calldata _configs
     )
         external
         onlyOwnerWithTimelock
     {
-        // Nonzero fixedUsd marks the destination configured, and is the only
-        // margin over modelled cost.
-        require(_dstEid != 0 && _config.fixedUsd != 0, InvalidConfig());
-        dstConfigs[_dstEid] = _config;
-        // An upsert: false here just means already tracked.
-        configuredDstEids.add(_dstEid);
-        emit DstConfigSet(_dstEid, _config);
+        require(_dstEids.length == _configs.length, LengthMismatch());
+
+        for (uint256 i = 0; i < _dstEids.length; i++) {
+            uint32 dstEid = _dstEids[i];
+            DstConfig calldata config = _configs[i];
+            // Nonzero fixedUsd marks the destination configured, and is the only
+            // margin over modelled cost.
+            require(dstEid != 0 && config.fixedUsd != 0, InvalidConfig());
+            dstConfigs[dstEid] = config;
+            // An upsert: false here just means already tracked.
+            configuredDstEids.add(dstEid);
+            emit DstConfigSet(dstEid, config);
+        }
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
     function removeDstConfig(
-        uint32 _dstEid
+        uint32[] calldata _dstEids
     )
         external
         onlyOwner
     {
-        require(dstConfigs[_dstEid].fixedUsd != 0, UnknownDestination(_dstEid));
-        delete dstConfigs[_dstEid];
-        // Always present: the require above proves it.
-        configuredDstEids.remove(_dstEid);
-        emit DstConfigRemoved(_dstEid);
+        for (uint256 i = 0; i < _dstEids.length; i++) {
+            uint32 dstEid = _dstEids[i];
+            require(dstConfigs[dstEid].fixedUsd != 0, UnknownDestination(dstEid));
+            delete dstConfigs[dstEid];
+            // Always present: the require above proves it.
+            configuredDstEids.remove(dstEid);
+            emit DstConfigRemoved(dstEid);
+        }
     }
 
     /// @inheritdoc IFdcDVNFeeLib

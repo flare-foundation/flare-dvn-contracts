@@ -81,12 +81,14 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             )
         );
         dvn.addSourceConfig(
-            SRC_EID,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
-                requiredConfirmations: REQ_CONFS
-            })
+            _eids(SRC_EID),
+            _sourceConfigs(
+                IFdcVerifierDVN.SourceConfig({
+                    fdcSourceId: SOURCE_ID,
+                    sourceEndpointV2: SOURCE_ENDPOINT,
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
         );
 
         // Wire the real LayerZero stack: register the receive library, make it
@@ -212,12 +214,14 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             )
         );
         measured.addSourceConfig(
-            SRC_EID,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
-                requiredConfirmations: REQ_CONFS
-            })
+            _eids(SRC_EID),
+            _sourceConfigs(
+                IFdcVerifierDVN.SourceConfig({
+                    fdcSourceId: SOURCE_ID,
+                    sourceEndpointV2: SOURCE_ENDPOINT,
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
         );
         // ReceiveUln302.verify has no caller gate and keys votes by msg.sender, so
         // this DVN needs no ULN config of its own to record one.
@@ -359,7 +363,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // commits afterwards — response must also rotate the OApps'
         // receive-ULN config.
         dvn.verifyPacket(_validProof());
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSourceConfig(_eids(SRC_EID));
 
         uln.commitVerification(_defaultHeader(), _payloadHash());
         assertEq(
@@ -462,6 +466,19 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
     function _message() internal pure returns (bytes memory) {
         return bytes("hello over fdc");
+    }
+
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) internal pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _sourceConfigs(
+        IFdcVerifierDVN.SourceConfig memory _cfg
+    ) internal pure returns (IFdcVerifierDVN.SourceConfig[] memory cfgs) {
+        cfgs = new IFdcVerifierDVN.SourceConfig[](1);
+        cfgs[0] = _cfg;
     }
 
     function _defaultHeader() internal view returns (bytes memory) {
