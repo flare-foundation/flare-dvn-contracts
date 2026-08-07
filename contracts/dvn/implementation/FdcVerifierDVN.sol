@@ -226,10 +226,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     {
         for (uint256 i = 0; i < _srcEids.length; i++) {
             uint32 srcEid = _srcEids[i];
-            require(sourceConfigs[srcEid].fdcSourceId != bytes32(0), SourceNotConfigured(srcEid));
+            // remove() returns false for an eid that was never configured.
+            require(configuredSrcEids.remove(srcEid), SourceNotConfigured(srcEid));
             delete sourceConfigs[srcEid];
-            // Always present: the require above proves it.
-            configuredSrcEids.remove(srcEid);
             emit SourceConfigRemoved(srcEid);
         }
     }

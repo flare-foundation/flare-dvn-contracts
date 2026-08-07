@@ -116,10 +116,9 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     {
         for (uint256 i = 0; i < _dstEids.length; i++) {
             uint32 dstEid = _dstEids[i];
-            require(dstConfigs[dstEid].fixedUsd != 0, UnknownDestination(dstEid));
+            // remove() returns false for an eid that was never priced.
+            require(configuredDstEids.remove(dstEid), UnknownDestination(dstEid));
             delete dstConfigs[dstEid];
-            // Always present: the require above proves it.
-            configuredDstEids.remove(dstEid);
             emit DstConfigRemoved(dstEid);
         }
     }
