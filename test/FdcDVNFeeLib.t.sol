@@ -154,14 +154,22 @@ contract FdcDVNFeeLibTest is Test {
         (uint128 fixedUsdBefore, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdBefore, FIXED_USD, "dst config changed before the delay");
 
+        // Both directions: a new feed points pricing at an unverified contract,
+        // and clearing one is no longer an incident lever either.
+        bytes memory setFeed = abi.encodeCall(feeLib.setPriceFeed, (address(0xFEED)));
+        feeLib.setPriceFeed(address(0xFEED));
+        assertEq(feeLib.priceFeed(), address(priceFeed), "price feed changed before the delay");
+
         vm.warp(start + 1 days);
         feeLib.executeTimelockedCall(setGas);
         feeLib.executeTimelockedCall(setRoot);
         feeLib.executeTimelockedCall(setDst);
+        feeLib.executeTimelockedCall(setFeed);
         assertEq(feeLib.verifyGasUnits(), 1, "verify gas not applied after the delay");
         assertEq(feeLib.rootRelayGasUnits(), 3, "root relay gas not applied after the delay");
         (uint128 fixedUsdAfter, ) = feeLib.dstConfigs(DST_EID);
         assertEq(fixedUsdAfter, FIXED_USD * 2, "dst config not applied after the delay");
+        assertEq(feeLib.priceFeed(), address(0xFEED), "price feed not applied after the delay");
     }
 
     function testRemoveDstConfigStaysImmediateWhileTheTimelockIsArmed() public {

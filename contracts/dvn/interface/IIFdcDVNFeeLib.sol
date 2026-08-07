@@ -95,6 +95,11 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      * @notice Sets the LayerZero PriceFeed the gas term is quoted from; zero
      *         clears it and disables quoting (fail closed).
      * @param _priceFeed The PriceFeed address on this chain.
+     * @dev Owner-timelocked in both directions: installing a feed points
+     *      pricing at a contract this repo cannot verify, and clearing one is
+     *      therefore not an immediate lever either. The immediate send-side
+     *      stops are `removeDstConfig` per route and `removeMessageLibs`
+     *      across the chain.
      */
     function setPriceFeed(
         address _priceFeed

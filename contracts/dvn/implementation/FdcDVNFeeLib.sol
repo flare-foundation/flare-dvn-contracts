@@ -141,7 +141,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         address _priceFeed
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setPriceFeed(_priceFeed);
     }
