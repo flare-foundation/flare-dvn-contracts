@@ -21,7 +21,7 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  *         both roles: it proves source `PacketSent` logs against the local
  *         Relay, submits votes to `ReceiveUln302`, and implements send-side
  *         job quoting and assignment.
- * @dev UUPS proxy. Source additions and upgrades use the owner-timelock
+ * @dev UUPS proxy. Source config changes and upgrades use the owner-timelock
  *      path; source removal and the role-gated pause are immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
  *      rotate affected OApps' receive config (AGENTS.md).
@@ -192,7 +192,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function addSourceConfig(
+    function setSourceConfig(
         uint32[] calldata _srcEids,
         SourceConfig[] calldata _configs
     )
@@ -208,12 +208,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             require(config.fdcSourceId != bytes32(0), InvalidSourceConfig());
             require(config.sourceEndpointV2 != address(0), ZeroAddress());
             require(config.requiredConfirmations > 0, InvalidConfirmations());
-            // Also catches a duplicate within the batch, on its second pass.
-            require(sourceConfigs[srcEid].fdcSourceId == bytes32(0), SourceAlreadyConfigured(srcEid));
             sourceConfigs[srcEid] = config;
-            // Always new: the already-configured require above proves it.
+            // An upsert: false here just means already tracked.
             configuredSrcEids.add(srcEid);
-            emit SourceConfigAdded(srcEid, config);
+            emit SourceConfigSet(srcEid, config);
         }
     }
 
@@ -307,7 +305,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256[] memory values = configuredSrcEids.values();
         _srcEids = new uint32[](values.length);
         for (uint256 i = 0; i < values.length; i++) {
-            // Values only ever enter through addSourceConfig's uint32 parameter.
+            // Values only ever enter through setSourceConfig's uint32 parameter.
             _srcEids[i] = uint32(values[i]);
         }
     }

@@ -124,7 +124,7 @@ contract SequentialStorageLayoutTest is Test {
         // Every slot from 2 up must be reachable through a value only its own
         // declaration produces. Left empty, slots 2-5 read zero under any
         // declaration order and no assertion over them can tell orders apart.
-        dvn.addSourceConfig(
+        dvn.setSourceConfig(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({

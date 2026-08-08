@@ -389,11 +389,17 @@ contract DeployDvnStack is Script {
                 sourceEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".sourceEndpointV2")),
                 requiredConfirmations: requiredConfirmations
             });
-            srcEids[i] = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
-            console2.log(string.concat("Adding source config for srcEid ", vm.toString(srcEids[i]), "..."));
-            _checkDefaultUlnConfirmations(receiveUln302, srcEids[i], requiredConfirmations);
+            uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
+            // setSourceConfig is an upsert, so a duplicated eid would silently
+            // overwrite an earlier entry; reject it.
+            for (uint256 j = 0; j < i; j++) {
+                require(srcEids[j] != srcEid, "duplicate srcEid in sources");
+            }
+            srcEids[i] = srcEid;
+            console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEid), "..."));
+            _checkDefaultUlnConfirmations(receiveUln302, srcEid, requiredConfirmations);
         }
-        deployedDvn.addSourceConfig(srcEids, sourceConfigs);
+        deployedDvn.setSourceConfig(srcEids, sourceConfigs);
     }
 
     // 5. Grant pause roles before enabling the timelock or handing over

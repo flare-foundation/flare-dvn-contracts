@@ -58,11 +58,12 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when a source chain's verification config is added.
+     * @notice Emitted when a source chain's verification config is set or
+     *         updated.
      * @param srcEid LayerZero endpoint id of the source chain.
-     * @param config The added configuration.
+     * @param config The configuration now in force.
      */
-    event SourceConfigAdded(
+    event SourceConfigSet(
         uint32 indexed srcEid,
         SourceConfig config
     );
@@ -213,14 +214,6 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param srcEid The source endpoint id.
      */
     error SourceNotConfigured(
-        uint32 srcEid
-    );
-
-    /**
-     * @notice Reverts when adding a config for an already-configured source.
-     * @param srcEid The source endpoint id.
-     */
-    error SourceAlreadyConfigured(
         uint32 srcEid
     );
 

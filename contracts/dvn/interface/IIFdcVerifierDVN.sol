@@ -38,17 +38,20 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         external;
 
     /**
-     * @notice Adds the verification config for one or more source chains.
-     *         Reverts if a source is already configured; to update, remove it
-     *         first. All-or-nothing: one bad entry reverts the batch.
+     * @notice Sets (or updates) the verification config of one or more source
+     *         chains. An upsert, so a source's confirmations floor, FDC source
+     *         id or expected endpoint can be corrected in place, without the
+     *         verification gap a remove-then-add would open. All-or-nothing:
+     *         one bad entry reverts the batch, and a repeated eid within one
+     *         batch leaves the last entry in force.
      * @param _srcEids LayerZero endpoint ids of the source chains.
      * @param _configs The configurations, positionally matching `_srcEids`.
-     * @dev Owner-timelocked because adding a source can weaken verification;
-     *      with a nonzero duration, anyone may execute the queued call after
-     *      the delay. Batching makes one queued call cover a whole mesh
-     *      onboarding instead of one per source.
+     * @dev Owner-timelocked because admitting or redefining a source can
+     *      weaken verification; with a nonzero duration, anyone may execute
+     *      the queued call after the delay. Batching makes one queued call
+     *      cover a whole mesh onboarding instead of one per source.
      */
-    function addSourceConfig(
+    function setSourceConfig(
         uint32[] calldata _srcEids,
         SourceConfig[] calldata _configs
     )

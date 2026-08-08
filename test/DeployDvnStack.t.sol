@@ -881,6 +881,25 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
 
+    function testDuplicateSrcEidReverts() public {
+        MockRelay relay = _relayForStack();
+        // setSourceConfig is an upsert, so nothing on-chain rejects a repeated
+        // srcEid; the script is the only place a duplicated source is caught.
+        string memory source = string.concat(
+            "{\"srcEid\":40161,",
+            "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
+            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"requiredConfirmations\":2}"
+        );
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"sources\":[", source, "]"),
+            string.concat("\"sources\":[", source, ",", source, "]")
+        );
+        vm.expectRevert(bytes("duplicate srcEid in sources"));
+        harness.runWith(json, address(harness));
+    }
+
     function testZeroOwnerRevertsBeforeAnythingIsDeployed() public {
         // A zero owner makes _handOver skip transferOwnership, so the handover
         // never happens and the deployer keeps immediate control. The

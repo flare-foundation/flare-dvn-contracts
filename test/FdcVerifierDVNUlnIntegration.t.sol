@@ -80,7 +80,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        dvn.addSourceConfig(
+        dvn.setSourceConfig(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({
@@ -213,7 +213,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        measured.addSourceConfig(
+        measured.setSourceConfig(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({
