@@ -82,11 +82,11 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external
         initializer
     {
-        require(_relay != address(0) && _receiveUln302 != address(0), ZeroAddress());
+        require(_relay != address(0), ZeroAddress());
         require(_localEid != 0, InvalidEid());
         __Ownable_init(_initialOwner);
         relay = IRelay(_relay);
-        receiveUln302 = _receiveUln302;
+        _setReceiveUln302(_receiveUln302);
         localEid = _localEid;
         _setFeeLib(_feeLib);
         _addMessageLibs(_messageLibs);
@@ -265,6 +265,16 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IIFdcVerifierDVN
+    function setReceiveUln302(
+        address _receiveUln302
+    )
+        external
+        onlyOwnerWithTimelock
+    {
+        _setReceiveUln302(_receiveUln302);
+    }
+
+    /// @inheritdoc IIFdcVerifierDVN
     function withdrawFee(
         address _lib,
         address _to,
@@ -416,6 +426,16 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(_feeLib != address(0), ZeroAddress());
         feeLib = IFdcDVNFeeLib(_feeLib);
         emit FeeLibSet(_feeLib);
+    }
+
+    function _setReceiveUln302(
+        address _receiveUln302
+    )
+        internal
+    {
+        require(_receiveUln302 != address(0), ZeroAddress());
+        receiveUln302 = _receiveUln302;
+        emit ReceiveUln302Set(_receiveUln302);
     }
 
     function _addMessageLibs(

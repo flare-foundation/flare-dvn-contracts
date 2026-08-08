@@ -645,6 +645,44 @@ contract FdcVerifierDVNTest is Test {
         dvn.setFeeLib(address(0xF33));
     }
 
+    function testSetReceiveUln302StoresAndEmits() public {
+        MockReceiveUln302 newUln = new MockReceiveUln302();
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.ReceiveUln302Set(address(newUln));
+        dvn.setReceiveUln302(address(newUln));
+        assertEq(dvn.receiveUln302(), address(newUln));
+    }
+
+    function testSetReceiveUln302RejectsZero() public {
+        // A zero would make every verifyPacket revert with no way back except
+        // an upgrade, so the migration setter cannot clear the library.
+        address before = dvn.receiveUln302();
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        dvn.setReceiveUln302(address(0));
+        assertEq(dvn.receiveUln302(), before, "the previous receive library must survive");
+    }
+
+    function testSetReceiveUln302RevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.setReceiveUln302(address(0xF33));
+    }
+
+    function testVerifyPacketVotesIntoTheNewReceiveUln302() public {
+        // A LayerZero receive-library migration: votes must follow the switch,
+        // and the ones already cast stay behind in the old library.
+        MockReceiveUln302 newUln = new MockReceiveUln302();
+        dvn.setReceiveUln302(address(newUln));
+
+        dvn.verifyPacket(_validProof());
+
+        assertEq(newUln.callCount(), 1, "the vote did not follow the switch");
+        assertEq(uln.callCount(), 0, "the old library must not be voted into");
+    }
+
     function testGetFeeDelegatesToFeeLib() public {
         dvn.setFeeLib(address(new MockFeeLib()));
 
@@ -1166,6 +1204,21 @@ contract FdcVerifierDVNTest is Test {
         vm.warp(start + TIMELOCK);
         dvn.executeTimelockedCall(encodedCall);
         assertTrue(dvn.isMessageLib(lib), "library not allowed after the delay");
+    }
+
+    function testSetReceiveUln302IsTimelocked() public {
+        address newUln = address(new MockReceiveUln302());
+        address before = dvn.receiveUln302();
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.setReceiveUln302, (newUln));
+        dvn.setReceiveUln302(newUln);
+        assertEq(dvn.receiveUln302(), before, "receive library replaced before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(dvn.receiveUln302(), newUln, "receive library not replaced after the delay");
     }
 
     function testSetFeeLibIsTimelocked() public {

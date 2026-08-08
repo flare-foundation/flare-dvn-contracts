@@ -114,6 +114,15 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Emitted when the `ReceiveUln302` this DVN votes through is set
+     *         or replaced.
+     * @param receiveUln302 The new receive library; never zero.
+     */
+    event ReceiveUln302Set(
+        address receiveUln302
+    );
+
+    /**
      * @notice Reverts when the Relay returns false for the FDC proof. The
      *         canonical Relay instead reverts internally on an invalid Merkle
      *         proof, so that revert bubbles rather than surfacing as this error.

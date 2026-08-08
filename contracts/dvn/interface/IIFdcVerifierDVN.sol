@@ -121,4 +121,20 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         address _feeLib
     )
         external;
+
+    /**
+     * @notice Replaces the `ReceiveUln302` this DVN votes through, for a
+     *         LayerZero receive-library migration. It cannot be cleared: a
+     *         zero would make every `verifyPacket` revert.
+     * @dev Owner-timelocked: it moves where every future vote lands.
+     *      Votes already written stay in the old library and are not
+     *      migrated, so a packet verified but not yet committed needs a fresh
+     *      `verifyPacket` after the switch. Check the route still resolves to
+     *      the new library, as current or unexpired grace, before switching.
+     * @param _receiveUln302 The new receive library address; zero reverts.
+     */
+    function setReceiveUln302(
+        address _receiveUln302
+    )
+        external;
 }
