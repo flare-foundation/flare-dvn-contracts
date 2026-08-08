@@ -475,10 +475,10 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     }
 
     function _sourceConfigs(
-        IFdcVerifierDVN.SourceConfig memory _cfg
-    ) internal pure returns (IFdcVerifierDVN.SourceConfig[] memory cfgs) {
-        cfgs = new IFdcVerifierDVN.SourceConfig[](1);
-        cfgs[0] = _cfg;
+        IFdcVerifierDVN.SourceConfig memory _config
+    ) internal pure returns (IFdcVerifierDVN.SourceConfig[] memory configs) {
+        configs = new IFdcVerifierDVN.SourceConfig[](1);
+        configs[0] = _config;
     }
 
     function _defaultHeader() internal view returns (bytes memory) {

@@ -205,17 +205,17 @@ contract SequentialStorageLayoutTest is Test {
     }
 
     function _sourceConfigs(
-        IFdcVerifierDVN.SourceConfig memory _cfg
-    ) private pure returns (IFdcVerifierDVN.SourceConfig[] memory cfgs) {
-        cfgs = new IFdcVerifierDVN.SourceConfig[](1);
-        cfgs[0] = _cfg;
+        IFdcVerifierDVN.SourceConfig memory _config
+    ) private pure returns (IFdcVerifierDVN.SourceConfig[] memory configs) {
+        configs = new IFdcVerifierDVN.SourceConfig[](1);
+        configs[0] = _config;
     }
 
     function _dstConfigs(
-        IFdcDVNFeeLib.DstConfig memory _cfg
-    ) private pure returns (IFdcDVNFeeLib.DstConfig[] memory cfgs) {
-        cfgs = new IFdcDVNFeeLib.DstConfig[](1);
-        cfgs[0] = _cfg;
+        IFdcDVNFeeLib.DstConfig memory _dstConfig
+    ) private pure returns (IFdcDVNFeeLib.DstConfig[] memory dstConfigs) {
+        dstConfigs = new IFdcDVNFeeLib.DstConfig[](1);
+        dstConfigs[0] = _dstConfig;
     }
 
     /// @dev Extracts `_bytes` bytes at byte `_offset` of a packed slot.

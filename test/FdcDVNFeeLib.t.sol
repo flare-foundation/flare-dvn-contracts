@@ -282,9 +282,9 @@ contract FdcDVNFeeLibTest is Test {
         emit IFdcDVNFeeLib.DstConfigSet(eids[1], configs[1]);
         feeLib.setDstConfig(eids, configs);
 
-        (uint128 upserted, ) = feeLib.dstConfigs(DST_EID);
+        (uint128 updated, ) = feeLib.dstConfigs(DST_EID);
         (, uint128 floor) = feeLib.dstConfigs(40999);
-        assertEq(upserted, FIXED_USD * 2, "first entry not upserted");
+        assertEq(updated, FIXED_USD * 2, "first entry not updated");
         assertEq(floor, 7, "second entry not written");
         assertEq(feeLib.getConfiguredDstEids().length, 2, "both eids must be tracked");
     }
@@ -771,10 +771,10 @@ contract FdcDVNFeeLibTest is Test {
     }
 
     function _dstConfigs(
-        IFdcDVNFeeLib.DstConfig memory _cfg
-    ) internal pure returns (IFdcDVNFeeLib.DstConfig[] memory cfgs) {
-        cfgs = new IFdcDVNFeeLib.DstConfig[](1);
-        cfgs[0] = _cfg;
+        IFdcDVNFeeLib.DstConfig memory _dstConfig
+    ) internal pure returns (IFdcDVNFeeLib.DstConfig[] memory dstConfigs) {
+        dstConfigs = new IFdcDVNFeeLib.DstConfig[](1);
+        dstConfigs[0] = _dstConfig;
     }
 
     // A fresh proxy with the default wiring but custom native decimals.

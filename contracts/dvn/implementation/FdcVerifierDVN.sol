@@ -166,17 +166,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         }
     }
 
-    /**
-     * @notice Buys a verification job for one outbound packet. Callable only by
-     *         an allowlisted message library, which is what makes the quote
-     *         binding rather than advisory.
-     * @dev Written out rather than inherited: `ILayerZeroDVN` is a vendored
-     *      interface documented with `//` comments, so inheriting its docs
-     *      resolves to nothing and leaves this absent from devdoc and userdoc.
-     * @param _param The job, whose `dstEid` selects the destination priced.
-     * @param _options Must be empty; no option type is supported.
-     * @return _fee Fee in source-chain native wei, from the fee lib.
-     */
+    /// @inheritdoc IFdcVerifierDVN
     function assignJob(
         AssignJobParam calldata _param,
         bytes calldata _options
@@ -330,19 +320,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
     }
 
-    /**
-     * @notice Quotes a verification job without buying it. Permissionless, so
-     *         it is also how an OApp discovers whether a route is served: an
-     *         unpriced destination reverts rather than quoting zero.
-     * @dev NatSpec is written out rather than inherited, for the reason given
-     *      on `assignJob`.
-     * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @param _confirmations Requested source confirmations (unused; the fee
-     *        does not vary with them).
-     * @param _sender The source OApp (unused).
-     * @param _options Must be empty; no option type is supported.
-     * @return _fee Fee in source-chain native wei.
-     */
+    /// @inheritdoc IFdcVerifierDVN
     function getFee(
         uint32 _dstEid,
         uint64 _confirmations,
