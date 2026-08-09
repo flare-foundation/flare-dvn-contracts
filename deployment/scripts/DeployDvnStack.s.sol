@@ -367,7 +367,7 @@ contract DeployDvnStack is Script {
         address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
         // The setter takes the whole batch, so size the arrays first.
         uint256 sourceCount = 0;
-        while (_sourceExists(_config, sourceCount)) {
+        while (_srcConfigExists(_config, sourceCount)) {
             sourceCount++;
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
@@ -380,7 +380,7 @@ contract DeployDvnStack is Script {
         uint32[] memory srcEids = new uint32[](sourceCount);
         IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](sourceCount);
         for (uint256 i = 0; i < sourceCount; i++) {
-            string memory path = string.concat(".sources[", vm.toString(i), "]");
+            string memory path = string.concat(".srcConfigs[", vm.toString(i), "]");
             uint16 requiredConfirmations = _toUint16(
                 vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
             );
@@ -393,7 +393,7 @@ contract DeployDvnStack is Script {
             // setSrcConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
-                require(srcEids[j] != srcEid, "duplicate srcEid in sources");
+                require(srcEids[j] != srcEid, "duplicate srcEid in srcConfigs");
             }
             srcEids[i] = srcEid;
             console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEid), "..."));
@@ -742,7 +742,7 @@ contract DeployDvnStack is Script {
         revert(string.concat("Unsupported chain id: ", vm.toString(chainId)));
     }
 
-    function _sourceExists(
+    function _srcConfigExists(
         string memory _config,
         uint256 _index
     )
@@ -751,7 +751,7 @@ contract DeployDvnStack is Script {
     {
         // Element existence, not a field: a malformed element then fails its
         // own parse loudly instead of silently truncating the loop.
-        return vm.keyExistsJson(_config, string.concat(".sources[", vm.toString(_index), "]"));
+        return vm.keyExistsJson(_config, string.concat(".srcConfigs[", vm.toString(_index), "]"));
     }
 
     function _dstConfigExists(
@@ -761,7 +761,7 @@ contract DeployDvnStack is Script {
         internal view
         returns (bool)
     {
-        // Element existence, not a field (see _sourceExists).
+        // Element existence, not a field (see _srcConfigExists).
         return vm.keyExistsJson(_config, string.concat(".dstConfigs[", vm.toString(_index), "]"));
     }
 

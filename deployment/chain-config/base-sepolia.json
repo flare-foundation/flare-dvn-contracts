@@ -7,7 +7,7 @@
   "pausers": [],
   "unpausers": [],
   "sendLibs": [],
-  "sources": [
+  "srcConfigs": [
     {
       "srcEid": 40161,
       "fdcSourceId": "0x7465737445544800000000000000000000000000000000000000000000000000",

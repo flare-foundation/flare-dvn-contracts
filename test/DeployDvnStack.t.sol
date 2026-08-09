@@ -34,8 +34,8 @@ contract DeployHarness is DeployDvnStack {
         _run(_config, _deployer);
     }
 
-    function sourceExists(string calldata _config, uint256 _index) external view returns (bool) {
-        return _sourceExists(_config, _index);
+    function srcConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
+        return _srcConfigExists(_config, _index);
     }
 
     function dstConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
@@ -223,10 +223,10 @@ contract DeployDvnStackTest is Test {
         // malformed element fails its own field parse loudly instead of
         // silently truncating the loop. Asserted through the production
         // helpers, not the cheatcode.
-        string memory json = "{\"sources\":[{\"srcEid\":1},{\"bad\":2}]}";
-        assertTrue(harness.sourceExists(json, 0));
-        assertTrue(harness.sourceExists(json, 1), "malformed element must still enter the loop");
-        assertFalse(harness.sourceExists(json, 2));
+        string memory json = "{\"srcConfigs\":[{\"srcEid\":1},{\"bad\":2}]}";
+        assertTrue(harness.srcConfigExists(json, 0));
+        assertTrue(harness.srcConfigExists(json, 1), "malformed element must still enter the loop");
+        assertFalse(harness.srcConfigExists(json, 2));
         string memory json2 = "{\"dstConfigs\":[{\"bad\":2}]}";
         assertTrue(harness.dstConfigExists(json2, 0));
         assertFalse(harness.dstConfigExists(json2, 1));
@@ -254,7 +254,7 @@ contract DeployDvnStackTest is Test {
             "\"pausers\":[\"", vm.toString(PAUSER), "\"],",
             "\"unpausers\":[\"", vm.toString(UNPAUSER), "\"],",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[{\"srcEid\":40161,",
+            "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
             "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
@@ -285,7 +285,7 @@ contract DeployDvnStackTest is Test {
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[{\"srcEid\":40161,",
+            "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
             "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
@@ -893,10 +893,10 @@ contract DeployDvnStackTest is Test {
         );
         string memory json = vm.replace(
             _fullConfig(address(relay)),
-            string.concat("\"sources\":[", source, "]"),
-            string.concat("\"sources\":[", source, ",", source, "]")
+            string.concat("\"srcConfigs\":[", source, "]"),
+            string.concat("\"srcConfigs\":[", source, ",", source, "]")
         );
-        vm.expectRevert(bytes("duplicate srcEid in sources"));
+        vm.expectRevert(bytes("duplicate srcEid in srcConfigs"));
         harness.runWith(json, address(harness));
     }
 

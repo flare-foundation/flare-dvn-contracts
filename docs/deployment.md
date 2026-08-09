@@ -50,7 +50,7 @@ parse time rather than defaulting.
 | `keepDeployerAsOwner` | optional bool; declares that the deploying key *is* governance |
 | `pausers`, `unpausers` | optional address arrays; absent or empty both warn |
 | `sendLibs` | optional; send libraries allowed to call `assignJob`. Absent or `[]` means receive-only |
-| `sources[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcEndpointV2`, `requiredConfirmations` (1-65,535) |
+| `srcConfigs[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcEndpointV2`, `requiredConfirmations` (1-65,535) |
 | `feeLib` | **required in practice** — the block may be omitted, but the run then aborts at `feeLib missing` when the DVN is deployed. Receive-only means a fee lib with empty `dstConfigs`, not an absent block |
 | `feeLib.priceFeed` | LayerZero PriceFeed on this chain; onboard it per the runbook before pricing anything through it |
 | `feeLib.srcNativeDecimals` | this chain's native decimals, 1–36 |
@@ -102,7 +102,7 @@ All of these abort before anything is deployed:
   only when the factory is absent and has to be placed; on a chain that
   already has the factory, the post-broadcast verifier is what re-checks
   the keyless address.
-- **A repeated `srcEid` in `sources` or `dstEid` in `dstConfigs`.** Both
+- **A repeated `srcEid` in `srcConfigs` or `dstEid` in `dstConfigs`.** Both
   setters upsert, so a duplicate would silently leave the last entry in
   force rather than failing.
 - **Contradictory config**, such as allowlisting a send library while

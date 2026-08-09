@@ -9,7 +9,7 @@
   "sendLibs": [
     "0xcc1ae8Cf5D3904Cef3360A9532B477529b177cCE"
   ],
-  "sources": [
+  "srcConfigs": [
     {
       "srcEid": 40294,
       "fdcSourceId": "0x74657374464c5200000000000000000000000000000000000000000000000000",

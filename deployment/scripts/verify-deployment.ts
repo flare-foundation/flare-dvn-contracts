@@ -94,7 +94,7 @@ async function main(): Promise<void> {
     owner: string;
     timelockDurationSeconds: number;
     sendLibs?: string[];
-    sources?: { srcEid: number; fdcSourceId: string; srcEndpointV2: string; requiredConfirmations: number }[];
+    srcConfigs?: { srcEid: number; fdcSourceId: string; srcEndpointV2: string; requiredConfirmations: number }[];
     feeLib?: {
       srcNativeDecimals: number;
       priceFeed: string;
@@ -202,7 +202,7 @@ async function main(): Promise<void> {
     `[${gotLibs.join(",")}]`
   );
 
-  const sources = config.sources ?? [];
+  const sources = config.srcConfigs ?? [];
   const srcEids = (await client.readContract({
     address: dvn,
     abi: dvnAbi,
