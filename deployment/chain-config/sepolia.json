@@ -9,22 +9,21 @@
   "sendLibs": [
     "0xcc1ae8Cf5D3904Cef3360A9532B477529b177cCE"
   ],
-  "sources": [
+  "srcConfigs": [
     {
       "srcEid": 40294,
       "fdcSourceId": "0x74657374464c5200000000000000000000000000000000000000000000000000",
-      "sourceEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
+      "srcEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
       "requiredConfirmations": 2
     }
   ],
-  "store": {
-    "feedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
-    "minTurnoutBIPS": 100
-  },
   "feeLib": {
     "priceFeed": "0x0aC93809F127308de0A962f1fA9693a7Ad72f9C4",
     "srcNativeDecimals": 18,
-    "srcNativeFeedId": "0x014554482f555344000000000000000000000000000000000000000000000000",
-    "maxSrcUsdAgeSeconds": 86400
+    "verifyGasUnits": 450000,
+    "verifyCallDataSize": 8000,
+    "rootRelayGasUnits": 500000,
+    "rootRelayCallDataSize": 5000,
+    "fdcHomeEid": 40294
   }
 }

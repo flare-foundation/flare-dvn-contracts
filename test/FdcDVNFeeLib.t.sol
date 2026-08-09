@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
 
@@ -7,19 +7,14 @@ import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
 import {FdcDVNFeeLibProxy} from "../contracts/dvn/implementation/FdcDVNFeeLibProxy.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
-import {FtsoV2PriceStore} from "../contracts/ftso/implementation/FtsoV2PriceStore.sol";
-import {FtsoV2PriceStoreProxy} from "../contracts/ftso/implementation/FtsoV2PriceStoreProxy.sol";
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
-import {IFtsoV2PriceStore} from "../contracts/userInterfaces/IFtsoV2PriceStore.sol";
-import {IFlareContractRegistry} from "flare-periphery/src/flare/IFlareContractRegistry.sol";
-import {IFtsoFeedPublisher} from "flare-periphery/src/flare/IFtsoFeedPublisher.sol";
+import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {FdcDVNFeeLibHarness} from "./utils/FdcDVNFeeLibHarness.sol";
 import {FdcDVNFeeLibUpgradeMock} from "./utils/FdcDVNFeeLibUpgradeMock.sol";
-import {MockFtsoV2Payable} from "./utils/MockFtsoV2Payable.sol";
 import {MockLayerZeroPriceFeed} from "./utils/MockLayerZeroPriceFeed.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
@@ -27,13 +22,17 @@ import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 contract FdcDVNFeeLibTest is Test {
     // Destination under test (Ethereum-like: expensive dst native).
     uint32 private constant DST_EID = 30101;
+    // The chain whose canonical Relay holds this deployment's FDC roots, so it
+    // is the one destination charged no root relay. Coston2 for the tracked
+    // configs; an arbitrary distinct eid is enough for the unit tests.
+    uint32 private constant HOME_EID = 40294;
 
-    // Default pricing config: 450k verify gas, 8kB worst-case proof calldata,
-    // 1.2x gas premium, $0.30 fixed component. (Commit gas is the contract
-    // constant COMMIT_GAS_UNITS.)
-    uint64 private constant GAS_UNITS = 450_000;
-    uint32 private constant CALL_DATA_SIZE = 8_000;
-    uint16 private constant GAS_PREMIUM_BPS = 12_000;
+    // Default pricing config: 450k verify gas over 8kB of worst-case proof
+    // calldata, 500k root-relay gas over 5kB, $0.30 fixed component.
+    uint64 private constant VERIFY_GAS_UNITS = 450_000;
+    uint32 private constant VERIFY_CALL_DATA_SIZE = 8_000;
+    uint64 private constant ROOT_RELAY_GAS_UNITS = 500_000;
+    uint32 private constant ROOT_RELAY_CALL_DATA_SIZE = 5_000;
     uint128 private constant FIXED_USD = 0.3e18;
 
     // Mocked LayerZero PriceFeed entry for the destination: 0.25 gwei dst gas,
@@ -42,14 +41,8 @@ contract FdcDVNFeeLibTest is Test {
     uint32 private constant GAS_PER_BYTE = 12;
     uint128 private constant PRICE_RATIO = 2.96e25;
 
-    // Source native USD price (FLR-like) and staleness tolerance.
-    uint256 private constant SRC_USD = 0.015e18;
-    uint64 private constant MAX_SRC_USD_AGE = 3600;
-
-    // FTSO plumbing (Flare ContractRegistry address is a chain-wide constant).
-    address private constant REGISTRY = 0xaD67FE66660Fb8dFE9d6b1b4240d8650e30F6019;
-    address private constant FTSO = address(0xF750);
-    bytes21 private constant SRC_FEED_ID = bytes21(bytes22(0x01464c522f5553440000000000000000000000000000));
+    // Source native USD price at the PriceFeed's own 1e20 scale.
+    uint128 private constant SRC_NATIVE_USD = 0.0067e20;
 
     FdcDVNFeeLib private feeLib;
     MockLayerZeroPriceFeed private priceFeed;
@@ -64,8 +57,8 @@ contract FdcDVNFeeLibTest is Test {
         feeLib = FdcDVNFeeLib(
             address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), _initConfig()))
         );
-        feeLib.setDstConfig(DST_EID, _config());
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp);
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(_config()));
+        priceFeed.setNativePriceUSD(SRC_NATIVE_USD);
     }
 
     // ── Initialization ────────────────────────────────────────────────────────
@@ -81,23 +74,13 @@ contract FdcDVNFeeLibTest is Test {
         new FdcDVNFeeLibProxy(impl, address(this), config);
     }
 
-    function testInitializeRevertZeroMaxAge() public {
-        // Initialization validates through the same path as the setter, so a
-        // deployment cannot be born with an unbounded (zero) USD staleness
-        // tolerance — the unset state is unreachable.
-        address impl = address(new FdcDVNFeeLib());
-        IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
-        config.maxSrcUsdAge = 0;
-        vm.expectRevert(IFdcDVNFeeLib.InvalidAge.selector);
-        new FdcDVNFeeLibProxy(impl, address(this), config);
-    }
-
     function testInitializeWiresFullConfig() public view {
         assertEq(feeLib.srcNativeDecimals(), 18);
         assertEq(feeLib.priceFeed(), address(priceFeed));
-        assertEq(feeLib.ftsoV2Source(), address(0));
-        assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID);
-        assertEq(feeLib.maxSrcUsdAge(), MAX_SRC_USD_AGE);
+        assertEq(feeLib.verifyGasUnits(), VERIFY_GAS_UNITS);
+        assertEq(feeLib.verifyCallDataSize(), VERIFY_CALL_DATA_SIZE);
+        assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS);
+        assertEq(feeLib.rootRelayCallDataSize(), ROOT_RELAY_CALL_DATA_SIZE);
     }
 
     function testImplementationCannotBeInitialized() public {
@@ -121,6 +104,9 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(feeLib.srcNativeDecimals(), 18, "decimals lost");
         assertEq(feeLib.priceFeed(), address(priceFeed), "price feed lost");
         assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), feeBefore, "quote changed");
+        uint32[] memory eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "configured destination set lost");
+        assertEq(eids[0], DST_EID, "configured destination lost");
     }
 
     function testUpgradeRevertNonOwner() public {
@@ -148,6 +134,54 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(_implementation(address(feeLib)), v2, "upgrade not applied after delay");
     }
 
+    function testPricingSettersAreTimelocked() public {
+        uint256 start = vm.getBlockTimestamp();
+        feeLib.setTimelockDuration(1 days);
+
+        // A mistyped gas input or fixedUsd mis-prices a route while every gate
+        // still passes, so the change is queued for review rather than applied.
+        bytes memory setGas = abi.encodeCall(feeLib.setVerifyGas, (1, 2));
+        feeLib.setVerifyGas(1, 2);
+        assertEq(feeLib.verifyGasUnits(), VERIFY_GAS_UNITS, "verify gas changed before the delay");
+
+        bytes memory setRoot = abi.encodeCall(feeLib.setRootRelayGas, (3, 4));
+        feeLib.setRootRelayGas(3, 4);
+        assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas changed before the delay");
+
+        IFdcDVNFeeLib.DstConfig memory config = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2, minFeeWei: 0});
+        bytes memory setDst = abi.encodeCall(feeLib.setDstConfigs, (_eids(DST_EID), _dstConfigs(config)));
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(config));
+        (uint128 fixedUsdBefore, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdBefore, FIXED_USD, "dst config changed before the delay");
+
+        // Both directions: a new feed points pricing at an unverified contract,
+        // and clearing one is no longer an incident lever either.
+        bytes memory setFeed = abi.encodeCall(feeLib.setPriceFeed, (address(0xFEED)));
+        feeLib.setPriceFeed(address(0xFEED));
+        assertEq(feeLib.priceFeed(), address(priceFeed), "price feed changed before the delay");
+
+        vm.warp(start + 1 days);
+        feeLib.executeTimelockedCall(setGas);
+        feeLib.executeTimelockedCall(setRoot);
+        feeLib.executeTimelockedCall(setDst);
+        feeLib.executeTimelockedCall(setFeed);
+        assertEq(feeLib.verifyGasUnits(), 1, "verify gas not applied after the delay");
+        assertEq(feeLib.rootRelayGasUnits(), 3, "root relay gas not applied after the delay");
+        (uint128 fixedUsdAfter, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdAfter, FIXED_USD * 2, "dst config not applied after the delay");
+        assertEq(feeLib.priceFeed(), address(0xFEED), "price feed not applied after the delay");
+    }
+
+    function testRemoveDstConfigsStaysImmediateWhileTheTimelockIsArmed() public {
+        // Withdrawing a route is the fast lever that makes delaying the setters
+        // affordable: you can always stop selling, just not reprice, at once.
+        feeLib.setTimelockDuration(1 days);
+
+        feeLib.removeDstConfigs(_eids(DST_EID));
+        (uint128 fixedUsdRemoved, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdRemoved, 0, "removeDstConfigs was delayed");
+    }
+
     function testUpgradeWithMigrationData() public {
         // A realistic V2: appended state migrated via a reinitializer passed
         // through upgradeToAndCall data; every storage domain survives.
@@ -156,10 +190,10 @@ contract FdcDVNFeeLibTest is Test {
 
         assertEq(FdcDVNFeeLibUpgradeMock(address(feeLib)).newField(), 7, "migration did not run");
         assertEq(feeLib.priceFeed(), address(priceFeed), "wiring lost");
-        assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID, "feed id lost");
-        assertEq(feeLib.maxSrcUsdAge(), MAX_SRC_USD_AGE, "tolerance lost");
-        (uint128 fixedUsd, , , ) = feeLib.dstConfigs(DST_EID);
-        assertEq(fixedUsd, FIXED_USD, "dst config lost");
+        assertEq(feeLib.verifyGasUnits(), VERIFY_GAS_UNITS, "verify gas lost");
+        assertEq(feeLib.rootRelayGasUnits(), ROOT_RELAY_GAS_UNITS, "root relay gas lost");
+        (uint128 fixedUsdKept, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdKept, FIXED_USD, "dst config lost");
         assertEq(feeLib.owner(), address(this), "owner lost");
     }
 
@@ -172,80 +206,163 @@ contract FdcDVNFeeLibTest is Test {
 
     // ── Destination config administration ─────────────────────────────────────
 
-    function testSetDstConfigStoresAndEmits() public {
+    function testSetDstConfigsStoresAndEmits() public {
         IFdcDVNFeeLib.DstConfig memory config = _config();
-        config.gasUnits = 500_000;
 
         vm.expectEmit(true, true, true, true);
         emit IFdcDVNFeeLib.DstConfigSet(DST_EID, config);
-        feeLib.setDstConfig(DST_EID, config);
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(config));
 
-        (uint128 fixedUsd, uint64 gasUnits, uint32 callDataSize, uint16 gasPremiumBps) =
-            feeLib.dstConfigs(DST_EID);
-        assertEq(fixedUsd, FIXED_USD);
-        assertEq(gasUnits, 500_000);
-        assertEq(callDataSize, CALL_DATA_SIZE);
-        assertEq(gasPremiumBps, GAS_PREMIUM_BPS);
+        (uint128 fixedUsdSet, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdSet, FIXED_USD);
     }
 
-    function testSetDstConfigRevertInvalid() public {
+    function testSetDstConfigsRevertInvalid() public {
         IFdcDVNFeeLib.DstConfig memory config = _config();
 
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(0, config);
+        feeLib.setDstConfigs(_eids(0), _dstConfigs(config));
 
+        // A zero fixedUsd would quote at bare modelled gas cost, and is also
+        // how an unconfigured destination is detected.
         config = _config();
-        config.gasUnits = 0;
+        config.fixedUsd = 0;
         vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(DST_EID, config);
-
-        config = _config();
-        config.callDataSize = 0;
-        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(DST_EID, config);
-
-        // The premium is a margin: below 1x would quote under modelled cost.
-        config = _config();
-        config.gasPremiumBps = 9_999;
-        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
-        feeLib.setDstConfig(DST_EID, config);
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(config));
     }
 
-    function testSetDstConfigRevertNonOwner() public {
+    function testSetDstConfigsRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        feeLib.setDstConfig(DST_EID, _config());
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(_config()));
     }
 
-    function testRemoveDstConfigDeletes() public {
+    function testRemoveDstConfigsDeletes() public {
         vm.expectEmit(true, true, true, true);
         emit IFdcDVNFeeLib.DstConfigRemoved(DST_EID);
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfigs(_eids(DST_EID));
 
-        (, uint64 gasUnits, , ) = feeLib.dstConfigs(DST_EID);
-        assertEq(gasUnits, 0, "config not deleted");
+        (uint128 fixedUsdDeleted, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsdDeleted, 0, "config not deleted");
 
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, DST_EID)
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, DST_EID)
         );
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testRemoveDstConfigRevertUnknown() public {
+    function testRemoveDstConfigsRevertUnknown() public {
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(1))
         );
-        feeLib.removeDstConfig(1);
+        feeLib.removeDstConfigs(_eids(1));
     }
 
-    function testRemoveDstConfigRevertNonOwner() public {
+    function testRemoveDstConfigsRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        feeLib.removeDstConfig(DST_EID);
+        feeLib.removeDstConfigs(_eids(DST_EID));
+    }
+
+    function testSetDstConfigsWritesEveryBatchEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+        IFdcDVNFeeLib.DstConfig[] memory configs = new IFdcDVNFeeLib.DstConfig[](2);
+        configs[0] = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD * 2, minFeeWei: 0});
+        configs[1] = IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7});
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigSet(eids[0], configs[0]);
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.DstConfigSet(eids[1], configs[1]);
+        feeLib.setDstConfigs(eids, configs);
+
+        (uint128 updated, ) = feeLib.dstConfigs(DST_EID);
+        (, uint128 floor) = feeLib.dstConfigs(40999);
+        assertEq(updated, FIXED_USD * 2, "first entry not updated");
+        assertEq(floor, 7, "second entry not written");
+        assertEq(feeLib.getConfiguredDstEids().length, 2, "both eids must be tracked");
+    }
+
+    function testSetDstConfigsRevertLengthMismatch() public {
+        uint32[] memory twoEids = new uint32[](2);
+        twoEids[0] = DST_EID;
+        twoEids[1] = 40999;
+        IFdcDVNFeeLib.DstConfig[] memory twoConfigs = new IFdcDVNFeeLib.DstConfig[](2);
+        twoConfigs[0] = _config();
+        twoConfigs[1] = _config();
+
+        vm.expectRevert(IFdcDVNFeeLib.LengthMismatch.selector);
+        feeLib.setDstConfigs(twoEids, _dstConfigs(_config()));
+
+        // The surplus direction is the one only a length check catches: the
+        // loop is bounded by the eids, so an extra config would be dropped.
+        vm.expectRevert(IFdcDVNFeeLib.LengthMismatch.selector);
+        feeLib.setDstConfigs(_eids(DST_EID), twoConfigs);
+    }
+
+    function testSetDstConfigsRevertsWholeBatchOnOneBadEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = 40999;
+        eids[1] = DST_EID;
+        IFdcDVNFeeLib.DstConfig[] memory configs = new IFdcDVNFeeLib.DstConfig[](2);
+        configs[0] = _config();
+        configs[1] = IFdcDVNFeeLib.DstConfig({fixedUsd: 0, minFeeWei: 0});
+
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setDstConfigs(eids, configs);
+
+        (uint128 fixedUsd, ) = feeLib.dstConfigs(40999);
+        assertEq(fixedUsd, 0, "the valid entry must not survive the revert");
+    }
+
+    function testRemoveDstConfigsDeletesEveryBatchEntry() public {
+        feeLib.setDstConfigs(_eids(40999), _dstConfigs(_config()));
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+
+        feeLib.removeDstConfigs(eids);
+
+        assertEq(feeLib.getConfiguredDstEids().length, 0, "both eids must be gone");
+    }
+
+    function testRemoveDstConfigsRevertsWholeBatchOnUnpriced() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = DST_EID;
+        eids[1] = 40999;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(40999))
+        );
+        feeLib.removeDstConfigs(eids);
+
+        (uint128 fixedUsd, ) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsd, FIXED_USD, "the removable entry must survive the revert");
+    }
+
+    function testConfiguredDstEidsMirrorTheConfigs() public {
+        // The enumerable set is what answers "which destinations do we
+        // support" on-chain, so it must track set and remove exactly, and an
+        // upsert must not duplicate.
+        uint32[] memory eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "setUp configures exactly one destination");
+        assertEq(eids[0], DST_EID, "the configured eid is missing");
+
+        feeLib.setDstConfigs(_eids(DST_EID), _dstConfigs(_config()));
+        feeLib.setDstConfigs(_eids(40999), _dstConfigs(_config()));
+        eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 2, "upsert duplicated, or the add was missed");
+
+        feeLib.removeDstConfigs(_eids(DST_EID));
+        eids = feeLib.getConfiguredDstEids();
+        assertEq(eids.length, 1, "remove did not shrink the set");
+        assertEq(eids[0], 40999, "the wrong eid was removed");
     }
 
     // ── Pricing-source wiring ─────────────────────────────────────────────────
@@ -263,58 +380,53 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testSetFtsoV2SourceStoresAndEmits() public {
-        vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.FtsoV2SourceSet(address(0xF751));
-        feeLib.setFtsoV2Source(address(0xF751));
-        assertEq(feeLib.ftsoV2Source(), address(0xF751));
-    }
-
-    function testSetSrcNativeFeedIdStoresAndEmits() public {
-        vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.SrcNativeFeedIdSet(SRC_FEED_ID);
-        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
-        assertEq(feeLib.srcNativeFeedId(), SRC_FEED_ID);
-    }
-
-    function testSetMaxSrcUsdAgeStoresAndEmits() public {
-        vm.expectEmit(true, true, true, true);
-        emit IFdcDVNFeeLib.MaxSrcUsdAgeSet(7200);
-        feeLib.setMaxSrcUsdAge(7200);
-        assertEq(feeLib.maxSrcUsdAge(), 7200);
-    }
-
-    function testSetMaxSrcUsdAgeRevertZero() public {
-        vm.expectRevert(IFdcDVNFeeLib.InvalidAge.selector);
-        feeLib.setMaxSrcUsdAge(0);
-    }
-
-    function testSourceWiringRevertNonOwner() public {
-        vm.startPrank(address(0xBEEF));
-        bytes memory unauthorized =
-            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF));
-        vm.expectRevert(unauthorized);
-        feeLib.setPriceFeed(address(0xFEED));
-        vm.expectRevert(unauthorized);
-        feeLib.setFtsoV2Source(address(0xF751));
-        vm.expectRevert(unauthorized);
-        feeLib.setSrcNativeFeedId(SRC_FEED_ID);
-        vm.expectRevert(unauthorized);
-        feeLib.setMaxSrcUsdAge(7200);
-        vm.stopPrank();
-    }
-
     // ── getFee: formula ───────────────────────────────────────────────────────
 
     function testGetFeeMatchesFormula() public view {
         uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
-        assertEq(fee, _expectedFee(SRC_USD));
+        assertEq(fee, _expectedFee(SRC_NATIVE_USD));
         // Worked example so the formula can't silently drift:
         // verify = (8000*12 + 450000) * 0.25 gwei * 296000 = 40.404e18
-        // commit = (200*12 + 150000) * 0.25 gwei * 296000  = 11.2776e18
-        // gas    = 51.6816e18 * 1.2                        = 62.01792e18
-        // fixed  = 0.3e18 * 1e18 / 0.015e18                = 20e18
-        assertEq(fee, 82.01792e18, "worked example drifted");
+        // root   = (5000*12 + 500000) * 0.25 gwei * 296000 = 41.44e18
+        // fixed  = $0.30 / $0.0067 = 44.776119... FLR
+        assertEq(fee, 126620119402985074627, "worked example drifted");
+    }
+
+    function testGetFeeFloorsTheGasLegsAtMinFeeWei() public {
+        // The floor guards the summed gas legs and the USD margin rides on
+        // top, so the margin is never absorbed into covering gas. From the
+        // worked example: verify 40.404e18 + root 41.44e18 gas legs.
+        uint256 computed = feeLib.getFee(DST_EID, 2, address(0), "");
+        uint256 gasLegs = 40_404_000_000_000_000_000 + 41_440_000_000_000_000_000;
+        uint256 usdTerm = computed - gasLegs;
+
+        uint128 floor = 1000e18;
+        feeLib.setDstConfigs(
+            _eids(DST_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: floor}))
+        );
+        assertEq(
+            feeLib.getFee(DST_EID, 2, address(0), ""),
+            floor + usdTerm,
+            "the floor must replace the gas legs and keep the margin on top"
+        );
+
+        // A floor below the gas legs changes nothing.
+        feeLib.setDstConfigs(
+            _eids(DST_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 1}))
+        );
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), computed, "a floor below the gas legs must not bind");
+    }
+
+    function testSetDstConfigsStoresTheFloor() public {
+        feeLib.setDstConfigs(
+            _eids(DST_EID),
+            _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 7e18}))
+        );
+        (uint128 fixedUsd, uint128 minFeeWei) = feeLib.dstConfigs(DST_EID);
+        assertEq(fixedUsd, FIXED_USD, "fixedUsd lost beside the floor");
+        assertEq(minFeeWei, 7e18, "the floor was not stored");
     }
 
     function testGetFeeMakesTwoSeparateEstimates() public {
@@ -326,276 +438,91 @@ contract FdcDVNFeeLibTest is Test {
             address(priceFeed),
             abi.encodeCall(
                 MockLayerZeroPriceFeed.estimateFeeByEid,
-                (DST_EID, uint256(CALL_DATA_SIZE), uint256(GAS_UNITS))
+                (DST_EID, uint256(VERIFY_CALL_DATA_SIZE), uint256(VERIFY_GAS_UNITS))
             )
         );
         vm.expectCall(
             address(priceFeed),
             abi.encodeCall(
                 MockLayerZeroPriceFeed.estimateFeeByEid,
-                (DST_EID, feeLib.COMMIT_CALL_DATA_SIZE(), feeLib.COMMIT_GAS_UNITS())
+                (DST_EID, uint256(ROOT_RELAY_CALL_DATA_SIZE), uint256(ROOT_RELAY_GAS_UNITS))
             )
         );
 
-        uint256 gasFee = Math.mulDiv(
-            _verifyFee() + _commitFee() + 2 * 1e15, GAS_PREMIUM_BPS, 10_000, Math.Rounding.Ceil
-        );
         assertEq(
             feeLib.getFee(DST_EID, 2, address(0), ""),
-            gasFee + Math.mulDiv(FIXED_USD, 1e18, SRC_USD, Math.Rounding.Ceil),
+            _verifyFee() + _rootRelayFee() + 2 * 1e15 + _fixedTerm(SRC_NATIVE_USD, 18),
             "per-call overhead not paid twice"
         );
     }
 
-    function testGetFeePremiumRoundsUp() public {
-        // A one-wei nudge makes the premium division inexact; the quote must
-        // take the ceiling.
-        priceFeed.setPerCallFee(1);
-        IFdcDVNFeeLib.DstConfig memory config = _config();
-        config.gasPremiumBps = 10_001;
-        config.fixedUsd = 0;
-        feeLib.setDstConfig(DST_EID, config);
-
-        uint256 gasSum = _verifyFee() + _commitFee() + 2;
-        assertTrue((gasSum * 10_001) % 10_000 != 0, "test premise: division must not be exact");
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), (gasSum * 10_001) / 10_000 + 1);
-    }
-
     function testGetFeeScalesWithNativeDecimals() public {
-        // srcNativeDecimals scales only the fixed term (10^dec / srcUsd).
-        uint256 gasFee =
-            Math.mulDiv(_verifyFee() + _commitFee(), GAS_PREMIUM_BPS, 10_000, Math.Rounding.Ceil);
+        // srcNativeDecimals scales only the fixed term; the gas legs already
+        // arrive in source native.
+        uint256 gasFee = _verifyFee() + _rootRelayFee();
 
         FdcDVNFeeLib six = _freshLib(6);
         assertEq(
             six.getFee(DST_EID, 2, address(0), ""),
-            gasFee + Math.mulDiv(FIXED_USD, 1e6, SRC_USD, Math.Rounding.Ceil)
+            gasFee + _fixedTerm(SRC_NATIVE_USD, 6)
         );
         FdcDVNFeeLib many = _freshLib(36);
         assertEq(
             many.getFee(DST_EID, 2, address(0), ""),
-            gasFee + Math.mulDiv(FIXED_USD, 1e36, SRC_USD, Math.Rounding.Ceil)
+            gasFee + _fixedTerm(SRC_NATIVE_USD, 36)
         );
         FdcDVNFeeLib one = _freshLib(1);
         assertEq(
             one.getFee(DST_EID, 2, address(0), ""),
-            gasFee + Math.mulDiv(FIXED_USD, 10, SRC_USD, Math.Rounding.Ceil)
+            gasFee + _fixedTerm(SRC_NATIVE_USD, 1)
         );
-    }
-
-    function testGetFeeAcceptsAgeExactlyAtMax() public {
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE);
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(SRC_USD));
-    }
-
-    function testGetFeeRevertZeroCommitLegOnly() public {
-        // A zero commit estimate must fail closed even when the verify leg
-        // is healthy (and vice versa).
-        priceFeed.setZeroFeeForGas(feeLib.COMMIT_GAS_UNITS());
-        vm.expectRevert(abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID));
-        feeLib.getFee(DST_EID, 2, address(0), "");
-
-        priceFeed.setZeroFeeForGas(GAS_UNITS);
-        vm.expectRevert(abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID));
-        feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
     function testGetFeeIgnoresUnusedArgs() public view {
+        // Sender does not affect the quote, and neither does the confirmation
+        // count below FDC's ceiling; options and an over-ceiling count affect it
+        // only by being rejected.
         uint256 fee = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
-        assertEq(feeLib.getFee(DST_EID, 99, address(0), "opts"), fee);
+        assertEq(feeLib.getFee(DST_EID, 99, address(0), ""), fee);
+        assertEq(feeLib.getFee(DST_EID, type(uint16).max, address(0), ""), fee);
     }
 
-    function testGetFeePremiumOneIsNeutral() public {
-        IFdcDVNFeeLib.DstConfig memory config = _config();
-        config.gasPremiumBps = 10_000;
-        feeLib.setDstConfig(DST_EID, config);
+    function testGetFeeRevertConfirmationsAboveFdcMax() public {
+        // Quoted directly rather than through the DVN, which applies the same
+        // bound first: the lib owes a caller reaching it straight the same answer.
+        uint64 tooMany = uint64(type(uint16).max) + 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.ConfirmationsExceedFdcMax.selector, tooMany)
+        );
+        feeLib.getFee(DST_EID, tooMany, address(0), "");
+    }
 
-        uint256 gasFee = _verifyFee() + _commitFee();
-        uint256 fixedSrcWei = Math.mulDiv(FIXED_USD, 1e18, SRC_USD, Math.Rounding.Ceil);
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), gasFee + fixedSrcWei);
+    function testGetFeeRevertWithOptions() public {
+        // LayerZero routes options by DVN index, so a non-empty value means one
+        // reached this position - not that it was addressed to this DVN by
+        // identity. No option type is supported, so it must fail loudly rather
+        // than be charged for and discarded — matching the reference fee lib.
+        vm.expectRevert(IFdcDVNFeeLib.UnsupportedOptions.selector);
+        feeLib.getFee(DST_EID, 2, address(0), "opts");
     }
 
     function testGetFeeFixedTermRoundsUp() public {
-        // 0.3e18 * 1e18 / 0.014e18 is not integral; the quote must round up.
-        _mockFtso(SRC_FEED_ID, 0.014e18, block.timestamp);
-        uint256 fee = feeLib.getFee(DST_EID, 2, address(0), "");
-        assertEq(fee, _expectedFee(0.014e18));
-        uint256 fixedFloor = (uint256(FIXED_USD) * 1e18) / 0.014e18;
-        uint256 fixedCeil = Math.mulDiv(FIXED_USD, 1e18, 0.014e18, Math.Rounding.Ceil);
-        assertEq(fixedCeil, fixedFloor + 1, "test premise: division must not be exact");
-    }
-
-    function testGetFeeZeroFixedUsdSkipsUsdRead() public {
-        // With no fixed component the USD source must not be consulted: a
-        // codeless USD source would revert if the USD path were reached.
-        feeLib.setFtsoV2Source(address(0xDEAD));
-        IFdcDVNFeeLib.DstConfig memory config = _config();
-        config.fixedUsd = 0;
-        feeLib.setDstConfig(DST_EID, config);
-
-        uint256 expected =
-            Math.mulDiv(_verifyFee() + _commitFee(), GAS_PREMIUM_BPS, 10_000, Math.Rounding.Ceil);
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), expected);
-    }
-
-    function testGetFeeThroughPriceStore() public {
-        // A proof-backed store publishes $0.03 (vs the registry's $0.015), so
-        // the two USD sources yield distinguishable quotes.
-        MockRelay relay = new MockRelay();
-        relay.setSchedule(100_000, 90);
-        FtsoV2PriceStore store = FtsoV2PriceStore(
-            address(
-                new FtsoV2PriceStoreProxy(
-                    address(new FtsoV2PriceStore()),
-                    address(this),
-                    IFtsoV2PriceStore.StoreConfig({
-                        relay: address(relay),
-                        feedId: SRC_FEED_ID,
-                        minTurnoutBIPS: 100
-                    })
-                )
-            )
+        // $0.30 / $0.014 is not integral; the quote must round up.
+        uint128 awkwardUsd = 0.014e20;
+        priceFeed.setNativePriceUSD(awkwardUsd);
+        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(awkwardUsd));
+        uint256 floorTerm =
+            (uint256(FIXED_USD) * 1e20 * 1e18) / (uint256(1e18) * awkwardUsd);
+        assertEq(
+            _fixedTerm(awkwardUsd, 18), floorTerm + 1, "test premise: division must not be exact"
         );
-        store.publishPrices(
-            IFtsoFeedPublisher.FeedWithProof({
-                merkleProof: new bytes32[](0),
-                body: IFtsoFeedPublisher.Feed({
-                    votingRoundId: 9_998,
-                    id: SRC_FEED_ID,
-                    value: 30_000,
-                    turnoutBIPS: 5_000,
-                    decimals: 6
-                })
-            })
-        );
-
-        feeLib.setFtsoV2Source(address(store));
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(0.03e18));
-
-        // Clearing the override switches back to the registry path.
-        feeLib.setFtsoV2Source(address(0));
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(SRC_USD));
-    }
-
-    function testGetFeeStaleWhenStoreServesOldRound() public {
-        // The store timestamps by ROUND END, not publication time: publishing
-        // a genuinely old round now still yields a stale quote.
-        MockRelay relay = new MockRelay();
-        relay.setSchedule(100_000, 90);
-        FtsoV2PriceStore store = FtsoV2PriceStore(
-            address(
-                new FtsoV2PriceStoreProxy(
-                    address(new FtsoV2PriceStore()),
-                    address(this),
-                    IFtsoV2PriceStore.StoreConfig({
-                        relay: address(relay),
-                        feedId: SRC_FEED_ID,
-                        minTurnoutBIPS: 100
-                    })
-                )
-            )
-        );
-        // Round 9_000 ended at 910_090 — far older than MAX_SRC_USD_AGE.
-        store.publishPrices(
-            IFtsoFeedPublisher.FeedWithProof({
-                merkleProof: new bytes32[](0),
-                body: IFtsoFeedPublisher.Feed({
-                    votingRoundId: 9_000,
-                    id: SRC_FEED_ID,
-                    value: 30_000,
-                    turnoutBIPS: 5_000,
-                    decimals: 6
-                })
-            })
-        );
-
-        feeLib.setFtsoV2Source(address(store));
-        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
-        feeLib.getFee(DST_EID, 2, address(0), "");
-    }
-
-    function testStoreFeedRenameNeedsConsumerCoordination() public {
-        // A store feed rename halts quotes until every consumer's feed id is
-        // coordinated; the retained price then serves under the new id.
-        MockRelay relay = new MockRelay();
-        relay.setSchedule(100_000, 90);
-        FtsoV2PriceStore store = FtsoV2PriceStore(
-            address(
-                new FtsoV2PriceStoreProxy(
-                    address(new FtsoV2PriceStore()),
-                    address(this),
-                    IFtsoV2PriceStore.StoreConfig({
-                        relay: address(relay),
-                        feedId: SRC_FEED_ID,
-                        minTurnoutBIPS: 100
-                    })
-                )
-            )
-        );
-        store.publishPrices(
-            IFtsoFeedPublisher.FeedWithProof({
-                merkleProof: new bytes32[](0),
-                body: IFtsoFeedPublisher.Feed({
-                    votingRoundId: 9_998,
-                    id: SRC_FEED_ID,
-                    value: 30_000,
-                    turnoutBIPS: 5_000,
-                    decimals: 6
-                })
-            })
-        );
-        feeLib.setFtsoV2Source(address(store));
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(0.03e18));
-
-        bytes21 renamed = bytes21(bytes22(0x01464c52322f55534400000000000000000000000000));
-        store.setFeedId(renamed);
-        vm.expectRevert(
-            abi.encodeWithSelector(IFtsoV2PriceStore.WrongFeedId.selector, SRC_FEED_ID)
-        );
-        feeLib.getFee(DST_EID, 2, address(0), "");
-
-        feeLib.setSrcNativeFeedId(renamed);
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(0.03e18));
-    }
-
-    function testGetFeeThroughRealPayableFtso() public {
-        // The production FtsoV2 declares getFeedByIdInWei payable; the fee
-        // lib reads it through the view declaration, i.e. via STATICCALL. A
-        // real zero-fee implementation (deployed code, not a vm.mockCall
-        // stub) must serve that read.
-        MockFtsoV2Payable ftso = new MockFtsoV2Payable();
-        ftso.setFeed(SRC_USD, uint64(block.timestamp));
-        feeLib.setFtsoV2Source(address(ftso));
-        assertEq(feeLib.getFee(DST_EID, 2, address(0), ""), _expectedFee(SRC_USD));
-    }
-
-    function testGetFeeRevertWhenFtsoChargesFee() public {
-        // If a fee ever became due, the STATICCALL read must revert (fail
-        // closed), never silently mis-serve.
-        MockFtsoV2Payable ftso = new MockFtsoV2Payable();
-        ftso.setFeed(SRC_USD, uint64(block.timestamp));
-        ftso.setFeeWei(1);
-        feeLib.setFtsoV2Source(address(ftso));
-        vm.expectRevert();
-        feeLib.getFee(DST_EID, 2, address(0), "");
-    }
-
-    function testGetFeeRevertWhenFtsoWritesState() public {
-        // A source whose read path writes state is incompatible with the view
-        // projection; STATICCALL rejects the write and the quote fails closed.
-        MockFtsoV2Payable ftso = new MockFtsoV2Payable();
-        ftso.setFeed(SRC_USD, uint64(block.timestamp));
-        ftso.setAlwaysWriteState(true);
-        feeLib.setFtsoV2Source(address(ftso));
-        vm.expectRevert();
-        feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
     // ── getFee: fail-closed guards ────────────────────────────────────────────
 
-    function testGetFeeRevertUnknownDestination() public {
+    function testGetFeeRevertUnknownDst() public {
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(1))
         );
         feeLib.getFee(1, 2, address(0), "");
     }
@@ -610,14 +537,6 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testGetFeeRevertZeroPriceRatio() public {
-        priceFeed.setReturnZeroRatio(true);
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
-        );
-        feeLib.getFee(DST_EID, 2, address(0), "");
-    }
-
     function testGetFeeRevertZeroRatioDenominator() public {
         priceFeed.setReturnZeroDenominator(true);
         vm.expectRevert(
@@ -626,45 +545,189 @@ contract FdcDVNFeeLibTest is Test {
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
-    function testSetSrcNativeFeedIdRevertZero() public {
-        vm.expectRevert(IFdcDVNFeeLib.InvalidFeedId.selector);
-        feeLib.setSrcNativeFeedId(bytes21(0));
-    }
-
-    function testInitializeRevertZeroFeedId() public {
-        // Initialization validates through the same path as the setter, so a
-        // deployment cannot be born without a source native feed id.
-        address impl = address(new FdcDVNFeeLib());
-        IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
-        config.srcNativeFeedId = bytes21(0);
-        vm.expectRevert(IFdcDVNFeeLib.InvalidFeedId.selector);
-        new FdcDVNFeeLibProxy(impl, address(this), config);
-    }
-
-    function testGetFeeRevertStaleSrcUsd() public {
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp - MAX_SRC_USD_AGE - 1);
-        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
-        feeLib.getFee(DST_EID, 2, address(0), "");
-    }
-
-    function testGetFeeRevertFutureSrcUsd() public {
-        // A future-dated observation signals a broken source or integration;
-        // fail closed instead of treating it as fresh.
-        _mockFtso(SRC_FEED_ID, SRC_USD, block.timestamp + 1);
-        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
-        feeLib.getFee(DST_EID, 2, address(0), "");
-    }
-
     function testGetFeeRevertZeroSrcUsd() public {
-        _mockFtso(SRC_FEED_ID, 0, block.timestamp);
-        vm.expectRevert(IFdcDVNFeeLib.StaleSrcUsdPrice.selector);
+        // No timestamp exists on the PriceFeed's USD price, so a zero - an
+        // updater that never set one - is the only detectable failure.
+        priceFeed.setNativePriceUSD(0);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidSrcUsdPrice.selector);
         feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeSkipsRootRelayForTheFdcHomeDestination() public {
+        // The home chain's canonical Relay already holds the FDC root, so there
+        // is no mirror to push to and nothing to charge for.
+        priceFeed.setPrice(HOME_EID, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
+        feeLib.setDstConfigs(_eids(HOME_EID), _dstConfigs(_config()));
+
+        assertEq(
+            feeLib.getFee(HOME_EID, 2, address(0), ""),
+            _verifyFee() + _fixedTerm(SRC_NATIVE_USD, 18),
+            "root relay charged to the FDC home destination"
+        );
+        // Same inputs elsewhere do pay it, so the skip is the only difference.
+        assertEq(
+            feeLib.getFee(DST_EID, 2, address(0), "") - feeLib.getFee(HOME_EID, 2, address(0), ""),
+            _rootRelayFee(),
+            "the two destinations should differ by exactly the root relay leg"
+        );
+    }
+
+    function testGetFeeChargesRootRelayToANonHomeFlareFamilyDestination() public {
+        // Coston2 is the home chain here, so Flare mainnet is charged like any
+        // other mirror destination. A hardcoded Flare-only skip got this wrong:
+        // whether a relay happens depends on which FDC this deployment reads,
+        // not on the destination being a Flare-family chain.
+        uint32 flareMainnetEid = 30295;
+        priceFeed.setPrice(flareMainnetEid, PRICE_RATIO, GAS_PRICE, GAS_PER_BYTE);
+        feeLib.setDstConfigs(_eids(flareMainnetEid), _dstConfigs(_config()));
+
+        assertEq(
+            feeLib.getFee(flareMainnetEid, 2, address(0), ""),
+            _verifyFee() + _rootRelayFee() + _fixedTerm(SRC_NATIVE_USD, 18),
+            "a non-home destination must pay the root relay leg"
+        );
+    }
+
+    function testZeroFdcHomeEidExemptsNoDestination() public {
+        // Documented behavior with no coverage until now: zero means "no
+        // destination is exempt", not "every destination is". A guard reading
+        // `fdcHomeEid != 0 && _dstEid != fdcHomeEid` would skip the leg for
+        // everything and no other test would notice.
+        IIFdcDVNFeeLib.FeeLibConfig memory config = _initConfig();
+        config.fdcHomeEid = 0;
+        FdcDVNFeeLib lib = FdcDVNFeeLib(
+            address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), config))
+        );
+        lib.setDstConfigs(_eids(DST_EID), _dstConfigs(_config()));
+
+        assertEq(
+            lib.getFee(DST_EID, 2, address(0), ""),
+            _verifyFee() + _rootRelayFee() + _fixedTerm(SRC_NATIVE_USD, 18),
+            "a zero home eid must leave every destination paying the root relay"
+        );
+    }
+
+    function testFdcHomeEidIsTheConfiguredValue() public view {
+        // Reading it back from the contract would be a tautology; this is the
+        // value the fixture initialized it with.
+        assertEq(feeLib.fdcHomeEid(), HOME_EID, "fdcHomeEid should come from the config");
+    }
+
+    function testGetFeeIsInvariantToTheDenominatorScale() public {
+        // priceRatio and nativeTokenPriceUSD are both defined against the
+        // PriceFeed's denominator, which is owner-settable. Rescaling all three
+        // together describes identical prices, so the quote must not move. A
+        // fee lib that hardcoded 1e20 instead of reading the returned value
+        // would double the fixed term here.
+        uint256 before = feeLib.getFee(DST_EID, 2, address(0), "");
+
+        priceFeed.setPriceRatioDenominator(0.5e20);
+        priceFeed.setPrice(DST_EID, PRICE_RATIO / 2, GAS_PRICE, GAS_PER_BYTE);
+        priceFeed.setNativePriceUSD(SRC_NATIVE_USD / 2);
+
+        assertEq(
+            feeLib.getFee(DST_EID, 2, address(0), ""),
+            before,
+            "quote moved under a consistent rescale"
+        );
+    }
+
+
+    function testGetFeeRevertZeroVerifyLegOnly() public {
+        // The root-relay leg still quotes; only the verify estimate is zeroed.
+        // Round 5 asserted both directions and the round-6 rewrite kept one.
+        priceFeed.setZeroFeeForGas(VERIFY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroVerifyLegOnlyForHomeDestination() public {
+        // On the home branch the root-relay leg is skipped, so the verify guard
+        // is the only gas guard on the path.
+        uint32 flareEid = HOME_EID;
+        feeLib.setDstConfigs(_eids(flareEid), _dstConfigs(_config()));
+        // No PriceFeed entry for this eid at all: gasPriceInUnit defaults to 0.
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, flareEid)
+        );
+        feeLib.getFee(flareEid, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroPriceRatio() public {
+        // Reachable with a nonzero fee: the OP-stack model prices the L1 leg
+        // from Ethereum's entry while returning the destination's own ratio.
+        // Zeroed on the verify leg only, or the root leg's guard would catch it.
+        priceFeed.setZeroRatioForGas(VERIFY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroRootRelayRatioOnly() public {
+        // The verify leg's ratio is fine; only the root-relay estimate's is zero.
+        priceFeed.setZeroRatioForGas(ROOT_RELAY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    function testGetFeeRevertZeroRootRelayLegOnly() public {
+        // The verify leg still quotes; only the root relay estimate is zeroed.
+        priceFeed.setZeroFeeForGas(ROOT_RELAY_GAS_UNITS);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.InvalidGasQuote.selector, DST_EID)
+        );
+        feeLib.getFee(DST_EID, 2, address(0), "");
+    }
+
+    // ── Gas inputs ────────────────────────────────────────────────────────────
+
+    function testSetVerifyGasStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.VerifyGasSet(600_000, 9_000);
+        feeLib.setVerifyGas(600_000, 9_000);
+        assertEq(feeLib.verifyGasUnits(), 600_000);
+        assertEq(feeLib.verifyCallDataSize(), 9_000);
+    }
+
+    function testSetRootRelayGasStoresAndEmits() public {
+        vm.expectEmit(true, true, true, true);
+        emit IFdcDVNFeeLib.RootRelayGasSet(700_000, 6_000);
+        feeLib.setRootRelayGas(700_000, 6_000);
+        assertEq(feeLib.rootRelayGasUnits(), 700_000);
+        assertEq(feeLib.rootRelayCallDataSize(), 6_000);
+    }
+
+    function testGasSettersRevertZero() public {
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setVerifyGas(0, VERIFY_CALL_DATA_SIZE);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setVerifyGas(VERIFY_GAS_UNITS, 0);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setRootRelayGas(0, ROOT_RELAY_CALL_DATA_SIZE);
+        vm.expectRevert(IFdcDVNFeeLib.InvalidConfig.selector);
+        feeLib.setRootRelayGas(ROOT_RELAY_GAS_UNITS, 0);
+    }
+
+    function testGasSettersRevertNonOwner() public {
+        bytes memory err =
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF));
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(err);
+        feeLib.setVerifyGas(600_000, 9_000);
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(err);
+        feeLib.setRootRelayGas(700_000, 6_000);
     }
 
     // ── Ownership ─────────────────────────────────────────────────────────────
 
     function testRenounceOwnershipDisabled() public {
-        vm.expectRevert(IFdcDVNFeeLib.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         feeLib.renounceOwnership();
     }
 
@@ -690,18 +753,31 @@ contract FdcDVNFeeLibTest is Test {
         uint256 expected = feeLib.getFee(DST_EID, 2, address(0xABCD), "");
         assertEq(dvn.getFee(DST_EID, 2, address(0xABCD), ""), expected);
         assertGt(expected, 0);
+
+        // The option rejection lives in the fee lib, so prove it reaches the
+        // caller through the DVN's own send-side entry point.
+        vm.expectRevert(IFdcDVNFeeLib.UnsupportedOptions.selector);
+        dvn.getFee(DST_EID, 2, address(0xABCD), "opts");
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     function _config() internal pure returns (IFdcDVNFeeLib.DstConfig memory) {
         return
-            IFdcDVNFeeLib.DstConfig({
-                fixedUsd: FIXED_USD,
-                gasUnits: GAS_UNITS,
-                callDataSize: CALL_DATA_SIZE,
-                gasPremiumBps: GAS_PREMIUM_BPS
-            });
+            IFdcDVNFeeLib.DstConfig({fixedUsd: FIXED_USD, minFeeWei: 0});
+    }
+
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) internal pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _dstConfigs(
+        IFdcDVNFeeLib.DstConfig memory _dstConfig
+    ) internal pure returns (IFdcDVNFeeLib.DstConfig[] memory dstConfigs) {
+        dstConfigs = new IFdcDVNFeeLib.DstConfig[](1);
+        dstConfigs[0] = _dstConfig;
     }
 
     // A fresh proxy with the default wiring but custom native decimals.
@@ -711,7 +787,7 @@ contract FdcDVNFeeLibTest is Test {
         FdcDVNFeeLib lib = FdcDVNFeeLib(
             address(new FdcDVNFeeLibProxy(address(new FdcDVNFeeLib()), address(this), config))
         );
-        lib.setDstConfig(DST_EID, _config());
+        lib.setDstConfigs(_eids(DST_EID), _dstConfigs(_config()));
         return lib;
     }
 
@@ -720,31 +796,42 @@ contract FdcDVNFeeLibTest is Test {
             IIFdcDVNFeeLib.FeeLibConfig({
                 srcNativeDecimals: 18,
                 priceFeed: address(priceFeed),
-                ftsoV2Source: address(0),
-                srcNativeFeedId: SRC_FEED_ID,
-                maxSrcUsdAge: MAX_SRC_USD_AGE
+                verifyGasUnits: VERIFY_GAS_UNITS,
+                verifyCallDataSize: VERIFY_CALL_DATA_SIZE,
+                rootRelayGasUnits: ROOT_RELAY_GAS_UNITS,
+                rootRelayCallDataSize: ROOT_RELAY_CALL_DATA_SIZE,
+                fdcHomeEid: HOME_EID
             });
     }
 
     // Mirrors MockLayerZeroPriceFeed's math (itself the pinned PriceFeed
     // default model) for the verifyPacket transaction.
     function _verifyFee() internal pure returns (uint256) {
-        uint256 remoteFee = (uint256(CALL_DATA_SIZE) * GAS_PER_BYTE + GAS_UNITS) * GAS_PRICE;
+        return _gasFee(VERIFY_CALL_DATA_SIZE, VERIFY_GAS_UNITS);
+    }
+
+    // Same, for relaying one FDC Merkle root to the destination mirror Relay.
+    function _rootRelayFee() internal pure returns (uint256) {
+        return _gasFee(ROOT_RELAY_CALL_DATA_SIZE, ROOT_RELAY_GAS_UNITS);
+    }
+
+    function _gasFee(uint32 _callDataSize, uint64 _gasUnits) internal pure returns (uint256) {
+        uint256 remoteFee = (uint256(_callDataSize) * GAS_PER_BYTE + _gasUnits) * GAS_PRICE;
         return (remoteFee * PRICE_RATIO) / 1e20;
     }
 
-    // Same, for the commitVerification transaction (fixed calldata size and
-    // gas units).
-    function _commitFee() internal view returns (uint256) {
-        uint256 remoteFee =
-            (feeLib.COMMIT_CALL_DATA_SIZE() * GAS_PER_BYTE + feeLib.COMMIT_GAS_UNITS()) * GAS_PRICE;
-        return (remoteFee * PRICE_RATIO) / 1e20;
+    // fixedUsd (1e18) -> source native wei, undoing the PriceFeed's 1e20 scale.
+    function _fixedTerm(uint128 _srcNativeUsd, uint8 _decimals) internal pure returns (uint256) {
+        return Math.mulDiv(
+            FIXED_USD,
+            uint256(1e20) * (10 ** _decimals),
+            uint256(1e18) * _srcNativeUsd,
+            Math.Rounding.Ceil
+        );
     }
 
-    function _expectedFee(uint256 _srcUsd) internal view returns (uint256) {
-        uint256 gasFee =
-            Math.mulDiv(_verifyFee() + _commitFee(), GAS_PREMIUM_BPS, 10_000, Math.Rounding.Ceil);
-        return gasFee + Math.mulDiv(FIXED_USD, 1e18, _srcUsd, Math.Rounding.Ceil);
+    function _expectedFee(uint128 _srcNativeUsd) internal pure returns (uint256) {
+        return _verifyFee() + _rootRelayFee() + _fixedTerm(_srcNativeUsd, 18);
     }
 
     function _implementation(address _proxy) internal view returns (address) {
@@ -753,27 +840,4 @@ contract FdcDVNFeeLibTest is Test {
         return address(uint160(uint256(vm.load(_proxy, slot))));
     }
 
-    function _mockFtso(
-        bytes21 _feedId,
-        uint256 _valueWei,
-        uint256 _timestamp
-    )
-        internal
-    {
-        vm.etch(REGISTRY, hex"00");
-        vm.etch(FTSO, hex"00");
-        vm.mockCall(
-            REGISTRY,
-            abi.encodeWithSelector(
-                IFlareContractRegistry.getContractAddressByHash.selector,
-                keccak256(abi.encode("FtsoV2"))
-            ),
-            abi.encode(FTSO)
-        );
-        vm.mockCall(
-            FTSO,
-            abi.encodeWithSelector(IFtsoV2PriceStore.getFeedByIdInWei.selector, _feedId),
-            abi.encode(_valueWei, uint64(_timestamp))
-        );
-    }
 }

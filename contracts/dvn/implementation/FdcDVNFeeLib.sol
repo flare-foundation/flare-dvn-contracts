@@ -1,64 +1,63 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
-import {ContractRegistry} from "flare-periphery/src/flare/ContractRegistry.sol";
 import {ILayerZeroPriceFeed} from
     "@layerzerolabs/lz-evm-messagelib-v2/contracts/interfaces/ILayerZeroPriceFeed.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {OwnableWithTimelock} from "../../utils/implementation/OwnableWithTimelock.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
-import {IFtsoV2PriceStore} from "../../userInterfaces/IFtsoV2PriceStore.sol";
 
 /**
  * @title FdcDVNFeeLib
- * @notice Prices FDC DVN jobs from LayerZero PriceFeed gas estimates plus an
- *         optional fixed USD term converted at the FTSO source-native price.
+ * @notice Prices FDC DVN jobs from LayerZero PriceFeed gas estimates - the
+ *         destination `verifyPacket` and FDC root relaying - plus a fixed USD
+ *         term converted at the PriceFeed's own source-native USD price.
  *         Detectably missing or invalid inputs revert; `IFdcDVNFeeLib`
  *         documents the formula and failures.
- * @dev UUPS proxy with a stable address; upgrades use its owner-timelock
- *      path (immediate while the duration is zero).
+ * @dev UUPS implementation behind an ERC-1967 proxy, whose address is the
+ *      stable one; upgrades use its owner-timelock path (immediate while the
+ *      duration is zero).
  */
 contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
-    uint256 public constant BPS_DENOMINATOR = 10000;
+    using EnumerableSet for EnumerableSet.UintSet;
 
     // Caps `10 ** decimals` and rejects mistyped values; covers realistic
     // native tokens.
     uint8 public constant MAX_NATIVE_DECIMALS = 36;
 
-    // `commitVerification(bytes,bytes32)` calldata is 196 bytes (selector +
-    // offset + length + 81-byte header padded to 3 words + payload hash);
-    // rounded to 200. Destination-independent.
-    uint256 public constant COMMIT_CALL_DATA_SIZE = 200;
+    // `fixedUsd` is 1e18-scaled USD.
+    uint256 public constant USD_SCALE = 1e18;
 
-    // `commitVerification` gas, including the 21k tx overhead and excluding
-    // calldata. Measured against the pinned contracts: ~84k at 1 ULN DVN,
-    // ~117k at 5, +~8.3k each (test/CommitVerificationGas.t.sol); 150k covers
-    // ~8. The fee interface cannot see an OApp's receive-ULN config, so the
-    // worker must refuse larger routes (AGENTS.md) — or this constant be
-    // re-measured and raised first. Route `gasUnits` absorbs any same-chain
-    // metering anomaly.
-    uint256 public constant COMMIT_GAS_UNITS = 150_000;
-
-    // Sequential proxy storage (initialized, not immutable). Append-only:
-    // never reorder/remove; add new state only at the end. Ownership,
-    // initialization, and timelock use ERC-7201 namespaces; the
-    // implementation pointer uses ERC-1967.
+    // Sequential proxy storage (initialized, not immutable). Append-only once
+    // an implementation is live: never reorder/remove; add new state only at
+    // the end. Ownership, initialization, and timelock use ERC-7201
+    // namespaces; the implementation pointer uses ERC-1967.
 
     // Decimals of this (source) chain's native token.
     uint8 public srcNativeDecimals;
+
+    // Global, sized for the supported worst case: the work is logically the
+    // same wherever the packet lands, though actual gas moves with the Relay
+    // and ULN implementations and the chain's own pricing.
+    uint64 public verifyGasUnits;
+    uint32 public verifyCallDataSize;
+    uint64 public rootRelayGasUnits;
+    uint32 public rootRelayCallDataSize;
+
+    // The destination whose canonical Relay already holds this deployment's FDC
+    // roots, so nothing is relayed to it. Zero exempts no destination.
+    uint32 public fdcHomeEid;
 
     mapping(uint32 dstEid => DstConfig) public dstConfigs;
 
     // LayerZero PriceFeed on this chain; zero disables quoting (fail closed).
     address public priceFeed;
 
-    // FtsoV2-compatible USD source; zero means ContractRegistry resolution.
-    address public ftsoV2Source;
-
-    bytes21 public srcNativeFeedId;
-    uint64 public maxSrcUsdAge;
+    // Mirrors the nonzero `dstConfigs` keys.
+    EnumerableSet.UintSet private configuredDstEids;
 
     /// @dev Disables initializers so the logic contract cannot be taken over.
     ///      The upgrade validator flags any constructor, hence the waiver;
@@ -82,41 +81,49 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         );
         __Ownable_init(_initialOwner);
         srcNativeDecimals = _config.srcNativeDecimals;
+        fdcHomeEid = _config.fdcHomeEid;
         _setPriceFeed(_config.priceFeed);
-        _setFtsoV2Source(_config.ftsoV2Source);
-        _setSrcNativeFeedId(_config.srcNativeFeedId);
-        _setMaxSrcUsdAge(_config.maxSrcUsdAge);
+        _setVerifyGas(_config.verifyGasUnits, _config.verifyCallDataSize);
+        _setRootRelayGas(_config.rootRelayGasUnits, _config.rootRelayCallDataSize);
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function setDstConfig(
-        uint32 _dstEid,
-        DstConfig calldata _config
+    function setDstConfigs(
+        uint32[] calldata _dstEids,
+        DstConfig[] calldata _configs
+    )
+        external
+        onlyOwnerWithTimelock
+    {
+        require(_dstEids.length == _configs.length, LengthMismatch());
+
+        for (uint256 i = 0; i < _dstEids.length; i++) {
+            uint32 dstEid = _dstEids[i];
+            DstConfig calldata config = _configs[i];
+            // Nonzero fixedUsd marks the destination configured, and is the only
+            // margin over modelled cost.
+            require(dstEid != 0 && config.fixedUsd != 0, InvalidConfig());
+            dstConfigs[dstEid] = config;
+            // An upsert: false here just means already tracked.
+            configuredDstEids.add(dstEid);
+            emit DstConfigSet(dstEid, config);
+        }
+    }
+
+    /// @inheritdoc IIFdcDVNFeeLib
+    function removeDstConfigs(
+        uint32[] calldata _dstEids
     )
         external
         onlyOwner
     {
-        require(
-            _dstEid != 0 &&
-            _config.gasUnits != 0 &&
-            _config.callDataSize != 0 &&
-            _config.gasPremiumBps >= BPS_DENOMINATOR,
-            InvalidConfig()
-        );
-        dstConfigs[_dstEid] = _config;
-        emit DstConfigSet(_dstEid, _config);
-    }
-
-    /// @inheritdoc IIFdcDVNFeeLib
-    function removeDstConfig(
-        uint32 _dstEid
-    )
-        external
-        onlyOwner
-    {
-        require(dstConfigs[_dstEid].gasUnits != 0, UnknownDestination(_dstEid));
-        delete dstConfigs[_dstEid];
-        emit DstConfigRemoved(_dstEid);
+        for (uint256 i = 0; i < _dstEids.length; i++) {
+            uint32 dstEid = _dstEids[i];
+            // remove() returns false for an eid that was never priced.
+            require(configuredDstEids.remove(dstEid), UnknownDst(dstEid));
+            delete dstConfigs[dstEid];
+            emit DstConfigRemoved(dstEid);
+        }
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
@@ -124,75 +131,95 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         address _priceFeed
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setPriceFeed(_priceFeed);
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function setFtsoV2Source(
-        address _source
+    function setVerifyGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
-        _setFtsoV2Source(_source);
+        _setVerifyGas(_gasUnits, _callDataSize);
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function setSrcNativeFeedId(
-        bytes21 _feedId
+    function setRootRelayGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
-        _setSrcNativeFeedId(_feedId);
+        _setRootRelayGas(_gasUnits, _callDataSize);
     }
 
-    /// @inheritdoc IIFdcDVNFeeLib
-    function setMaxSrcUsdAge(
-        uint64 _maxAge
-    )
-        external
-        onlyOwner
+    /// @inheritdoc IFdcDVNFeeLib
+    function getConfiguredDstEids()
+        external view
+        returns (uint32[] memory _dstEids)
     {
-        _setMaxSrcUsdAge(_maxAge);
+        uint256[] memory values = configuredDstEids.values();
+        _dstEids = new uint32[](values.length);
+        for (uint256 i = 0; i < values.length; i++) {
+            // Values only ever enter through setDstConfigs's uint32 parameter.
+            _dstEids[i] = uint32(values[i]);
+        }
     }
 
     /// @inheritdoc IFdcDVNFeeLib
     function getFee(
         uint32 _dstEid,
-        uint64 /* _confirmations */,
+        uint64 _confirmations,
         address /* _sender */,
-        bytes calldata /* _options */
+        bytes calldata _options
     )
         external view
         returns (uint256 _fee)
     {
+        // No option type is supported, so reject rather than charge for an
+        // instruction that would be discarded, as LayerZero's own fee lib does.
+        require(_options.length == 0, UnsupportedOptions());
+        // Pricing ignores the count, but this is a public quoting surface: a
+        // price for a job FDC can never attest would be a misleading answer.
+        require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
+
         DstConfig memory config = dstConfigs[_dstEid];
-        require(config.gasUnits != 0, UnknownDestination(_dstEid));
+        require(config.fixedUsd != 0, UnknownDst(_dstEid));
         address feed = priceFeed;
         require(feed != address(0), PriceFeedNotSet());
 
         // Price each transaction separately because L2 fee models charge
         // per-transaction overhead.
-        (uint256 verifyFee, uint128 priceRatio, uint128 ratioDenominator, ) =
-            ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, config.callDataSize, config.gasUnits);
-        (uint256 commitFee, , , ) =
-            ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, COMMIT_CALL_DATA_SIZE, COMMIT_GAS_UNITS);
-        // An unconfigured PriceFeed entry returns zero instead of reverting;
-        // a nonzero fixed term must not mask that, so fail closed here.
-        require(
-            verifyFee != 0 && commitFee != 0 && priceRatio != 0 && ratioDenominator != 0,
-            InvalidGasQuote(_dstEid)
-        );
+        (uint256 verifyFee, uint128 priceRatio, uint128 ratioDenominator, uint128 srcNativeUsd) =
+            ILayerZeroPriceFeed(feed).estimateFeeByEid(_dstEid, verifyCallDataSize, verifyGasUnits);
+        // An unconfigured entry returns zero rather than reverting, so fail
+        // closed. A zero ratio with a nonzero fee is reachable: the OP-stack
+        // model prices the L1 leg from Ethereum's entry, not the destination's.
+        require(verifyFee != 0 && priceRatio != 0 && ratioDenominator != 0, InvalidGasQuote(_dstEid));
+        _fee = verifyFee;
 
-        // Round both divisions up to avoid quoting below modelled cost.
-        _fee = Math.mulDiv(verifyFee + commitFee, config.gasPremiumBps, BPS_DENOMINATOR, Math.Rounding.Ceil);
-        if (config.fixedUsd != 0) {
-            uint256 srcUsd = _srcUsdPrice();
-            _fee += Math.mulDiv(config.fixedUsd, 10 ** srcNativeDecimals, srcUsd, Math.Rounding.Ceil);
+        if (_dstEid != fdcHomeEid) {
+            _fee += _rootRelayFee(feed, _dstEid);
         }
+
+        // The floor guards the summed gas legs - the terms a collapsed model
+        // can shrink - before the margin is added, so the margin is never
+        // absorbed into covering gas.
+        _fee = Math.max(_fee, config.minFeeWei);
+
+        require(srcNativeUsd != 0, InvalidSrcUsdPrice());
+        // Round up to avoid quoting below the modelled cost.
+        _fee += Math.mulDiv(
+            config.fixedUsd,
+            uint256(ratioDenominator) * (10 ** srcNativeDecimals),
+            USD_SCALE * uint256(srcNativeUsd),
+            Math.Rounding.Ceil
+        );
     }
 
     /**
@@ -214,18 +241,6 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         super.upgradeToAndCall(_newImplementation, _data);
     }
 
-    /**
-     * @notice Disabled to prevent permanently frozen administration; rotate
-     *         governance through two-step ownership transfer.
-     */
-    function renounceOwnership()
-        public
-        pure
-        override
-    {
-        revert RenounceDisabled();
-    }
-
     /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the
     ///      `upgradeToAndCall` wrapper above.
     function _authorizeUpgrade(
@@ -244,53 +259,40 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         emit PriceFeedSet(_priceFeed);
     }
 
-    function _setFtsoV2Source(
-        address _source
+    function _setVerifyGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         internal
     {
-        ftsoV2Source = _source;
-        emit FtsoV2SourceSet(_source);
+        require(_gasUnits != 0 && _callDataSize != 0, InvalidConfig());
+        verifyGasUnits = _gasUnits;
+        verifyCallDataSize = _callDataSize;
+        emit VerifyGasSet(_gasUnits, _callDataSize);
     }
 
-    function _setSrcNativeFeedId(
-        bytes21 _feedId
+    function _setRootRelayGas(
+        uint64 _gasUnits,
+        uint32 _callDataSize
     )
         internal
     {
-        require(_feedId != bytes21(0), InvalidFeedId());
-        srcNativeFeedId = _feedId;
-        emit SrcNativeFeedIdSet(_feedId);
+        require(_gasUnits != 0 && _callDataSize != 0, InvalidConfig());
+        rootRelayGasUnits = _gasUnits;
+        rootRelayCallDataSize = _callDataSize;
+        emit RootRelayGasSet(_gasUnits, _callDataSize);
     }
 
-    function _setMaxSrcUsdAge(
-        uint64 _maxAge
+    function _rootRelayFee(
+        address _feed,
+        uint32 _dstEid
     )
-        internal
+        private view
+        returns (uint256)
     {
-        require(_maxAge != 0, InvalidAge());
-        maxSrcUsdAge = _maxAge;
-        emit MaxSrcUsdAgeSet(_maxAge);
-    }
-
-    function _srcUsdPrice()
-        internal view
-        returns (uint256 _usd)
-    {
-        address source = ftsoV2Source;
-        IFtsoV2PriceStore ftsoV2 = source != address(0)
-            ? IFtsoV2PriceStore(source)
-            // Registry-resolved FtsoV2, read via the view declaration in
-            // IFtsoV2PriceStore (see there for the STATICCALL soundness of
-            // the payable production signature).
-            : IFtsoV2PriceStore(ContractRegistry.getContractAddressByHash(keccak256(abi.encode("FtsoV2"))));
-        (uint256 value, uint64 timestamp) = ftsoV2.getFeedByIdInWei(srcNativeFeedId);
-        require(
-            value != 0 &&
-            timestamp <= block.timestamp &&
-            block.timestamp - timestamp <= maxSrcUsdAge,
-            StaleSrcUsdPrice()
-        );
-        return value;
+        (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
+            ILayerZeroPriceFeed(_feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
+        require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
+        return rootRelayFee;
     }
 }

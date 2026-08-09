@@ -22,15 +22,15 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Verification parameters for one supported source chain. A source
      *         is accepted while its config is present (`fdcSourceId` non-zero).
      * @param fdcSourceId FDC source id attested for that chain (e.g. `testETH`).
-     * @param sourceEndpointV2 LayerZero EndpointV2 address on the source chain
+     * @param srcEndpointV2 LayerZero EndpointV2 address on the source chain
      *        (the expected `PacketSent` emitter).
      * @param requiredConfirmations Minimum source-chain confirmations an FDC
      *        proof must request; stronger proofs are accepted and their proven
      *        value is forwarded to `ReceiveUln302`.
      */
-    struct SourceConfig {
+    struct SrcConfig {
         bytes32 fdcSourceId;
-        address sourceEndpointV2;
+        address srcEndpointV2;
         uint16 requiredConfirmations;
     }
 
@@ -58,13 +58,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when a source chain's verification config is added.
+     * @notice Emitted when a source chain's verification config is set or
+     *         updated.
      * @param srcEid LayerZero endpoint id of the source chain.
-     * @param config The added configuration.
+     * @param config The configuration now in force.
      */
-    event SourceConfigAdded(
+    event SrcConfigSet(
         uint32 indexed srcEid,
-        SourceConfig config
+        SrcConfig config
     );
 
     /**
@@ -72,7 +73,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         verification submissions are blocked.
      * @param srcEid LayerZero endpoint id of the source chain.
      */
-    event SourceConfigRemoved(
+    event SrcConfigRemoved(
         uint32 indexed srcEid
     );
 
@@ -105,12 +106,20 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Emitted when the pricing hook is set or cleared.
-     * @param feeLib The new fee lib (zero address clears it; jobs are then
-     *        quoted at zero).
+     * @notice Emitted when the pricing hook is set or replaced.
+     * @param feeLib The new fee lib; never zero.
      */
     event FeeLibSet(
         address feeLib
+    );
+
+    /**
+     * @notice Emitted when the `ReceiveUln302` this DVN votes through is set
+     *         or replaced.
+     * @param receiveUln302 The new receive library; never zero.
+     */
+    event ReceiveUln302Set(
+        address receiveUln302
     );
 
     /**
@@ -152,8 +161,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when send-side requested confirmations exceed FDC's
-     *         `uint16` ceiling.
+     * @notice Reverts when requested confirmations exceed FDC's `uint16`
+     *         ceiling: the send-side demand on `getFee`/`assignJob`, and
+     *         `_minConfirmations` on `needsVerification`.
      * @param confirmations The requested confirmations.
      */
     error ConfirmationsExceedFdcMax(
@@ -213,15 +223,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when a source chain has no configuration.
      * @param srcEid The source endpoint id.
      */
-    error SourceNotConfigured(
-        uint32 srcEid
-    );
-
-    /**
-     * @notice Reverts when adding a config for an already-configured source.
-     * @param srcEid The source endpoint id.
-     */
-    error SourceAlreadyConfigured(
+    error SrcNotConfigured(
         uint32 srcEid
     );
 
@@ -229,7 +231,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when the packet destination EID is not this chain's EID.
      * @param have The observed destination EID.
      */
-    error WrongPacketDestinationEid(
+    error WrongPacketDstEid(
         uint32 have
     );
 
@@ -247,6 +249,16 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts when the proven `PacketSent` data does not begin at the
+     *         offset Solidity's encoder emits, i.e. the envelope was crafted
+     *         rather than encoded.
+     * @param offset The observed offset of the first tuple member.
+     */
+    error MalformedPacketSentData(
+        uint256 offset
+    );
+
+    /**
      * @notice Reverts when a source config's required confirmations is zero.
      */
     error InvalidConfirmations();
@@ -259,7 +271,12 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice Reverts when a source config's FDC source id is zero.
      */
-    error InvalidSourceConfig();
+    error InvalidSrcConfig();
+
+    /**
+     * @notice Reverts when a batch setter's parallel arrays differ in length.
+     */
+    error LengthMismatch();
 
     /**
      * @notice Reverts when the caller is not an allowed message library.
@@ -293,21 +310,51 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
+     * @notice Reverts when excess `msg.value` cannot be returned to the
+     *         `verifyPacket` caller.
+     * @param recipient The caller receiving the refund.
+     * @param amount The attempted refund in wei.
      */
-    error RenounceDisabled();
+    error ExcessFeeRefundFailed(
+        address recipient,
+        uint256 amount
+    );
 
     /**
-     * @notice Reverts when `assignJob` receives non-zero `msg.value`; the DVN
-     *         is paid via `getFee` and has no native-recovery path.
+     * @notice Reverts when `assignJob` receives non-zero `msg.value`. The job
+     *         fee is the value `assignJob` returns, which the send library
+     *         accrues; nothing should be sent with the call, and the DVN has
+     *         no native-recovery path. `getFee` is a view and pays nothing.
      */
     error NonZeroValue();
+
+    /**
+     * @notice Reverts when the fee lib quotes zero. A configured lib returning
+     *         zero would sell verification for free, so it fails closed rather
+     *         than being forwarded. Under the current `FdcDVNFeeLib` a valid
+     *         quote always carries a nonzero `fixedUsd` term; the pricing hook
+     *         is replaceable, so that is a property of today's lib.
+     * @param dstEid The destination endpoint id quoted.
+     */
+    error ZeroFeeQuoted(
+        uint32 dstEid
+    );
+
+    /**
+     * @notice Reverts when DVN options are attached to a quote or a job. No
+     *         option type is supported, so accepting one would take payment for
+     *         an instruction that is never honoured. Enforced here rather than
+     *         only in the fee lib, which is replaceable.
+     */
+    error UnsupportedOptions();
 
     /**
      * @notice Verifies an FDC proof of a source `PacketSent` log and forwards
      *         its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.
-     * @dev Forwards all `msg.value` to the Relay, which must cover its fee.
+     * @dev Forwards exactly `effectiveRelayFee()` to the Relay and refunds any
+     *      excess to the caller after verification. The caller must accept the
+     *      refund when it overpays; an exact payment requires no receive hook.
      *      The proof must meet the source confirmation floor; the proven
      *      count is forwarded. A submission that does not strengthen the
      *      active vote reverts atomically (`AlreadyVerified`). Probe
@@ -318,6 +365,75 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         IEVMTransaction.Proof calldata _proof
     )
         external payable;
+
+    /**
+     * @notice Buys a verification job for one outbound packet. Callable only
+     *         by an allowlisted message library, which is what makes the quote
+     *         binding rather than advisory. Refused while paused: the pause is
+     *         a mesh-wide kill switch, so a paused instance stops taking on
+     *         obligations as well as stopping verification.
+     * @param _param The job, whose `dstEid` selects the destination priced.
+     * @param _options Must be empty; no option type is supported.
+     * @return Fee in source-chain native wei, from the fee lib.
+     * @dev Payable only to satisfy `ILayerZeroDVN`; any value reverts, since
+     *      the fee is what this returns and there is no native-recovery path.
+     *      Redeclared for the reason given on `getFee`.
+     */
+    function assignJob(
+        AssignJobParam calldata _param,
+        bytes calldata _options
+    )
+        external payable
+        override
+        returns (uint256);
+
+    /**
+     * @notice Quotes a verification job without buying it. Permissionless, so
+     *         it is also how an OApp discovers whether a route is served: an
+     *         unpriced destination reverts rather than quoting zero, and a
+     *         paused DVN reverts with `IsPaused` rather than advertising a
+     *         route it will not sell. A successful quote is not a promise
+     *         that `assignJob` will succeed: it checks neither the caller's
+     *         message library nor anything that may change before the send.
+     *         Pausing here is a state check, not caller authorization; for a
+     *         price while paused, read the fee lib directly.
+     * @param _dstEid LayerZero endpoint id of the destination chain.
+     * @param _confirmations Requested source confirmations. Ceiling-checked
+     *        here and forwarded; the current fee lib does not vary its price
+     *        with them.
+     * @param _sender The source OApp, forwarded to the replaceable fee lib.
+     * @param _options Must be empty; no option type is supported.
+     * @return Fee in source-chain native wei.
+     * @dev Redeclared from `ILayerZeroDVN`, which documents its functions with
+     *      `//` comments: inheriting those resolves to nothing and would leave
+     *      both send-side entry points absent from devdoc and userdoc. The
+     *      signature is compiler-checked against the base.
+     */
+    function getFee(
+        uint32 _dstEid,
+        uint64 _confirmations,
+        address _sender,
+        bytes calldata _options
+    )
+        external view
+        override
+        returns (uint256);
+
+    /**
+     * @notice Returns the fee this DVN currently forwards for one FDC proof.
+     * @dev Returns zero while the DVN is exempt in the Relay; otherwise
+     *      returns `protocolFeeInWei(FDC_PROTOCOL_ID)`. The configured Relay
+     *      must expose `feeExemptAddress`; legacy Relays without that getter
+     *      are not supported.
+     *      Reads the currently configured Relay only, so it is not
+     *      round-sensitive: for a voting round below that Relay's cutover
+     *      boundary the call is served by a predecessor with its own fee
+     *      schedule, which this value does not reflect.
+     * @return The effective Relay verification fee in wei.
+     */
+    function effectiveRelayFee()
+        external view
+        returns (uint256);
 
     /**
      * @notice Returns whether the FDC root for a voting round is finalized.
@@ -335,10 +451,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         for the packet or its vote is below `_minConfirmations`.
      * @param _headerHash keccak256 of the packet header.
      * @param _payloadHash The packet payload hash.
-     * @param _minConfirmations The confirmations the intended consumer needs
-     *        (typically the serviced OApp's receive-ULN `confirmations`).
+     * @param _minConfirmations The depth the caller intends to prove; this
+     *        function discovers none of the inputs to it. A worker passes the
+     *        target it computes (the receive-ULN `confirmations`, this DVN's
+     *        source floor, and the confirmations assigned with the job).
      * @dev Reflects only live ULN state; it does not check proof validity,
-     *      pause state, source config, or Endpoint lifecycle.
+     *      pause state, source config, or Endpoint lifecycle. Reverts with
+     *      `ConfirmationsExceedFdcMax` above 65,535, which no FDC proof can
+     *      satisfy — a silent `true` would loop the worker.
      */
     function needsVerification(
         bytes32 _headerHash,
@@ -352,13 +472,13 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Returns the verification config for a source chain.
      * @param _srcEid LayerZero endpoint id of the source chain.
      */
-    function sourceConfigs(
+    function srcConfigs(
         uint32 _srcEid
     )
         external view
         returns (
             bytes32 fdcSourceId,
-            address sourceEndpointV2,
+            address srcEndpointV2,
             uint16 requiredConfirmations
         );
 
@@ -380,7 +500,18 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     function getMessageLibs() external view returns (address[] memory);
 
     /**
-     * @notice The pricing hook jobs are quoted with (zero address when unset).
+     * @notice The source endpoint ids currently configured. Sources are the
+     *         trust surface, so what this DVN accepts attestations for is an
+     *         on-chain fact. Order is not stable across removals
+     *         (swap-and-pop).
+     * @return _srcEids The endpoint ids with a configured source.
+     */
+    function getConfiguredSrcEids() external view returns (uint32[] memory _srcEids);
+
+    /**
+     * @notice The pricing hook jobs are quoted with. Never zero on an
+     *         initialized proxy: initialization requires it and it cannot be
+     *         cleared.
      */
     function feeLib() external view returns (IFdcDVNFeeLib);
 

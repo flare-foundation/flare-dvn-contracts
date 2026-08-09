@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 /**
  * @title MockRelay
- * @notice Minimal stand-in for the Flare `Relay` used by the DVN and price
- *         store tests. It does not inherit `IRelay`: the consumers dispatch
- *         by selector at runtime, so a contract exposing the same signatures
- *         is a valid target.
+ * @notice Minimal stand-in for the Flare `Relay`. It does not inherit
+ *         `IRelay`: the consumers dispatch by selector at runtime, so a
+ *         contract exposing the same signatures is a valid target.
  */
 contract MockRelay {
     bool public verifyReturn = true;
@@ -20,17 +19,18 @@ contract MockRelay {
     // test that set only the correct arguments fails loudly on a mismatched
     // protocol id or round instead of silently passing.
     mapping(uint256 protocolId => uint256) public feeByProtocol;
+    mapping(address account => bool) public feeExemptAddress;
     mapping(uint256 protocolId => mapping(uint256 votingRound => bool)) public finalizedByProtocolRound;
 
-    // When set, `verify` reenters `reenterTarget` with `reenterData` once
-    // (reentrancy-guard tests).
+    // Zero marks a pure mirror, matching the canonical Relay: only the chain
+    // whose voter set signs the roots has a signing-policy setter. The deploy
+    // script reads this to tell the FDC home chain from a mirror.
+    address public signingPolicySetter;
+
+    // When set, `verify` reenters `reenterTarget` with `reenterData` once, for
+    // the tests that drive the live-vote guard through a reentrant submission.
     address public reenterTarget;
     bytes public reenterData;
-
-    // Round schedule served by `stateData` (the store reads it at
-    // initialization).
-    uint32 public firstVotingRoundStartTs;
-    uint8 public votingEpochDurationSeconds;
 
     // Everything the last `verify` call received, so tests can assert the
     // exact tuple forwarded to the Relay (protocol id, round, leaf, proof,
@@ -52,6 +52,14 @@ contract MockRelay {
         verifyReturn = _v;
     }
 
+    function setSigningPolicySetter(
+        address _setter
+    )
+        external
+    {
+        signingPolicySetter = _setter;
+    }
+
     function setFee(
         uint256 _protocolId,
         uint256 _fee
@@ -59,6 +67,15 @@ contract MockRelay {
         external
     {
         feeByProtocol[_protocolId] = _fee;
+    }
+
+    function setFeeExempt(
+        address _account,
+        bool _exempt
+    )
+        external
+    {
+        feeExemptAddress[_account] = _exempt;
     }
 
     function setFinalized(
@@ -77,16 +94,6 @@ contract MockRelay {
         external
     {
         verifyShouldRevert = _r;
-    }
-
-    function setSchedule(
-        uint32 _firstVotingRoundStartTs,
-        uint8 _votingEpochDurationSeconds
-    )
-        external
-    {
-        firstVotingRoundStartTs = _firstVotingRoundStartTs;
-        votingEpochDurationSeconds = _votingEpochDurationSeconds;
     }
 
     function setReenter(
@@ -111,6 +118,8 @@ contract MockRelay {
         if (verifyShouldRevert) {
             revert MockRelayRevert();
         }
+        uint256 fee = feeExemptAddress[msg.sender] ? 0 : feeByProtocol[_protocolId];
+        require(msg.value >= fee, "too low fee");
         lastProtocolId = _protocolId;
         lastVotingRound = _votingRound;
         lastLeaf = _leaf;
@@ -130,6 +139,12 @@ contract MockRelay {
                     revert(add(result, 0x20), mload(result))
                 }
             }
+        }
+        uint256 refund = msg.value - fee;
+        if (refund != 0) {
+            // solhint-disable-next-line avoid-low-level-calls
+            (bool success, ) = payable(msg.sender).call{value: refund}("");
+            require(success, "refund failed");
         }
         return verifyReturn;
     }
@@ -153,22 +168,4 @@ contract MockRelay {
         return finalizedByProtocolRound[_protocolId][_votingRound];
     }
 
-    function stateData()
-        external view
-        returns (
-            uint8,
-            uint32,
-            uint8,
-            uint32,
-            uint16,
-            uint16,
-            uint32,
-            bool,
-            uint32,
-            bool,
-            uint32
-        )
-    {
-        return (0, firstVotingRoundStartTs, votingEpochDurationSeconds, 0, 0, 0, 0, false, 0, false, 0);
-    }
 }

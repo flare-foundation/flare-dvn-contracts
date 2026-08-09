@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {OwnableWithTimelock} from "./OwnableWithTimelock.sol";
@@ -24,9 +24,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
         EnumerableSet.AddressSet unpausers;
     }
 
-    bytes32 internal constant PAUSE_STATE_POSITION = keccak256(
-        abi.encode(uint256(keccak256("utils.PausableWithRoles.State")) - 1)
-    ) & ~bytes32(uint256(0xff));
+    bytes32 internal constant PAUSE_STATE_POSITION = bytes32(erc7201("utils.PausableWithRoles.State"));
 
     modifier whenNotPaused() {
         require(!_pauseState().paused, IsPaused());
@@ -63,7 +61,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
     {
         PauseState storage state = _pauseState();
         for (uint256 i = 0; i < _pausers.length; i++) {
-            require(_pausers[i] != address(0), ZeroPauseAccount());
+            require(_pausers[i] != address(0), ZeroPauseRoleAccount());
             require(state.pausers.add(_pausers[i]), PauserAlreadyAdded(_pausers[i]));
             emit PauserAdded(_pausers[i]);
         }
@@ -94,7 +92,7 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
     {
         PauseState storage state = _pauseState();
         for (uint256 i = 0; i < _unpausers.length; i++) {
-            require(_unpausers[i] != address(0), ZeroPauseAccount());
+            require(_unpausers[i] != address(0), ZeroPauseRoleAccount());
             require(state.unpausers.add(_unpausers[i]), UnpauserAlreadyAdded(_unpausers[i]));
             emit UnpauserAdded(_unpausers[i]);
         }

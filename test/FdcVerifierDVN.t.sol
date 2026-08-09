@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {FdcVerifierUpgradeMock} from "./utils/FdcVerifierUpgradeMock.sol";
+import {FdcVerifierNestedMigrationMock} from "./utils/FdcVerifierNestedMigrationMock.sol";
 import {FdcVerifierDVNHarness} from "./utils/FdcVerifierDVNHarness.sol";
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IOwnableWithTimelock} from "../contracts/userInterfaces/IOwnableWithTimelock.sol";
@@ -24,14 +25,14 @@ contract FdcVerifierDVNTest is Test {
     uint32 private constant LOCAL_EID = 202;
 
     // Configured source chain.
-    address private constant SOURCE_ENDPOINT = address(0xE7D0);
-    bytes32 private constant SOURCE_ID = bytes32("testSRC");
+    address private constant SRC_ENDPOINT = address(0xE7D0);
+    bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
 
     // A second source chain for multi-pathway tests.
-    address private constant SOURCE_ENDPOINT_B = address(0xE7D1);
-    bytes32 private constant SOURCE_ID_B = bytes32("testSRC2");
+    address private constant SRC_ENDPOINT_B = address(0xE7D1);
+    bytes32 private constant FDC_SOURCE_ID_B = bytes32("testSRC2");
     uint32 private constant SRC_EID_B = 303;
     uint16 private constant REQ_CONFS_B = 5;
 
@@ -81,11 +82,11 @@ contract FdcVerifierDVNTest is Test {
             address(
                 new FdcVerifierDVNProxy(
                     address(impl), address(relay), address(uln), LOCAL_EID, address(this),
-                    address(0), new address[](0)
+                    address(new MockFeeLib()), new address[](0)
                 )
             )
         );
-        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+        dvn.setSrcConfigs(_eids(SRC_EID), _srcConfigs(_srcConfig()));
     }
 
     // ── Initialization (via proxy) ────────────────────────────────────────────
@@ -98,9 +99,12 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testInitializeRevertZeroRelay() public {
+        // The fee lib is deployed before the expectation: `new` is a call, and it
+        // would otherwise consume the expectRevert instead of the proxy doing so.
+        address lib = address(new MockFeeLib());
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         new FdcVerifierDVNProxy(
-            address(impl), address(0), address(uln), LOCAL_EID, address(this), address(0), new address[](0)
+            address(impl), address(0), address(uln), LOCAL_EID, address(this), lib, new address[](0)
         );
     }
 
@@ -164,133 +168,264 @@ contract FdcVerifierDVNTest is Test {
         dvn.initialize(address(relay), address(uln), LOCAL_EID, address(this), address(0), new address[](0));
     }
 
-    function testOwnershipTransferTwoStep() public {
+    function testOwnershipTransferOneStep() public {
+        // One step by decision: atomic and immediate, unrecoverable if the
+        // target is wrong - the deploy pre-flight's owner checks are the
+        // guard, not an acceptance step.
         address newOwner = address(0xA11CE);
         dvn.transferOwnership(newOwner);
-        assertEq(dvn.owner(), address(this), "owner changed before accept");
-        assertEq(dvn.pendingOwner(), newOwner);
-
-        vm.prank(newOwner);
-        dvn.acceptOwnership();
-        assertEq(dvn.owner(), newOwner);
+        assertEq(dvn.owner(), newOwner, "ownership must move in one step");
     }
 
     function testRenounceOwnershipDisabled() public {
-        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         dvn.renounceOwnership();
         assertEq(dvn.owner(), address(this), "owner orphaned");
     }
 
     function testRenounceOwnershipDisabledForNonOwner() public {
         vm.prank(address(0xBEEF));
-        vm.expectRevert(IFdcVerifierDVN.RenounceDisabled.selector);
+        vm.expectRevert(IOwnableWithTimelock.RenounceDisabled.selector);
         dvn.renounceOwnership();
     }
 
     // ── Source config administration ─────────────────────────────────────────
 
-    function testAddSourceConfigStoresAndEmits() public {
-        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
-            fdcSourceId: SOURCE_ID_B,
-            sourceEndpointV2: SOURCE_ENDPOINT_B,
+    function testSetSrcConfigsStoresAndEmits() public {
+        IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
+            fdcSourceId: FDC_SOURCE_ID_B,
+            srcEndpointV2: SRC_ENDPOINT_B,
             requiredConfirmations: REQ_CONFS_B
         });
 
         vm.expectEmit(true, true, true, true);
-        emit IFdcVerifierDVN.SourceConfigAdded(SRC_EID_B, config);
-        dvn.addSourceConfig(SRC_EID_B, config);
+        emit IFdcVerifierDVN.SrcConfigSet(SRC_EID_B, config);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
 
-        (bytes32 sourceId, address endpoint, uint16 confs) = dvn.sourceConfigs(SRC_EID_B);
-        assertEq(sourceId, SOURCE_ID_B);
-        assertEq(endpoint, SOURCE_ENDPOINT_B);
+        (bytes32 fdcSourceId, address endpoint, uint16 confs) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(fdcSourceId, FDC_SOURCE_ID_B);
+        assertEq(endpoint, SRC_ENDPOINT_B);
         assertEq(confs, REQ_CONFS_B);
     }
 
-    function testAddSourceConfigRevertAlreadyConfigured() public {
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
-        );
-        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+    function testSetSrcConfigsOverwritesInPlace() public {
+        // Correcting a floor must not need a remove first: that would leave a
+        // window where the source verifies nothing.
+        IFdcVerifierDVN.SrcConfig memory config = _srcConfig();
+        config.requiredConfirmations = REQ_CONFS + 5;
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SrcConfigSet(SRC_EID, config);
+        dvn.setSrcConfigs(_eids(SRC_EID), _srcConfigs(config));
+
+        (, , uint16 confs) = dvn.srcConfigs(SRC_EID);
+        assertEq(confs, REQ_CONFS + 5, "confirmations not updated in place");
+        assertEq(dvn.getConfiguredSrcEids().length, 1, "an upsert must not duplicate the eid");
     }
 
-    function testAddSourceConfigRevertNonOwner() public {
+    function testSetSrcConfigsRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
     }
 
-    function testAddSourceConfigRevertZeroEid() public {
+    function testSetSrcConfigsRevertZeroEid() public {
         vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
-        dvn.addSourceConfig(0, _sourceConfig());
+        dvn.setSrcConfigs(_eids(0), _srcConfigs(_srcConfig()));
     }
 
-    function testAddSourceConfigRevertZeroSourceId() public {
-        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
+    function testSetSrcConfigsRevertZeroFdcSourceId() public {
+        IFdcVerifierDVN.SrcConfig memory config = _srcConfig();
         config.fdcSourceId = bytes32(0);
-        vm.expectRevert(IFdcVerifierDVN.InvalidSourceConfig.selector);
-        dvn.addSourceConfig(SRC_EID_B, config);
+        vm.expectRevert(IFdcVerifierDVN.InvalidSrcConfig.selector);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
     }
 
-    function testAddSourceConfigRevertZeroEndpoint() public {
-        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
-        config.sourceEndpointV2 = address(0);
+    function testSetSrcConfigsRevertZeroEndpoint() public {
+        IFdcVerifierDVN.SrcConfig memory config = _srcConfig();
+        config.srcEndpointV2 = address(0);
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
-        dvn.addSourceConfig(SRC_EID_B, config);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
     }
 
-    function testAddSourceConfigRevertZeroConfirmations() public {
-        IFdcVerifierDVN.SourceConfig memory config = _sourceConfig();
+    function testSetSrcConfigsRevertZeroConfirmations() public {
+        IFdcVerifierDVN.SrcConfig memory config = _srcConfig();
         config.requiredConfirmations = 0;
         vm.expectRevert(IFdcVerifierDVN.InvalidConfirmations.selector);
-        dvn.addSourceConfig(SRC_EID_B, config);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
     }
 
-    function testRemoveSourceConfigDeletesAndEmits() public {
+    function testRemoveSrcConfigsDeletesAndEmits() public {
         vm.expectEmit(true, true, true, true);
-        emit IFdcVerifierDVN.SourceConfigRemoved(SRC_EID);
-        dvn.removeSourceConfig(SRC_EID);
+        emit IFdcVerifierDVN.SrcConfigRemoved(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
 
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
-        assertEq(sourceId, bytes32(0), "config not deleted");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, bytes32(0), "config not deleted");
     }
 
-    function testRemoveSourceConfigAllowsReAdd() public {
-        dvn.removeSourceConfig(SRC_EID);
-        dvn.addSourceConfig(SRC_EID, _sourceConfig());
+    function testRemoveSrcConfigsAllowsReAdd() public {
+        dvn.removeSrcConfigs(_eids(SRC_EID));
+        dvn.setSrcConfigs(_eids(SRC_EID), _srcConfigs(_srcConfig()));
         dvn.verifyPacket(_validProof());
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
-    function testRemoveSourceConfigRevertNotConfigured() public {
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID_B)
-        );
-        dvn.removeSourceConfig(SRC_EID_B);
+    function testConfiguredSrcEidsMirrorTheConfigs() public {
+        // Sources are the trust surface: what this DVN accepts must be
+        // readable on-chain, tracking add and remove exactly.
+        uint32[] memory eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "setUp configures exactly one source");
+        assertEq(eids[0], SRC_EID, "the configured eid is missing");
+
+        dvn.setSrcConfigs(_eids(40999), _srcConfigs(_srcConfig()));
+        eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 2, "the add was not tracked");
+
+        dvn.removeSrcConfigs(_eids(SRC_EID));
+        eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "remove did not shrink the set");
+        assertEq(eids[0], 40999, "the wrong eid was removed");
     }
 
-    function testRemoveSourceConfigRevertNonOwner() public {
+    function testRemoveSrcConfigsRevertNotConfigured() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SrcNotConfigured.selector, SRC_EID_B)
+        );
+        dvn.removeSrcConfigs(_eids(SRC_EID_B));
+    }
+
+    function testRemoveSrcConfigsRevertNonOwner() public {
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
+    }
+
+    function testSetSrcConfigsWritesEveryBatchEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = SRC_EID_B;
+        eids[1] = 40999;
+        IFdcVerifierDVN.SrcConfig[] memory configs = new IFdcVerifierDVN.SrcConfig[](2);
+        configs[0] = _srcConfig();
+        configs[1] = _srcConfig();
+        configs[1].requiredConfirmations = REQ_CONFS_B;
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SrcConfigSet(eids[0], configs[0]);
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.SrcConfigSet(eids[1], configs[1]);
+        dvn.setSrcConfigs(eids, configs);
+
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID_B);
+        (, , uint16 confs) = dvn.srcConfigs(40999);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "first entry not written");
+        assertEq(confs, REQ_CONFS_B, "second entry not written");
+        assertEq(dvn.getConfiguredSrcEids().length, 3, "both eids must be tracked");
+    }
+
+    function testSetSrcConfigsRevertLengthMismatch() public {
+        uint32[] memory twoEids = new uint32[](2);
+        twoEids[0] = SRC_EID_B;
+        twoEids[1] = 40999;
+        IFdcVerifierDVN.SrcConfig[] memory twoConfigs = new IFdcVerifierDVN.SrcConfig[](2);
+        twoConfigs[0] = _srcConfig();
+        twoConfigs[1] = _srcConfig();
+
+        vm.expectRevert(IFdcVerifierDVN.LengthMismatch.selector);
+        dvn.setSrcConfigs(twoEids, _srcConfigs(_srcConfig()));
+
+        // The surplus direction is the one only a length check catches: the
+        // loop is bounded by the eids, so an extra config would be dropped.
+        vm.expectRevert(IFdcVerifierDVN.LengthMismatch.selector);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), twoConfigs);
+    }
+
+    function testSetSrcConfigsRevertsWholeBatchOnOneBadEntry() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = SRC_EID_B;
+        eids[1] = 0;
+        IFdcVerifierDVN.SrcConfig[] memory configs = new IFdcVerifierDVN.SrcConfig[](2);
+        configs[0] = _srcConfig();
+        configs[1] = _srcConfig();
+
+        vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
+        dvn.setSrcConfigs(eids, configs);
+
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(fdcSourceId, bytes32(0), "the valid entry must not survive the revert");
+    }
+
+    function testSetSrcConfigsRepeatedEidLeavesTheLastInForce() public {
+        // Nothing on-chain rejects a repeat now that this is an upsert, so the
+        // deploy script is what refuses a duplicated srcEid in the config.
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = SRC_EID_B;
+        eids[1] = SRC_EID_B;
+        IFdcVerifierDVN.SrcConfig[] memory configs = new IFdcVerifierDVN.SrcConfig[](2);
+        configs[0] = _srcConfig();
+        configs[1] = _srcConfig();
+        configs[1].requiredConfirmations = REQ_CONFS_B;
+
+        dvn.setSrcConfigs(eids, configs);
+
+        (, , uint16 confs) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(confs, REQ_CONFS_B, "the last entry must win");
+        assertEq(dvn.getConfiguredSrcEids().length, 2, "the repeat must not duplicate the eid");
+    }
+
+    function testRemoveSrcConfigsDeletesEveryBatchEntry() public {
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = SRC_EID;
+        eids[1] = SRC_EID_B;
+
+        dvn.removeSrcConfigs(eids);
+
+        assertEq(dvn.getConfiguredSrcEids().length, 0, "both eids must be gone");
+    }
+
+    function testRemoveSrcConfigsRevertsWholeBatchOnUnconfigured() public {
+        uint32[] memory eids = new uint32[](2);
+        eids[0] = SRC_EID;
+        eids[1] = SRC_EID_B;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.SrcNotConfigured.selector, SRC_EID_B)
+        );
+        dvn.removeSrcConfigs(eids);
+
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "the removable entry must survive the revert");
     }
 
     // ── Send side: getFee / assignJob ─────────────────────────────────────────
 
-    function testGetFeeQuotesZero() public view {
-        // This fixture initializes feeLib to zero, so jobs quote at zero.
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+    function testGetFeeRevertZeroQuote() public {
+        // A configured fee lib returning zero would sell verification for free.
+        // There is no longer an unset-fee-lib state, so this is the remaining way
+        // to reach a zero quote and it has to fail closed.
+        MockFeeLib(address(dvn.feeLib())).setQuoteZero(true);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ZeroFeeQuoted.selector, SRC_EID)
+        );
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "");
     }
 
-    function testAssignJobReturnsZeroFee() public {
+    function testAssignJobRevertZeroQuote() public {
+        // The same guard on the paid path: assignJob must not accept a job the
+        // message library will never be charged for.
         dvn.addMessageLibs(_one(SEND_LIB));
+        MockFeeLib(address(dvn.feeLib())).setQuoteZero(true);
 
         vm.prank(SEND_LIB);
-        uint256 fee = dvn.assignJob(_assignJobParam(), "");
-        assertEq(fee, 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ZeroFeeQuoted.selector, SRC_EID)
+        );
+        dvn.assignJob(_assignJobParam(), "");
     }
 
     function testAssignJobRevertNotMessageLib() public {
@@ -445,6 +580,22 @@ contract FdcVerifierDVNTest is Test {
         assertEq(sendLib.lastAmount(), 123);
     }
 
+    function testWithdrawFeeIsTimelocked() public {
+        dvn.addMessageLibs(_one(address(sendLib)));
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.withdrawFee, (address(sendLib), address(0xFEE), 123));
+        dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
+        assertEq(sendLib.callCount(), 0, "fees moved before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(sendLib.callCount(), 1, "fees not moved after the delay");
+        assertEq(sendLib.lastTo(), address(0xFEE), "recipient changed");
+        assertEq(sendLib.lastAmount(), 123, "amount changed");
+    }
+
     function testWithdrawFeeRevertUnknownLib() public {
         vm.expectRevert(IFdcVerifierDVN.OnlyMessageLib.selector);
         dvn.withdrawFee(address(sendLib), address(0xFEE), 123);
@@ -476,11 +627,14 @@ contract FdcVerifierDVNTest is Test {
         assertEq(address(dvn.feeLib()), address(lib));
     }
 
-    function testSetFeeLibClears() public {
-        dvn.setFeeLib(address(new MockFeeLib()));
+    function testSetFeeLibRejectsZero() public {
+        // Clearing it used to make every quote zero, which read as a fail-closed
+        // incident lever while being the one action that gives verification away.
+        address lib = address(new MockFeeLib());
+        dvn.setFeeLib(lib);
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         dvn.setFeeLib(address(0));
-        assertEq(address(dvn.feeLib()), address(0));
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), 0);
+        assertEq(address(dvn.feeLib()), lib, "the previous fee lib must survive");
     }
 
     function testSetFeeLibRevertNonOwner() public {
@@ -491,14 +645,62 @@ contract FdcVerifierDVNTest is Test {
         dvn.setFeeLib(address(0xF33));
     }
 
+    function testSetReceiveUln302StoresAndEmits() public {
+        MockReceiveUln302 newUln = new MockReceiveUln302();
+
+        vm.expectEmit(true, true, true, true);
+        emit IFdcVerifierDVN.ReceiveUln302Set(address(newUln));
+        dvn.setReceiveUln302(address(newUln));
+        assertEq(dvn.receiveUln302(), address(newUln));
+    }
+
+    function testSetReceiveUln302RejectsZero() public {
+        // A zero would make every verifyPacket revert with no way back except
+        // an upgrade, so the migration setter cannot clear the library.
+        address before = dvn.receiveUln302();
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        dvn.setReceiveUln302(address(0));
+        assertEq(dvn.receiveUln302(), before, "the previous receive library must survive");
+    }
+
+    function testSetReceiveUln302RevertNonOwner() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
+        );
+        dvn.setReceiveUln302(address(0xF33));
+    }
+
+    function testVerifyPacketVotesIntoTheNewReceiveUln302() public {
+        // A LayerZero receive-library migration: votes must follow the switch,
+        // and the ones already cast stay behind in the old library.
+        MockReceiveUln302 newUln = new MockReceiveUln302();
+        dvn.setReceiveUln302(address(newUln));
+
+        dvn.verifyPacket(_validProof());
+
+        assertEq(newUln.callCount(), 1, "the vote did not follow the switch");
+        assertEq(uln.callCount(), 0, "the old library must not be voted into");
+    }
+
     function testGetFeeDelegatesToFeeLib() public {
         dvn.setFeeLib(address(new MockFeeLib()));
 
         // The mock echoes a hash of all arguments, proving exact forwarding.
+        // Options are necessarily empty: the DVN rejects any other value.
         uint256 expected = uint256(
-            keccak256(abi.encode(SRC_EID, uint64(REQ_CONFS), address(0xABCD), bytes("opt")))
+            keccak256(abi.encode(SRC_EID, uint64(REQ_CONFS), address(0xABCD), bytes("")))
         );
-        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "opt"), expected);
+        assertEq(dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), ""), expected);
+    }
+
+    function testGetFeeRevertWithOptions() public {
+        // MockFeeLib prices any options happily, so only the DVN's own guard can
+        // fail this - the fee lib's copy is never reached.
+        dvn.setFeeLib(address(new MockFeeLib()));
+
+        vm.expectRevert(IFdcVerifierDVN.UnsupportedOptions.selector);
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "opt");
     }
 
     function testAssignJobDelegatesToFeeLib() public {
@@ -507,12 +709,23 @@ contract FdcVerifierDVNTest is Test {
 
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
         uint256 expected = uint256(
-            keccak256(abi.encode(param.dstEid, param.confirmations, param.sender, bytes("opt")))
+            keccak256(abi.encode(param.dstEid, param.confirmations, param.sender, bytes("")))
         );
 
         vm.prank(SEND_LIB);
-        uint256 fee = dvn.assignJob(param, "opt");
+        uint256 fee = dvn.assignJob(param, "");
         assertEq(fee, expected);
+    }
+
+    function testAssignJobRevertWithOptions() public {
+        // The paid path: a job carrying an instruction this DVN cannot honour
+        // must not be sold, whatever the configured fee lib would charge for it.
+        dvn.setFeeLib(address(new MockFeeLib()));
+        dvn.addMessageLibs(_one(SEND_LIB));
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.UnsupportedOptions.selector);
+        dvn.assignJob(_assignJobParam(), "opt");
     }
 
     // ── Timelock ──────────────────────────────────────────────────────────────
@@ -540,14 +753,14 @@ contract FdcVerifierDVNTest is Test {
         dvn.setTimelockDuration(TIMELOCK);
     }
 
-    function testAddSourceConfigRevertNonOwnerWhenTimelockActive() public {
+    function testSetSrcConfigsRevertNonOwnerWhenTimelockActive() public {
         // With the timelock armed, even queueing must be owner-only.
         dvn.setTimelockDuration(TIMELOCK);
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
         );
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
     }
 
     function testSetTimelockDurationQueuedOnceActive() public {
@@ -562,14 +775,14 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.getTimelockDurationSeconds(), 2 days);
     }
 
-    function testAddSourceConfigTimelockQueueAndExecute() public {
+    function testSetSrcConfigsTimelockQueueAndExecute() public {
         dvn.setTimelockDuration(TIMELOCK);
-        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
-            fdcSourceId: SOURCE_ID_B,
-            sourceEndpointV2: SOURCE_ENDPOINT_B,
+        IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
+            fdcSourceId: FDC_SOURCE_ID_B,
+            srcEndpointV2: SRC_ENDPOINT_B,
             requiredConfirmations: REQ_CONFS_B
         });
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, config));
+        bytes memory encodedCall = abi.encodeCall(dvn.setSrcConfigs, (_eids(SRC_EID_B), _srcConfigs(config)));
 
         // The owner's call only queues.
         vm.expectEmit(true, true, true, true);
@@ -578,10 +791,10 @@ contract FdcVerifierDVNTest is Test {
             keccak256(encodedCall),
             block.timestamp + TIMELOCK
         );
-        dvn.addSourceConfig(SRC_EID_B, config);
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
 
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
-        assertEq(sourceId, bytes32(0), "config applied without delay");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(fdcSourceId, bytes32(0), "config applied without delay");
         assertEq(
             dvn.getExecuteTimelockedCallTimestamp(encodedCall),
             block.timestamp + TIMELOCK
@@ -590,20 +803,23 @@ contract FdcVerifierDVNTest is Test {
         // After the delay anyone can execute.
         vm.warp(block.timestamp + TIMELOCK);
         vm.expectEmit(true, true, true, true);
-        emit IFdcVerifierDVN.SourceConfigAdded(SRC_EID_B, config);
+        emit IFdcVerifierDVN.SrcConfigSet(SRC_EID_B, config);
         vm.expectEmit(true, true, true, true);
         emit IOwnableWithTimelock.TimelockedCallExecuted(keccak256(encodedCall));
         vm.prank(address(0xD00D));
         dvn.executeTimelockedCall(encodedCall);
 
-        (sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
-        assertEq(sourceId, SOURCE_ID_B, "config not applied after execute");
+        (fdcSourceId, , ) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(fdcSourceId, FDC_SOURCE_ID_B, "config not applied after execute");
     }
 
     function testExecuteTimelockedCallRevertTooEarly() public {
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         vm.warp(block.timestamp + TIMELOCK - 1);
         vm.expectRevert(IOwnableWithTimelock.TimelockNotAllowedYet.selector);
@@ -617,8 +833,11 @@ contract FdcVerifierDVNTest is Test {
 
     function testExecuteTimelockedCallRevertAlreadyExecuted() public {
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         vm.warp(block.timestamp + TIMELOCK);
         dvn.executeTimelockedCall(encodedCall);
@@ -632,12 +851,15 @@ contract FdcVerifierDVNTest is Test {
         // transaction), which vm.warp violates.
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         // Re-queueing the identical call restarts its delay.
         vm.warp(start + TIMELOCK / 2);
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
         assertEq(dvn.getExecuteTimelockedCallTimestamp(encodedCall), start + TIMELOCK / 2 + TIMELOCK);
 
         // At the original deadline the restarted delay has not passed yet.
@@ -652,23 +874,35 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testExecuteTimelockedCallBubblesRevert() public {
-        // Validations run at execution time; a call queued for an
-        // already-configured source reverts with the underlying error.
+        // Validations run at execution time, not at queueing: an invalid
+        // config queues cleanly and reverts with the underlying error later.
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID, _sourceConfig());
-
-        vm.warp(block.timestamp + TIMELOCK);
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(0), _srcConfigs(_srcConfig()))
         );
+        dvn.setSrcConfigs(_eids(0), _srcConfigs(_srcConfig()));
+
+        uint256 eta = block.timestamp + TIMELOCK;
+        vm.warp(eta);
+        vm.expectRevert(IFdcVerifierDVN.InvalidEid.selector);
         dvn.executeTimelockedCall(encodedCall);
+        // EVM atomicity restores the deleted queue entry, so a failed
+        // execution leaves the call live rather than consuming it.
+        assertEq(
+            dvn.getExecuteTimelockedCallTimestamp(encodedCall),
+            eta,
+            "failed execution consumed the queue entry"
+        );
     }
 
     function testCancelTimelockedCall() public {
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         vm.expectEmit(true, true, true, true);
         emit IOwnableWithTimelock.TimelockedCallCanceled(keccak256(encodedCall));
@@ -681,8 +915,11 @@ contract FdcVerifierDVNTest is Test {
 
     function testCancelTimelockedCallRevertNonOwner() public {
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         vm.prank(address(0xBEEF));
         vm.expectRevert(
@@ -696,13 +933,13 @@ contract FdcVerifierDVNTest is Test {
         dvn.cancelTimelockedCall(hex"12345678");
     }
 
-    function testRemoveSourceConfigInstantDespiteTimelock() public {
+    function testRemoveSrcConfigsInstantDespiteTimelock() public {
         // The new-vote stop must act immediately even with the timelock active.
         dvn.setTimelockDuration(TIMELOCK);
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
 
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
-        assertEq(sourceId, bytes32(0), "remove was delayed");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, bytes32(0), "remove was delayed");
     }
 
     function testStaleQueuedAddResurrectsRemovedSource() public {
@@ -715,37 +952,29 @@ contract FdcVerifierDVNTest is Test {
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
 
-        // Queue an add for the ALREADY-configured EID; queueing skips the
-        // protected body, so no SourceAlreadyConfigured check runs here.
-        IFdcVerifierDVN.SourceConfig memory config = IFdcVerifierDVN.SourceConfig({
-            fdcSourceId: SOURCE_ID,
-            sourceEndpointV2: SOURCE_ENDPOINT,
+        // Queue a config for the EID and let it mature without executing it.
+        IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
+            fdcSourceId: FDC_SOURCE_ID,
+            srcEndpointV2: SRC_ENDPOINT,
             requiredConfirmations: REQ_CONFS
         });
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID, config));
-        dvn.addSourceConfig(SRC_EID, config);
-
-        // Matured execution fails while the EID exists — and the revert
-        // atomically restores the queue entry instead of consuming it.
+        bytes memory encodedCall = abi.encodeCall(dvn.setSrcConfigs, (_eids(SRC_EID), _srcConfigs(config)));
+        dvn.setSrcConfigs(_eids(SRC_EID), _srcConfigs(config));
         vm.warp(start + TIMELOCK);
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceAlreadyConfigured.selector, SRC_EID)
-        );
-        dvn.executeTimelockedCall(encodedCall);
         assertEq(
             dvn.getExecuteTimelockedCallTimestamp(encodedCall),
             start + TIMELOCK,
-            "failed execution consumed the queue entry"
+            "the queued call should still be pending"
         );
 
         // Incident: the owner removes the source. Anyone then replays the
-        // stale queued add and the source is back.
-        dvn.removeSourceConfig(SRC_EID);
+        // stale queued call and the source is back.
+        dvn.removeSrcConfigs(_eids(SRC_EID));
         vm.prank(address(0xBEEF));
         dvn.executeTimelockedCall(encodedCall);
 
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
-        assertEq(sourceId, SOURCE_ID, "stale queued add did not resurrect the source");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "stale queued add did not resurrect the source");
     }
 
     function testQueuedAddSurvivesOwnershipRotation() public {
@@ -754,20 +983,21 @@ contract FdcVerifierDVNTest is Test {
         // the new owner's approval (runbook: cancel queued calls on rotation).
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
-        bytes memory encodedCall = abi.encodeCall(dvn.addSourceConfig, (SRC_EID_B, _sourceConfig()));
-        dvn.addSourceConfig(SRC_EID_B, _sourceConfig());
+        bytes memory encodedCall = abi.encodeCall(
+            dvn.setSrcConfigs,
+            (_eids(SRC_EID_B), _srcConfigs(_srcConfig()))
+        );
+        dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(_srcConfig()));
 
         address newOwner = address(0xA11CE);
         dvn.transferOwnership(newOwner);
-        vm.prank(newOwner);
-        dvn.acceptOwnership();
 
         vm.warp(start + TIMELOCK);
         vm.prank(address(0xBEEF));
         dvn.executeTimelockedCall(encodedCall);
 
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID_B);
-        assertEq(sourceId, SOURCE_ID, "inherited proposal not executable after rotation");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID_B);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "inherited proposal not executable after rotation");
     }
 
     function testSupersededTimelockDurationCallsExecuteInAnyOrder() public {
@@ -806,11 +1036,16 @@ contract FdcVerifierDVNTest is Test {
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
         assertEq(dvn.localEid(), LOCAL_EID, "localEid lost on upgrade");
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
-        assertEq(sourceId, SOURCE_ID, "source config lost on upgrade");
+        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "source config lost on upgrade");
+        assertEq(srcEndpoint, SRC_ENDPOINT, "source endpoint lost on upgrade");
+        assertEq(confirmations, REQ_CONFS, "source confirmations lost on upgrade");
         assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost on upgrade");
         assertEq(dvn.getMessageLibs().length, 1, "message-lib set lost on upgrade");
         assertEq(address(dvn.feeLib()), address(mockFeeLib), "fee lib lost on upgrade");
+        uint32[] memory eids = dvn.getConfiguredSrcEids();
+        assertEq(eids.length, 1, "configured source set lost on upgrade");
+        assertEq(eids[0], SRC_EID, "configured source lost on upgrade");
     }
 
     function testUpgradeIsTimelocked() public {
@@ -893,6 +1128,42 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()), "verify did not resume after unpause");
     }
 
+    function testPauseBlocksAssignJob() public {
+        // The pause is a mesh-wide kill switch: a paused instance stops taking
+        // on obligations, not just stops verifying.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.assignJob(param, "");
+    }
+
+    function testPauseBlocksGetFee() public {
+        // A quote requested while paused must fail rather than advertise a
+        // route the DVN will not sell; without this, quote() would succeed
+        // ahead of a send that assignJob rejects while the pause holds.
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "");
+    }
+
+    function testUnpauseRestoresAssignJob() public {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.addPausers(_one(address(this)));
+        dvn.addUnpausers(_one(address(this)));
+        dvn.pause();
+        dvn.unpause();
+
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        vm.prank(SEND_LIB);
+        assertGt(dvn.assignJob(param, ""), 0, "assignJob did not resume after unpause");
+    }
+
     function testPauseRevertNonPauser() public {
         vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotPauser.selector, address(this)));
         dvn.pause();
@@ -955,6 +1226,66 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(dvn.isPauser(pauser), "pauser not granted after the delay");
     }
 
+    function testAddMessageLibsIsTimelocked() public {
+        address lib = makeAddr("lateLib");
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        // Allowlisting a library lets it assign jobs and is a target of
+        // withdrawFee, so it is an expansion of trust and waits like one.
+        bytes memory encodedCall = abi.encodeCall(dvn.addMessageLibs, (_one(lib)));
+        dvn.addMessageLibs(_one(lib));
+        assertFalse(dvn.isMessageLib(lib), "library allowed before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertTrue(dvn.isMessageLib(lib), "library not allowed after the delay");
+    }
+
+    function testSetReceiveUln302IsTimelocked() public {
+        address newUln = address(new MockReceiveUln302());
+        address before = dvn.receiveUln302();
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.setReceiveUln302, (newUln));
+        dvn.setReceiveUln302(newUln);
+        assertEq(dvn.receiveUln302(), before, "receive library replaced before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(dvn.receiveUln302(), newUln, "receive library not replaced after the delay");
+    }
+
+    function testSetFeeLibIsTimelocked() public {
+        address newLib = address(new MockFeeLib());
+        address before = address(dvn.feeLib());
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        bytes memory encodedCall = abi.encodeCall(dvn.setFeeLib, (newLib));
+        dvn.setFeeLib(newLib);
+        assertEq(address(dvn.feeLib()), before, "fee lib replaced before the delay");
+
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(encodedCall);
+        assertEq(address(dvn.feeLib()), newLib, "fee lib not replaced after the delay");
+    }
+
+    function testRemovalsStayImmediateWhileTheTimelockIsArmed() public {
+        // The reductions are the incident levers: they must not wait behind the
+        // same delay that guards the expansions above.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.setTimelockDuration(TIMELOCK);
+
+        dvn.removeMessageLibs(_one(SEND_LIB));
+        assertFalse(dvn.isMessageLib(SEND_LIB), "removeMessageLibs was delayed");
+
+        dvn.removeSrcConfigs(_eids(SRC_EID));
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, bytes32(0), "removeSrcConfigs was delayed");
+    }
+
     function _one(address _account) private pure returns (address[] memory arr) {
         arr = new address[](1);
         arr[0] = _account;
@@ -994,20 +1325,19 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketSecondSource() public {
-        dvn.addSourceConfig(
-            SRC_EID_B,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID_B,
-                sourceEndpointV2: SOURCE_ENDPOINT_B,
+        dvn.setSrcConfigs(
+            _eids(SRC_EID_B),
+            _srcConfigs(IFdcVerifierDVN.SrcConfig({
+                fdcSourceId: FDC_SOURCE_ID_B,
+                srcEndpointV2: SRC_ENDPOINT_B,
                 requiredConfirmations: REQ_CONFS_B
-            })
-        );
+            })));
 
         bytes memory header = _header(1, NONCE, SRC_EID_B, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofFor(
             _encodedPayload(header, GUID, _message()),
-            SOURCE_ID_B,
-            SOURCE_ENDPOINT_B,
+            FDC_SOURCE_ID_B,
+            SRC_ENDPOINT_B,
             REQ_CONFS_B
         );
 
@@ -1024,18 +1354,51 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket{value: 1 ether}(_validProof());
 
         assertEq(address(relay).balance, 1 ether, "fee not forwarded");
+        assertEq(relay.lastValue(), 1 ether, "wrong fee forwarded");
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
-    function testVerifyPacketForwardsOverpayment() public {
+    function testEffectiveRelayFeeUsesFeeForNonExemptDvn() public {
         relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        vm.deal(address(this), 3 ether);
 
-        // msg.value >= fee, and the full value is forwarded to the relay.
+        assertEq(dvn.effectiveRelayFee(), 1 ether);
+    }
+
+    function testEffectiveRelayFeeIsZeroForExemptDvn() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        relay.setFeeExempt(address(dvn), true);
+
+        assertEq(dvn.effectiveRelayFee(), 0);
+    }
+
+    function testVerifyPacketRefundsOverpayment() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        address worker = address(0xBEEF);
+        vm.deal(worker, 3 ether);
+
+        vm.prank(worker);
         dvn.verifyPacket{value: 3 ether}(_validProof());
 
-        assertEq(address(relay).balance, 3 ether, "overpayment not forwarded");
+        assertEq(address(relay).balance, 1 ether, "wrong fee retained by Relay");
+        assertEq(relay.lastValue(), 1 ether, "overpayment forwarded to Relay");
+        assertEq(worker.balance, 2 ether, "overpayment not refunded");
         assertEq(address(dvn).balance, 0, "value stuck in verifier");
+    }
+
+    function testVerifyPacketRefundsAllValueForExemptDvn() public {
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        relay.setFeeExempt(address(dvn), true);
+        address worker = address(0xBEEF);
+        vm.deal(worker, 3 ether);
+
+        vm.prank(worker);
+        dvn.verifyPacket{value: 3 ether}(_validProof());
+
+        assertEq(address(relay).balance, 0, "exempt Relay fee charged");
+        assertEq(relay.lastValue(), 0, "value forwarded for exempt DVN");
+        assertEq(worker.balance, 3 ether, "full value not refunded");
+        assertEq(address(dvn).balance, 0, "value stuck in verifier");
+        assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
     function testVerifyPacketRedundantSubmissionReverts() public {
@@ -1093,8 +1456,8 @@ contract FdcVerifierDVNTest is Test {
         // is stronger evidence, and the PROVEN value is what ULN records.
         IEVMTransaction.Proof memory proof = _proofFor(
             _encodedPayload(_defaultHeader(), GUID, _message()),
-            SOURCE_ID,
-            SOURCE_ENDPOINT,
+            FDC_SOURCE_ID,
+            SRC_ENDPOINT,
             REQ_CONFS + 10
         );
 
@@ -1108,8 +1471,8 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(_validProof());
         IEVMTransaction.Proof memory stronger = _proofFor(
             _encodedPayload(_defaultHeader(), GUID, _message()),
-            SOURCE_ID,
-            SOURCE_ENDPOINT,
+            FDC_SOURCE_ID,
+            SRC_ENDPOINT,
             REQ_CONFS + 3
         );
         dvn.verifyPacket(stronger);
@@ -1130,15 +1493,14 @@ contract FdcVerifierDVNTest is Test {
         // must be accepted as an upgrade.
         dvn.verifyPacket(_validProof());
 
-        dvn.removeSourceConfig(SRC_EID);
-        dvn.addSourceConfig(
-            SRC_EID,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
+        dvn.removeSrcConfigs(_eids(SRC_EID));
+        dvn.setSrcConfigs(
+            _eids(SRC_EID),
+            _srcConfigs(IFdcVerifierDVN.SrcConfig({
+                fdcSourceId: FDC_SOURCE_ID,
+                srcEndpointV2: SRC_ENDPOINT,
                 requiredConfirmations: REQ_CONFS + 3
-            })
-        );
+            })));
 
         bytes32 headerHash = keccak256(_defaultHeader());
         assertTrue(
@@ -1159,8 +1521,8 @@ contract FdcVerifierDVNTest is Test {
 
         IEVMTransaction.Proof memory strong = _proofFor(
             _encodedPayload(_defaultHeader(), GUID, _message()),
-            SOURCE_ID,
-            SOURCE_ENDPOINT,
+            FDC_SOURCE_ID,
+            SRC_ENDPOINT,
             REQ_CONFS + 3
         );
         dvn.verifyPacket(strong);
@@ -1195,6 +1557,26 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(
             dvn.needsVerification(headerHash, payloadHash, uint64(REQ_CONFS)),
             "consumed vote not reported as needed"
+        );
+    }
+
+    function testNeedsVerificationRevertAboveFdcMax() public {
+        // The receive-side config is independent of the send side, so a
+        // requirement no FDC proof can satisfy must fail loudly here rather
+        // than answer "true" forever and loop the worker.
+        uint64 tooDeep = uint64(type(uint16).max) + 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.ConfirmationsExceedFdcMax.selector, tooDeep)
+        );
+        dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), tooDeep);
+    }
+
+    function testNeedsVerificationAcceptsFdcMax() public view {
+        // The ceiling itself is provable, so the probe must still answer.
+        assertTrue(
+            dvn.needsVerification(
+                keccak256(_defaultHeader()), _defaultPayloadHash(), uint64(type(uint16).max)
+            )
         );
     }
 
@@ -1285,6 +1667,29 @@ contract FdcVerifierDVNTest is Test {
             )
         );
         dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertExcessFeeRefundFailed() public {
+        // This test contract has no receive/fallback. Exact payment works in
+        // testVerifyPacketForwardsExactRelayFee, but its overpayment cannot be
+        // returned and must roll the whole verification back.
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        vm.deal(address(this), 3 ether);
+        IEVMTransaction.Proof memory proof = _validProof();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFdcVerifierDVN.ExcessFeeRefundFailed.selector,
+                address(this),
+                2 ether
+            )
+        );
+        dvn.verifyPacket{value: 3 ether}(proof);
+
+        assertEq(address(this).balance, 3 ether, "failed refund lost caller value");
+        assertEq(address(relay).balance, 0, "failed refund left Relay payment");
+        assertEq(relay.verifyCallCount(), 0, "failed refund left Relay state");
+        assertFalse(_hasVote(_defaultHeader(), _defaultPayloadHash()), "failed refund left ULN vote");
     }
 
     function testVerifyPacketRevertInvalidProof() public {
@@ -1436,6 +1841,19 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertExtraTopics() public {
+        // PacketSent declares no indexed parameters, so a genuine emission
+        // carries exactly one topic; the right signature followed by extra
+        // topics is not that event's shape.
+        IEVMTransaction.Proof memory proof = _validProof();
+        bytes32[] memory topics = new bytes32[](2);
+        topics[0] = PACKET_SENT_SIG_T;
+        topics[1] = bytes32("extra");
+        proof.data.responseBody.events[0].topics = topics;
+        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongEmitter() public {
         IEVMTransaction.Proof memory proof = _validProof();
         proof.data.responseBody.events[0].emitterAddress = address(0xBAD);
@@ -1459,6 +1877,39 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketRevertOneByteBelowMinLength() public {
+        // Pins PACKET_MIN_LENGTH at the boundary. One byte short, the payload
+        // holds header (81) + a truncated 31-byte GUID and no message; if the
+        // floor slipped to 112 the DVN would hash those 31 bytes and cast a
+        // real ULN vote on a payloadHash no genuine packet can produce.
+        IEVMTransaction.Proof memory proof = _proofWithPayload(new bytes(112));
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.PacketTooShort.selector, 112)
+        );
+        dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertCraftedEnvelopeOffset() public {
+        // A hand-built PacketSent envelope whose head word points past the
+        // canonical three words. Bounds checks accept it - the slice is in
+        // range - so without the offset pin the DVN would hash and vote on a
+        // byte range the encoder never produced. Pins the offset, not the
+        // bounds.
+        IEVMTransaction.Proof memory proof = _proofWithPayload(
+            _encodedPayload(_defaultHeader(), GUID, _message())
+        );
+        bytes memory good = proof.data.responseBody.events[0].data;
+        // Shift the first member's offset one word forward and pad so the
+        // relocated length/payload still land inside the buffer.
+        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x80)), good);
+        proof.data.responseBody.events[0].data = crafted;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcVerifierDVN.MalformedPacketSentData.selector, 0x80)
+        );
+        dvn.verifyPacket(proof);
+    }
+
     function testVerifyPacketRevertWrongPacketVersion() public {
         bytes memory header = _header(2, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
@@ -1477,7 +1928,7 @@ contract FdcVerifierDVNTest is Test {
         );
         vm.expectRevert(
             abi.encodeWithSelector(
-                IFdcVerifierDVN.SourceNotConfigured.selector,
+                IFdcVerifierDVN.SrcNotConfigured.selector,
                 SRC_EID + 1
             )
         );
@@ -1485,23 +1936,23 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketRevertRemovedSource() public {
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
 
         IEVMTransaction.Proof memory proof = _validProof();
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID)
+            abi.encodeWithSelector(IFdcVerifierDVN.SrcNotConfigured.selector, SRC_EID)
         );
         dvn.verifyPacket(proof);
     }
 
-    function testVerifyPacketRevertWrongPacketDestinationEid() public {
+    function testVerifyPacketRevertWrongPacketDstEid() public {
         bytes memory header = _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID + 1, RECEIVER);
         IEVMTransaction.Proof memory proof = _proofWithPayload(
             _encodedPayload(header, GUID, _message())
         );
         vm.expectRevert(
             abi.encodeWithSelector(
-                IFdcVerifierDVN.WrongPacketDestinationEid.selector,
+                IFdcVerifierDVN.WrongPacketDstEid.selector,
                 LOCAL_EID + 1
             )
         );
@@ -1548,7 +1999,7 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 
-    function testFuzzVerifyPacketForwardsFee(
+    function testFuzzVerifyPacketForwardsFeeAndRefundsExcess(
         uint96 _fee,
         uint96 _extra
     )
@@ -1556,11 +2007,15 @@ contract FdcVerifierDVNTest is Test {
     {
         relay.setFee(FDC_PROTOCOL_ID_T, _fee);
         uint256 value = uint256(_fee) + uint256(_extra);
-        vm.deal(address(this), value);
+        address worker = address(0xBEEF);
+        vm.deal(worker, value);
 
+        vm.prank(worker);
         dvn.verifyPacket{value: value}(_validProof());
 
-        assertEq(address(relay).balance, value);
+        assertEq(address(relay).balance, uint256(_fee));
+        assertEq(relay.lastValue(), uint256(_fee));
+        assertEq(worker.balance, uint256(_extra));
         assertEq(address(dvn).balance, 0);
     }
 
@@ -1591,7 +2046,7 @@ contract FdcVerifierDVNTest is Test {
         // STRONG one: the inner vote lands first, the outer strengthens it.
         IEVMTransaction.Proof memory weak = _validProof();
         IEVMTransaction.Proof memory strong =
-            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), SOURCE_ID, SOURCE_ENDPOINT, REQ_CONFS + 3);
+            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS + 3);
 
         relay.setReenter(address(dvn), abi.encodeCall(dvn.verifyPacket, (weak)));
         dvn.verifyPacket(strong);
@@ -1608,7 +2063,7 @@ contract FdcVerifierDVNTest is Test {
         // both Relay payments included — rolls back atomically.
         IEVMTransaction.Proof memory weak = _validProof();
         IEVMTransaction.Proof memory strong =
-            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), SOURCE_ID, SOURCE_ENDPOINT, REQ_CONFS + 3);
+            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS + 3);
 
         relay.setReenter(address(dvn), abi.encodeCall(dvn.verifyPacket, (strong)));
         vm.expectRevert(
@@ -1634,12 +2089,12 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.getUnpausers().length, 2);
 
         // Duplicate additions and unknown removals revert (atomically).
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.UnpauserAlreadyAdded.selector, u1));
         dvn.addUnpausers(_one(u1));
         dvn.removeUnpausers(_one(u1));
         assertFalse(dvn.isUnpauser(u1));
         assertEq(dvn.getUnpausers().length, 1);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotUnpauser.selector, u1));
         dvn.removeUnpausers(_one(u1));
     }
 
@@ -1693,12 +2148,12 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAdminAvailableWhilePaused() public {
-        // Pause guards only verifyPacket; incident levers and send-side
-        // administration keep working.
+        // Pause guards the service entry points; incident levers and
+        // send-side administration keep working.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
 
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
         dvn.setFeeLib(address(0xFEE2));
         assertEq(address(dvn.feeLib()), address(0xFEE2));
     }
@@ -1714,8 +2169,8 @@ contract FdcVerifierDVNTest is Test {
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).newField(), 42, "migration did not run");
         assertEq(dvn.localEid(), LOCAL_EID, "sequential state lost");
-        (bytes32 sourceId, , ) = dvn.sourceConfigs(SRC_EID);
-        assertEq(sourceId, SOURCE_ID, "source config lost");
+        (bytes32 fdcSourceId, , ) = dvn.srcConfigs(SRC_EID);
+        assertEq(fdcSourceId, FDC_SOURCE_ID, "source config lost");
         assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost");
         assertTrue(dvn.isPauser(address(this)), "pause role lost");
         assertEq(dvn.owner(), address(this), "owner lost");
@@ -1741,6 +2196,32 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.localEid(), LOCAL_EID, "sequential state lost");
     }
 
+    function testQueuedMigrationCannotChainASecondTimelockedCall() public {
+        // The executing flag must be single-use: consumed before the target
+        // body runs, so a migration cannot ride it into a second privileged
+        // call. Without that consumption an attacker-chosen address would gain
+        // the pauser role through a queued upgrade, bypassing both the timelock
+        // and onlyOwner.
+        address attacker = address(0xA77ACC);
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+
+        address v2 = address(new FdcVerifierNestedMigrationMock());
+        bytes memory data = abi.encodeCall(FdcVerifierNestedMigrationMock.initializeV2, (attacker));
+        bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, data));
+        dvn.upgradeToAndCall(v2, data); // owner's call only queues
+
+        vm.warp(start + TIMELOCK);
+        // The nested addPausers sees executing == false, falls through to the
+        // queue path, and _checkOwner reverts because msg.sender is the proxy.
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(dvn))
+        );
+        dvn.executeTimelockedCall(encodedCall);
+
+        assertFalse(dvn.isPauser(attacker), "attacker gained a role through a queued migration");
+    }
+
     function testMigrationReinitializerRejectsStranger() public {
         // An upgrade accidentally executed WITHOUT migration data leaves the
         // reinitializer unspent; the onlyOwnerOrSelf guard still stops a
@@ -1763,12 +2244,12 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAddPauserRejectsZeroAddress() public {
-        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        vm.expectRevert(IPausableWithRoles.ZeroPauseRoleAccount.selector);
         dvn.addPausers(_one(address(0)));
     }
 
     function testAddUnpauserRejectsZeroAddress() public {
-        vm.expectRevert(IPausableWithRoles.ZeroPauseAccount.selector);
+        vm.expectRevert(IPausableWithRoles.ZeroPauseRoleAccount.selector);
         dvn.addUnpausers(_one(address(0)));
     }
 
@@ -1781,7 +2262,7 @@ contract FdcVerifierDVNTest is Test {
             dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)
         );
 
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
         assertTrue(
             dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)
         );
@@ -1813,7 +2294,7 @@ contract FdcVerifierDVNTest is Test {
         internal view
         returns (IEVMTransaction.Proof memory)
     {
-        return _proofFor(_payload, SOURCE_ID, SOURCE_ENDPOINT, REQ_CONFS);
+        return _proofFor(_payload, FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS);
     }
 
     /// @dev Builds a valid proof for an arbitrary source: one PacketSent event
@@ -1873,13 +2354,26 @@ contract FdcVerifierDVNTest is Test {
         });
     }
 
-    function _sourceConfig() internal pure returns (IFdcVerifierDVN.SourceConfig memory) {
+    function _srcConfig() internal pure returns (IFdcVerifierDVN.SrcConfig memory) {
         return
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
+            IFdcVerifierDVN.SrcConfig({
+                fdcSourceId: FDC_SOURCE_ID,
+                srcEndpointV2: SRC_ENDPOINT,
                 requiredConfirmations: REQ_CONFS
             });
+    }
+
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) internal pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _srcConfigs(
+        IFdcVerifierDVN.SrcConfig memory _config
+    ) internal pure returns (IFdcVerifierDVN.SrcConfig[] memory configs) {
+        configs = new IFdcVerifierDVN.SrcConfig[](1);
+        configs[0] = _config;
     }
 
     function _assignJobParam() internal pure returns (ILayerZeroDVN.AssignJobParam memory) {

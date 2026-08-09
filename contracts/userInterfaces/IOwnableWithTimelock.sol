@@ -4,6 +4,20 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IOwnableWithTimelock
  * @notice Generic interface for ownable timelocked call execution.
+ * @dev Two properties callers must plan around, neither visible in the ABI.
+ *
+ *      A guarded call **either applies or queues**, and both return success.
+ *      A void guarded call returns empty ABI data in each case, so the return
+ *      value cannot distinguish them either. Read back
+ *      `getExecuteTimelockedCallTimestamp` or the target's own getter to tell
+ *      which happened.
+ *
+ *      **A queued call whose migration data invokes another guarded function is
+ *      not executable**: execution self-calls the proxy and consumes the
+ *      `executing` flag, so the nested call tries to queue and reverts on the
+ *      owner check. A zero duration takes the immediate branch instead, so the
+ *      same data rehearses green on testnet and fails on a timelocked mainnet.
+ *      Guard migration entry points on owner-or-self, not on the timelock.
  */
 interface IOwnableWithTimelock {
 
@@ -64,6 +78,12 @@ interface IOwnableWithTimelock {
      *         value would be trapped in the contract.
      */
     error TimelockValueNotAllowed();
+
+    /**
+     * @notice Reverts on any `renounceOwnership` call. The role cannot be
+     *         given up; it can still be transferred, in one atomic step.
+     */
+    error RenounceDisabled();
 
     /**
      * @notice Executes a queued call once its recorded ETA has passed.

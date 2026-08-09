@@ -1,30 +1,45 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
-import {FtsoV2PriceStore} from "../contracts/ftso/implementation/FtsoV2PriceStore.sol";
+import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
+import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
+import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol";
+import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
+import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
+import {ICreate3Factory} from "../deployment/scripts/ICreate3Factory.sol";
+
+/// @dev A Relay predating the fee-exemption getter: everything the deploy
+///      pre-flight needs except `feeExemptAddress`.
+contract LegacyRelay {
+    address public signingPolicySetter;
+
+    function setSigningPolicySetter(
+        address _setter
+    )
+        external
+    {
+        signingPolicySetter = _setter;
+    }
+}
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
 contract DeployHarness is DeployDvnStack {
-    function runWith(string calldata _config, string calldata _networkName, address _deployer) external {
-        _run(_config, _networkName, _deployer);
+    function runWith(string calldata _config, address _deployer) external {
+        _run(_config, _deployer);
     }
 
-    function sourceExists(string calldata _config, uint256 _index) external view returns (bool) {
-        return _sourceExists(_config, _index);
+    function srcConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
+        return _srcConfigExists(_config, _index);
     }
 
     function dstConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
         return _dstConfigExists(_config, _index);
-    }
-
-    function getDeployedStore() external view returns (FtsoV2PriceStore) {
-        return deployedStore;
     }
 
     function getDeployedFeeLib() external view returns (FdcDVNFeeLib) {
@@ -35,12 +50,75 @@ contract DeployHarness is DeployDvnStack {
         return deployedDvn;
     }
 
-    function getWiredStoreAddr() external view returns (address) {
-        return storeAddr;
-    }
-
     function getWiredFeeLibAddr() external view returns (address) {
         return feeLibAddr;
+    }
+
+    function getCreate3() external view returns (address) {
+        return address(create3);
+    }
+
+    function network() external view returns (string memory) {
+        return _network();
+    }
+
+    function requireCanonicalDeployer(string calldata _networkName, address _deployer) external view {
+        _requireCanonicalDeployer(_networkName, _deployer);
+    }
+
+    function canonicalDeployer() external view returns (address) {
+        return _canonicalDeployer();
+    }
+
+    function configuredDvnPin() external view returns (address) {
+        return _configuredDvnPin();
+    }
+
+    function isMainnetChain() external view returns (bool) {
+        return _isMainnetChain();
+    }
+
+    function selectForMesh(address _mainnet, address _testnet) external view returns (address) {
+        return _selectForMesh(_mainnet, _testnet);
+    }
+
+    function dvnSalt() external view returns (bytes32) {
+        return _dvnSalt();
+    }
+
+    function requirePinnedAddress(address _deployer, address _dvnPin) external pure {
+        _requirePinnedAddress(_deployer, _dvnPin);
+    }
+
+    function predictProxy(address _deployer, bytes32 _salt) external pure returns (address) {
+        return _predictProxy(_deployer, _salt);
+    }
+
+    function deployFeeLibOnly(string calldata _config, address _deployer) external {
+        _deployFeeLib(_config, _deployer);
+        _setDstConfigs(_config);
+    }
+
+    function effectiveDvnPin(address _configuredPin) external view returns (address) {
+        return _effectiveDvnPin(_configuredPin);
+    }
+
+    function requireDeployerAgreesWithPin(address _deployer, address _dvnPin) external view {
+        _requireDeployerAgreesWithPin(_deployer, _dvnPin);
+    }
+
+    function requireLandedOnPin(address _deployed, address _pin, string calldata _what) external pure {
+        _requireLandedOnPin(_deployed, _pin, _what);
+    }
+
+    function checkDefaultUlnConfirmations(address _receiveUln302, uint32 _srcEid, uint16 _required)
+        external view
+    {
+        _checkDefaultUlnConfirmations(_receiveUln302, _srcEid, _required);
+    }
+
+    function getImplementations() external view returns (address, address) {
+        return (feeLibImplementation, dvnImplementation);
     }
 
     function toUint8(uint256 _value) external pure returns (uint8) {
@@ -63,9 +141,6 @@ contract DeployHarness is DeployDvnStack {
         return _toUint128(_value);
     }
 
-    function toBytes21(bytes32 _value) external pure returns (bytes21) {
-        return _toBytes21(_value);
-    }
 }
 
 contract DeployDvnStackTest is Test {
@@ -143,30 +218,15 @@ contract DeployDvnStackTest is Test {
         harness.toUint128(uint256(type(uint128).max) + 1);
     }
 
-    function testToBytes21AcceptsPaddedFeedId() public view {
-        // FLR/USD, zero-padded to bytes32.
-        bytes32 padded = 0x01464c522f555344000000000000000000000000000000000000000000000000;
-        assertEq(harness.toBytes21(padded), bytes21(padded));
-    }
-
-    function testToBytes21RevertsOnDirtyPadding() public {
-        // A nonzero byte in the low 11 bytes means the id was mistyped.
-        bytes32 dirty = 0x01464c522f555344000000000000000000000000000000000000000000000001;
-        vm.expectRevert(
-            abi.encodeWithSelector(DeployDvnStack.InvalidFeedIdPadding.selector, dirty)
-        );
-        harness.toBytes21(dirty);
-    }
-
     function testArrayElementSentinel() public view {
         // The deploy loops use element existence as the sentinel, so a
         // malformed element fails its own field parse loudly instead of
         // silently truncating the loop. Asserted through the production
         // helpers, not the cheatcode.
-        string memory json = "{\"sources\":[{\"srcEid\":1},{\"bad\":2}]}";
-        assertTrue(harness.sourceExists(json, 0));
-        assertTrue(harness.sourceExists(json, 1), "malformed element must still enter the loop");
-        assertFalse(harness.sourceExists(json, 2));
+        string memory json = "{\"srcConfigs\":[{\"srcEid\":1},{\"bad\":2}]}";
+        assertTrue(harness.srcConfigExists(json, 0));
+        assertTrue(harness.srcConfigExists(json, 1), "malformed element must still enter the loop");
+        assertFalse(harness.srcConfigExists(json, 2));
         string memory json2 = "{\"dstConfigs\":[{\"bad\":2}]}";
         assertTrue(harness.dstConfigExists(json2, 0));
         assertFalse(harness.dstConfigExists(json2, 1));
@@ -180,11 +240,8 @@ contract DeployDvnStackTest is Test {
     address private constant UNPAUSER = address(0xA2);
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
-    string private constant FLR_ID = "0x01464c522f555344000000000000000000000000000000000000000000000000";
-    string private constant ETH_ID = "0x014554482f555344000000000000000000000000000000000000000000000000";
     string private constant DST_ONE =
-        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\","
-        "\"gasUnits\":450000,\"callDataSize\":8000,\"gasPremiumBps\":12000}]";
+        "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]";
 
     function _fullConfig(address _relay) internal pure returns (string memory) {
         return string.concat(
@@ -197,27 +254,24 @@ contract DeployDvnStackTest is Test {
             "\"pausers\":[\"", vm.toString(PAUSER), "\"],",
             "\"unpausers\":[\"", vm.toString(UNPAUSER), "\"],",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[{\"srcEid\":40161,",
+            "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
-            "\"store\":{\"feedId\":\"", FLR_ID, "\",\"minTurnoutBIPS\":100},",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
-            "\"srcNativeFeedId\":\"", FLR_ID, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400},",
-            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",",
-            "\"gasUnits\":450000,\"callDataSize\":8000,\"gasPremiumBps\":12000}]",
+            "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},",
+            "\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
             "}"
         );
     }
 
-    // Full stack config parameterized on the store/fee-lib feed ids and the
-    // dstConfigs fragment, for exercising the config-validation gates.
+    // Full stack config parameterized on the dstConfigs fragment, for
+    // exercising the config-validation gates.
     function _stackConfig(
         address _relay,
-        string memory _storeFeedId,
-        string memory _feeLibFeedId,
         string memory _dstConfigs
     )
         internal pure
@@ -231,182 +285,889 @@ contract DeployDvnStackTest is Test {
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[{\"srcEid\":40161,",
+            "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
-            "\"store\":{\"feedId\":\"", _storeFeedId, "\",\"minTurnoutBIPS\":100},",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
-            "\"srcNativeFeedId\":\"", _feeLibFeedId, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400},",
+            "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+            "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},",
+
             "\"dstConfigs\":", _dstConfigs,
             "}"
         );
     }
 
+    string private constant _NOTHING_PRICED =
+        "sendLibs set but no destination is priced: declare receive-only or price one";
+
+    // Declares the deployer as final owner, with `owner` set to `_owner`.
+    function _keepDeployerAsOwner(
+        string memory _json,
+        address _owner
+    )
+        internal pure
+        returns (string memory)
+    {
+        return vm.replace(
+            _json,
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(_owner), "\",\"keepDeployerAsOwner\":true,")
+        );
+    }
+
+    // Declares receive-only, the honest shape for a config that prices nothing.
+    function _receiveOnly(string memory _json) internal pure returns (string memory) {
+        return vm.replace(
+            _json,
+            string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"]"),
+            "\"sendLibs\":[]"
+        );
+    }
+
     function _relayForStack() internal returns (MockRelay relay) {
+        _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         relay = new MockRelay();
-        relay.setSchedule(100_000, 90);
+        // The fixtures model the FDC home chain - localEid and fdcHomeEid are
+        // both 40294 - so its Relay must be the one that signs the roots.
+        relay.setSigningPolicySetter(address(0x5165));
     }
 
     function testFullStackDeployment() public {
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
 
-        FtsoV2PriceStore store = harness.getDeployedStore();
         FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
         FdcVerifierDVN dvn = harness.getDeployedDvn();
 
-        // Store wired to the relay, schedule read from it.
-        assertEq(store.relay(), address(relay), "store relay");
-        assertEq(store.firstVotingRoundStartTs(), 100_000, "schedule not read from relay");
-        assertEq(store.minTurnoutBIPS(), 100);
-
-        // Fee lib wired to the store and PriceFeed, dst config applied.
-        assertEq(feeLib.ftsoV2Source(), address(store), "USD source not defaulted to store");
+        // Fee lib wired to the PriceFeed, gas inputs and dst config applied.
         assertEq(feeLib.priceFeed(), PRICE_FEED);
-        assertEq(feeLib.maxSrcUsdAge(), 86400);
-        (uint128 fixedUsd, uint64 gasUnits, uint32 callDataSize, uint16 gasPremiumBps) =
-            feeLib.dstConfigs(40161);
-        assertEq(fixedUsd, 0.3e18, "dst fixedUsd");
-        assertEq(gasUnits, 450_000, "dst gasUnits");
-        assertEq(callDataSize, 8_000, "dst callDataSize");
-        assertEq(gasPremiumBps, 12_000, "dst premium");
+        assertEq(feeLib.verifyGasUnits(), 450_000, "verify gasUnits");
+        assertEq(feeLib.verifyCallDataSize(), 8_000, "verify callDataSize");
+        assertEq(feeLib.rootRelayGasUnits(), 500_000, "root relay gasUnits");
+        assertEq(feeLib.rootRelayCallDataSize(), 5_000, "root relay callDataSize");
+        (uint128 wiredFixedUsd, ) = feeLib.dstConfigs(40161);
+        assertEq(wiredFixedUsd, 0.3e18, "dst fixedUsd");
 
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
         assertTrue(dvn.isMessageLib(SEND_LIB), "send lib not allowlisted");
-        (bytes32 fdcSourceId, address sourceEndpoint, uint16 confirmations) = dvn.sourceConfigs(40161);
+        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(40161);
         assertEq(fdcSourceId, bytes32("testETH"), "source id");
-        assertEq(sourceEndpoint, address(0xE1D), "source endpoint");
+        assertEq(srcEndpoint, address(0xE1D), "source endpoint");
         assertEq(confirmations, 2, "source confirmations");
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
 
-        // Timelock armed and governance nominated on all three (two-step:
-        // the deployer remains owner until governance accepts).
-        assertEq(store.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "store timelock");
+        // Timelock armed and ownership handed to governance on both
+        // contracts (one step: immediate, the run's final act).
         assertEq(feeLib.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "fee lib timelock");
         assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "DVN timelock");
-        assertEq(store.owner(), address(harness));
-        assertEq(store.pendingOwner(), GOV, "store governance not nominated");
-        assertEq(feeLib.pendingOwner(), GOV, "fee lib governance not nominated");
-        assertEq(dvn.pendingOwner(), GOV, "DVN governance not nominated");
+        assertEq(feeLib.owner(), GOV, "fee lib governance not handed over");
+        assertEq(dvn.owner(), GOV, "DVN governance not handed over");
     }
 
-    function testDstConfigsDeclaredButEmptyReverts() public {
+    function testAbsentDstConfigsBehavesLikeEmpty() public {
+        // Every tracked config omits the key rather than setting [], and the
+        // absent path used to return before the warning. Both must reach the
+        // same state: the stack comes up with nothing priced.
         MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("dstConfigs declared but empty"));
-        harness.runWith(_stackConfig(address(relay), FLR_ID, FLR_ID, "[]"), "unit", address(harness));
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
+            ""
+        );
+        harness.runWith(_receiveOnly(json), address(harness));
+
+        FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
+        assertTrue(address(feeLib) != address(0), "fee lib should still deploy");
+        (uint128 unpricedA, ) = feeLib.dstConfigs(40161);
+        assertEq(unpricedA, 0, "no destination should be priced");
+        vm.expectRevert(
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(40161))
+        );
+        feeLib.getFee(40161, 2, address(0), "");
+    }
+
+    function testAbsentSendLibsKeyDeploysReceiveOnly() public {
+        // `_addressArrayEmpty` documents absent and empty as the same state,
+        // but the constructor read was unguarded, so an absent key warned and
+        // then reverted inside the cheatcode.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],"),
+            ""
+        );
+        harness.runWith(json, address(harness));
+
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        assertTrue(address(dvn) != address(0), "DVN should deploy without the key");
+        assertEq(dvn.getMessageLibs().length, 0, "no message lib should be allowlisted");
+    }
+
+    function testSendLibsWithoutDstConfigsReverts() public {
+        // A send library allowlisted while nothing is priced: every getFee
+        // reverts UnknownDst and no OApp can quote or send.
+        // Contradictory, not merely incomplete.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"dstConfigs\":[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]",
+            ""
+        );
+        vm.expectRevert(bytes(_NOTHING_PRICED));
+        harness.runWith(json, address(harness));
+    }
+
+    function testDstConfigsDeclaredButEmptyIsAllowed() public {
+        // Same status as empty pause-role sets: a placeholder, not an error.
+        // The stack comes up receive-only and every quote fails closed.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_receiveOnly(_stackConfig(address(relay), "[]")), address(harness));
+
+        FdcDVNFeeLib feeLib = harness.getDeployedFeeLib();
+        assertTrue(address(feeLib) != address(0), "fee lib should still be deployed");
+        (uint128 unpricedB, ) = feeLib.dstConfigs(40161);
+        assertEq(unpricedB, 0, "no destination should be priced");
+    }
+
+    // ── CREATE3 deterministic addresses ───────────────────────────────────────
+
+    address private constant KEYLESS_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    bytes32 private constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
+    // Restated live salt, mirroring the script's _dvnSalt while the pin is
+    // zero. Setting the pin flips the script to the production salt, so
+    // activation deliberately fails this suite until this is flipped with it.
+    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    // Restated production salt, which the pin check predicts against. One
+    // salt for both meshes: the factory namespaces it by the deploying
+    // account, so the two canonical accounts reach two addresses.
+    bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
+
+    // Restated activation constants, per mesh.
+    address private constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address private constant MAINNET_EXPECTED_DVN_PROXY = address(0);
+    address private constant TESTNET_CANONICAL_DEPLOYER = address(0);
+    address private constant TESTNET_EXPECTED_DVN_PROXY = address(0);
+
+    function testTheDvnLandsWhereThePredictionSays() public {
+        MockRelay relay = _relayForStack();
+
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        ICreate3Factory factory = ICreate3Factory(harness.getCreate3());
+        assertEq(
+            address(factory),
+            Create2.computeAddress(
+                CREATE3_FACTORY_SALT,
+                keccak256(Create3FactoryCode.CREATION_CODE),
+                KEYLESS_CREATE2_DEPLOYER
+            ),
+            "factory not at its own predicted address"
+        );
+        // The harness is the caller here; under `forge script` broadcast it is
+        // the signing account instead, which is why the salt is namespaced.
+        assertEq(
+            address(harness.getDeployedDvn()),
+            factory.computeAddress(address(harness), DVN_PROXY_SALT),
+            "DVN not at the predicted address"
+        );
+    }
+
+    function testFrozenCreationCodeHashIsPinned() public pure {
+        // The factory's source lives in flare-smart-contracts-v2, so there is
+        // no source here to compare against; the hash restated from the blob's
+        // own provenance note pins the bytes against accidental edits. A
+        // deliberate re-freeze updates both together.
+        assertEq(
+            keccak256(Create3FactoryCode.CREATION_CODE),
+            bytes32(0xdfeb35836a48d904a2360bd3b772fabeda2e116a2fdba84440f8ed2a4478ad26),
+            "frozen creation code changed: re-freeze deliberately, and only before deploying"
+        );
+    }
+
+    function testTheDeployerAddressIsPinned() public {
+        // Restated rather than read from the script: the whole point is that a
+        // build change fails here rather than silently moving the DVN address
+        // on every chain.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(
+            harness.getCreate3(),
+            0xFe40aB0937f12986532049d9B643c6E5be7A66F4,
+            "Create3Factory moved: bump CREATE3_FACTORY, and only before deploying"
+        );
+        assertEq(
+            harness.getCreate3().codehash,
+            bytes32(0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541),
+            "Create3Factory runtime changed: update CREATE3_FACTORY_CODE_HASH with it"
+        );
+    }
+
+    function testPredictionIgnoresChainIdAndNonce() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        ICreate3Factory factory = ICreate3Factory(harness.getCreate3());
+        address dvn = address(harness.getDeployedDvn());
+
+        // What a second chain would compute for the same account and salt.
+        vm.chainId(30295);
+        vm.setNonce(address(harness), 99);
+        assertEq(factory.computeAddress(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
+    }
+
+    function testARerunAfterAnInterruptedBroadcastDeploysFresh() public {
+        // The state a run that died before the DVN leaves behind, produced by
+        // the production path itself so both attempts are CREATEd by the same
+        // deployer. The rerun - valid only after a confirmed failure with no
+        // in-flight DVN transaction - must deploy fresh at the advanced
+        // nonce, never reuse, and leave the orphan exactly as the failed
+        // attempt did.
+        MockRelay relay = _relayForStack();
+        string memory config = _fullConfig(address(relay));
+        harness.deployFeeLibOnly(config, address(harness));
+        FdcDVNFeeLib orphan = harness.getDeployedFeeLib();
+        (uint128 orphanPriced, ) = orphan.dstConfigs(40161);
+        assertEq(orphanPriced, 0.3e18, "the interrupted attempt should have priced 40161");
+
+        harness.runWith(config, address(harness));
+
+        FdcDVNFeeLib fresh = harness.getDeployedFeeLib();
+        assertTrue(address(fresh) != address(orphan), "the rerun reused the orphan");
+        assertEq(address(harness.getDeployedDvn().feeLib()), address(fresh), "DVN not wired to the fresh lib");
+        (uint128 freshPriced, ) = fresh.dstConfigs(40161);
+        assertEq(freshPriced, 0.3e18, "the fresh lib was not configured");
+        assertEq(fresh.owner(), GOV, "the handover missed the fresh lib");
+        assertEq(orphan.owner(), address(harness), "the orphan's governance was disturbed");
+        (uint128 orphanKept, ) = orphan.dstConfigs(40161);
+        assertEq(orphanKept, 0.3e18, "the orphan's config was disturbed");
+    }
+
+    function testTwoChainsAgreeOnTheDvnAddress() public {
+        // Two chains, modeled as two histories from one snapshot: different
+        // chain ids, account nonces, implementations and constructor
+        // arguments. The same (account, salt) pair must land the DVN at the
+        // same address - it is what OApps configure - while the fee lib is
+        // an ordinary nonce deployment that lands wherever it lands.
+        MockRelay firstRelay = _relayForStack();
+        MockRelay secondRelay = new MockRelay();
+        secondRelay.setSigningPolicySetter(address(0x5165));
+        uint256 snapshot = vm.snapshotState();
+
+        vm.chainId(114);
+        harness.runWith(_fullConfig(address(firstRelay)), address(harness));
+        address dvn = address(harness.getDeployedDvn());
+        address feeLib = harness.getWiredFeeLibAddr();
+        (, address dvnImplementation) = harness.getImplementations();
+
+        assertTrue(vm.revertToState(snapshot), "snapshot revert failed");
+        vm.chainId(4242);
+        vm.setNonce(address(harness), 77);
+        harness.runWith(_fullConfig(address(secondRelay)), address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), dvn, "DVN address differs between chains");
+        // Nonce-derived on purpose: the bumped nonce moves it, like the
+        // implementations, and nothing external cares.
+        assertTrue(harness.getWiredFeeLibAddr() != feeLib, "the fee lib followed a salt, not the nonce");
+        (, address secondDvnImplementation) = harness.getImplementations();
+        assertTrue(secondDvnImplementation != dvnImplementation, "the nonce bump did not move the implementation");
+        assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
+    }
+
+    function testARelayWithoutTheFeeExemptionGetterAbortsTheRun() public {
+        // Every verifyPacket reads the exemption, so a Relay without the getter
+        // leaves a stack that cannot verify while it keeps selling jobs. The
+        // call reverts on the empty response; the run must not reach a
+        // deployment.
+        _placeKeylessCreate2Deployer();
+        vm.warp(1_000_000);
+        LegacyRelay relay = new LegacyRelay();
+        relay.setSigningPolicySetter(address(0x5165));
+
+        vm.expectRevert();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(address(harness.getDeployedDvn()), address(0), "the DVN was deployed anyway");
+    }
+
+    function testWithoutTheKeylessDeployerTheRunAborts() public {
+        // Deploying with nonce-derived addresses instead would silently break
+        // the property; the remedy is to push the deployer's pre-signed
+        // transaction. Forge's test EVM ships the deployer built in, so its
+        // absence has to be manufactured.
+        vm.warp(1_000_000);
+        MockRelay relay = new MockRelay();
+        relay.setSigningPolicySetter(address(0xBEEF));
+        vm.etch(KEYLESS_CREATE2_DEPLOYER, hex"");
+
+        vm.expectRevert(bytes("no genuine keyless CREATE2 deployer on this chain"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAKeylessDeployerWithTheWrongCodeAbortsTheRun() public {
+        // The deployer is trusted by hash, not by address: on a counterfeit
+        // chain, corrupt fork state or a wrong RPC, whatever answers at the
+        // canonical address must not be handed the deployment.
+        MockRelay relay = _relayForStack();
+        vm.etch(KEYLESS_CREATE2_DEPLOYER, hex"60006000fd");
+
+        vm.expectRevert(bytes("no genuine keyless CREATE2 deployer on this chain"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAFactoryWithTheWrongCodeAbortsTheRun() public {
+        // Reuse is also by hash: CREATE2 fixes where the factory must be,
+        // not that this chain's copy of it is the frozen runtime.
+        MockRelay relay = _relayForStack();
+        vm.etch(0xFe40aB0937f12986532049d9B643c6E5be7A66F4, hex"60006000fd");
+
+        vm.expectRevert(bytes("unexpected code at the Create3Factory address"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testTheFactoryIsReusedOnASecondRun() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        address factory = harness.getCreate3();
+
+        // A second stack on the same chain finds the factory already there.
+        DeployHarness second = new DeployHarness();
+        second.runWith(_fullConfig(address(relay)), address(second));
+        assertEq(second.getCreate3(), factory, "factory redeployed");
+        assertTrue(
+            address(second.getDeployedDvn()) != address(harness.getDeployedDvn()),
+            "two callers reached one address"
+        );
+    }
+
+    function testARealNetworkRefusesAnyOtherSigner() public {
+        // The addresses only match across a mesh if one account signs them
+        // all; a run signed by anything else must die before deploying a
+        // parallel stack nothing else agrees with.
+        vm.expectRevert(
+            bytes(
+                "not this mesh's canonical deployer: the DVN address derives from that account, so it must sign"
+                " every chain in the mesh"
+            )
+        );
+        harness.requireCanonicalDeployer("coston2", address(0xBAD));
+
+        // The pinned account itself passes.
+        harness.requireCanonicalDeployer("coston2", harness.canonicalDeployer());
+    }
+
+    function testTheMeshFollowsTheChainId() public {
+        // The two meshes are separated by their deploying accounts, so which
+        // account a run is measured against follows from the chain id alone.
+        // An unlisted chain reads as testnet, which fails closed.
+        uint256[3] memory mainnets = [uint256(14), 1, 42161];
+        for (uint256 i = 0; i < mainnets.length; i++) {
+            vm.chainId(mainnets[i]);
+            assertTrue(harness.isMainnetChain(), "mainnet chain id read as testnet");
+        }
+
+        // Songbird (19) sits with the testnets deliberately: LayerZero has no
+        // endpoint there yet, so it is not in the mainnet mesh.
+        uint256[5] memory testnets = [uint256(114), 11155111, 84532, 31337, 19];
+        for (uint256 i = 0; i < testnets.length; i++) {
+            vm.chainId(testnets[i]);
+            assertFalse(harness.isMainnetChain(), "testnet chain id read as mainnet");
+        }
+
+        vm.chainId(999_999);
+        assertFalse(harness.isMainnetChain(), "an unlisted chain must not read as mainnet");
+    }
+
+    function testTheMeshSelectionPicksTheMatchingValue() public {
+        // Driven with distinct values, since both meshes' real constants are
+        // still zero and would make either branch look right.
+        address mainnetValue = address(0xAAAA);
+        address testnetValue = address(0xBBBB);
+
+        vm.chainId(14);
+        assertEq(harness.selectForMesh(mainnetValue, testnetValue), mainnetValue, "mainnet took the testnet value");
+
+        vm.chainId(114);
+        assertEq(harness.selectForMesh(mainnetValue, testnetValue), testnetValue, "testnet took the mainnet value");
+    }
+
+    function testEachMeshIsMeasuredAgainstItsOwnAccountAndPin() public {
+        // Restated, so filling either mesh's constants without updating the
+        // other's checks fails here rather than at a deployment.
+        vm.chainId(14);
+        assertEq(harness.canonicalDeployer(), MAINNET_CANONICAL_DEPLOYER, "mainnet took the wrong account");
+        assertEq(harness.configuredDvnPin(), MAINNET_EXPECTED_DVN_PROXY, "mainnet took the wrong pin");
+
+        vm.chainId(114);
+        assertEq(harness.canonicalDeployer(), TESTNET_CANONICAL_DEPLOYER, "testnet took the wrong account");
+        assertEq(harness.configuredDvnPin(), TESTNET_EXPECTED_DVN_PROXY, "testnet took the wrong pin");
+    }
+
+    function testLocalTakesAnySigner() public view {
+        // Anvil keys are throwaways; nothing derived from them is published.
+        harness.requireCanonicalDeployer("local", address(0xBAD));
+    }
+
+    function testLocalTreatsThePinAsInactive() public {
+        // The mode is resolved inside _run from the chain id - the one path
+        // run() and this harness share, so run() cannot forget it. Local must
+        // see no pin at all (an activated pin derives from the canonical
+        // account, which no anvil signer can satisfy); every other chain id
+        // keeps it.
+        MockRelay relay = _relayForStack();
+        vm.chainId(114);
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(harness.effectiveDvnPin(address(0xD00D)), address(0xD00D), "non-local must keep the pin");
+
+        vm.chainId(31337);
+        DeployHarness second = new DeployHarness();
+        second.runWith(_fullConfig(address(relay)), address(second));
+        assertEq(second.effectiveDvnPin(address(0xD00D)), address(0), "local must see no pin");
+    }
+
+    function testAPinFromTheRehearsalSaltAborts() public {
+        // The trap the pin exists for: computing it from whatever salt is
+        // live. The check predicts against the production salt alone, so a
+        // pin derived from the rehearsal salt can never activate anything.
+        address deployer = address(0xACC);
+        address rehearsalPin = harness.predictProxy(deployer, DVN_PROXY_SALT);
+
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddress(deployer, rehearsalPin);
+    }
+
+    function testAMismatchedPinAborts() public {
+        address deployer = address(0xACC);
+        address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
+
+        // The correct pin passes (the activated state); zero rehearses.
+        harness.requirePinnedAddress(deployer, dvnPin);
+        harness.requirePinnedAddress(deployer, address(0));
+
+        // A wrong value or another account moves the prediction, never the
+        // pin.
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddress(deployer, address(0xD00D));
+
+        vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
+        harness.requirePinnedAddress(address(0xBAD), dvnPin);
+    }
+
+    function testTheFrozenFactoryMustAgreeWithThePins() public {
+        // The preflight predicts with the compiled OZ derivation; deployments
+        // execute the frozen runtime. Production asks the frozen factory
+        // itself, so a derivation drift cannot pass the pins yet land
+        // elsewhere.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        address deployer = address(0xACC);
+        address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
+
+        // Agreement passes; a zero pin is the rehearsal phase and skips.
+        harness.requireDeployerAgreesWithPin(deployer, dvnPin);
+        harness.requireDeployerAgreesWithPin(deployer, address(0));
+
+        vm.expectRevert(bytes("frozen factory disagrees with the DVN pin"));
+        harness.requireDeployerAgreesWithPin(deployer, address(0xD00D));
+    }
+
+    function testDeploymentsMustLandOnActivePins() public {
+        // The value deploy() returned is what everything downstream wires, so
+        // it is checked against the pin directly, not only the predictions.
+        harness.requireLandedOnPin(address(0xAB), address(0), "DVN");
+        harness.requireLandedOnPin(address(0xAB), address(0xAB), "DVN");
+
+        vm.expectRevert(bytes("DVN landed off its production pin"));
+        harness.requireLandedOnPin(address(0xAB), address(0xCD), "DVN");
+    }
+
+    function testThePredictionMatchesTheDeployer() public {
+        // The pin check restates the derivation rather than asking the
+        // deployer; the two must agree or the pins would guard a fiction.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(
+            harness.predictProxy(address(harness), DVN_PROXY_SALT),
+            ICreate3Factory(harness.getCreate3()).computeAddress(address(harness), DVN_PROXY_SALT),
+            "restated derivation disagrees with the deployer"
+        );
+        assertEq(
+            harness.predictProxy(address(harness), DVN_PROXY_SALT),
+            address(harness.getDeployedDvn()),
+            "prediction disagrees with where the DVN landed"
+        );
+    }
+
+    function testAKeylessDeployerThatRevertsAbortsTheRun() public {
+        // The deployer reverts when its inner CREATE2 fails (a taken salt, a
+        // reverting constructor); the run must stop there, not carry on to
+        // an address with no code. Empty match data mocks every call.
+        MockRelay relay = _relayForStack();
+        vm.mockCallRevert(KEYLESS_CREATE2_DEPLOYER, bytes(""), bytes(""));
+
+        vm.expectRevert(bytes("keyless CREATE2 deployer rejected the deployment"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAKeylessDeployerReturningGarbageAbortsTheRun() public {
+        // The deployer returns the deployed address as 20 raw bytes; anything
+        // else means whatever answered is not the genuine deployer mid-call.
+        // An ABI-encoded word is the plausible wrong shape.
+        MockRelay relay = _relayForStack();
+        vm.mockCall(KEYLESS_CREATE2_DEPLOYER, bytes(""), abi.encode(address(0)));
+
+        vm.expectRevert(bytes("unexpected return from the keyless CREATE2 deployer"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAKeylessDeployerAnsweringOffPredictionAbortsTheRun() public {
+        // A well-shaped 20-byte answer that is not the predicted address:
+        // the run must abort before wiring anything to it.
+        MockRelay relay = _relayForStack();
+        vm.mockCall(KEYLESS_CREATE2_DEPLOYER, bytes(""), abi.encodePacked(address(0xBAD)));
+
+        vm.expectRevert(bytes("Create3Factory landed at an unexpected address"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    /// @dev The real deployer's runtime, not a mock: the script pins its code
+    ///      hash, and the deployer is stateless, so the bytes are all there is.
+    function _placeKeylessCreate2Deployer() private {
+        if (KEYLESS_CREATE2_DEPLOYER.code.length == 0) {
+            vm.etch(KEYLESS_CREATE2_DEPLOYER, KeylessCreate2DeployerCode.RUNTIME);
+        }
+    }
+
+    function testDstConfigMinFeeWeiIsApplied() public {
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"minFeeWei\":\"0\"",
+            "\"minFeeWei\":\"5000000000000000000\""
+        );
+        harness.runWith(json, address(harness));
+
+        (uint128 fixedUsd, uint128 minFeeWei) = harness.getDeployedFeeLib().dstConfigs(40161);
+        assertEq(fixedUsd, 0.3e18, "fixedUsd lost beside the floor");
+        assertEq(minFeeWei, 5e18, "the declared floor was not applied");
+    }
+
+    function testDstConfigWithoutMinFeeWeiAborts() public {
+        // Required, not defaulted: a floorless destination must say zero out
+        // loud, so a forgotten floor is a parse revert rather than a silently
+        // unguarded route.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(_fullConfig(address(relay)), ",\"minFeeWei\":\"0\"", "");
+        vm.expectRevert();
+        harness.runWith(json, address(harness));
     }
 
     function testDuplicateDstEidReverts() public {
         MockRelay relay = _relayForStack();
-        // Both entries carry fee-lib-valid values (gasUnits/callDataSize
-        // nonzero, gasPremiumBps >= 10000) so the first setDstConfig succeeds
-        // and the duplicate eid is what trips the guard.
+        // Both entries carry a nonzero fixedUsd so the first setDstConfigs
+        // succeeds and the duplicate eid is what trips the guard.
         string memory dup = string.concat(
-            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"gasUnits\":100000,\"callDataSize\":100,\"gasPremiumBps\":10000},",
-            "{\"dstEid\":40161,\"fixedUsd\":\"2\",\"gasUnits\":200000,\"callDataSize\":200,\"gasPremiumBps\":11000}]"
+            "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"minFeeWei\":\"0\"},",
+            "{\"dstEid\":40161,\"fixedUsd\":\"2\",\"minFeeWei\":\"0\"}]"
         );
         vm.expectRevert(bytes("duplicate dstEid in dstConfigs"));
-        harness.runWith(_stackConfig(address(relay), FLR_ID, FLR_ID, dup), "unit", address(harness));
+        harness.runWith(_stackConfig(address(relay), dup), address(harness));
     }
 
-    function testFeedIdMismatchWithDeployedStoreReverts() public {
-        // Store publishes FLR/USD but the fee lib expects ETH/USD; every
-        // nonzero-fixedUsd quote would later revert WrongFeedId.
+    function testDuplicateSrcEidReverts() public {
         MockRelay relay = _relayForStack();
-        vm.expectRevert(bytes("feeLib.srcNativeFeedId does not match the store feedId"));
-        harness.runWith(_stackConfig(address(relay), FLR_ID, ETH_ID, DST_ONE), "unit", address(harness));
-    }
-
-    function testReuseStoreWithFreshFeeLibChecksFeedCoherence() public {
-        // Regression: a fresh fee lib defaulting its USD source to a REUSED
-        // store must read the store's feedId through its address, not the
-        // zero deployed-this-run handle (which would revert the deploy).
-        MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
-
-        DeployHarness second = new DeployHarness();
-        string memory json = string.concat(
-            "{",
-            "\"relay\":\"", vm.toString(address(relay)), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
-            "\"localEid\":40294,",
-            "\"owner\":\"", vm.toString(GOV), "\",",
-            "\"timelockDurationSeconds\":0,",
-            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[],",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"},",
-            "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
-            "\"srcNativeDecimals\":18,\"srcNativeFeedId\":\"", FLR_ID, "\",",
-            "\"maxSrcUsdAgeSeconds\":86400}",
-            "}"
+        // setSrcConfigs is an upsert, so nothing on-chain rejects a repeated
+        // srcEid; the script is the only place a duplicated source is caught.
+        string memory srcConfig = string.concat(
+            "{\"srcEid\":40161,",
+            "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"requiredConfirmations\":2}"
         );
-        second.runWith(json, "unit", address(second));
-
-        assertEq(second.getDeployedFeeLib().ftsoV2Source(), existingStore, "USD source not the reused store");
-        assertEq(second.getWiredStoreAddr(), existingStore, "store not wired");
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"srcConfigs\":[", srcConfig, "]"),
+            string.concat("\"srcConfigs\":[", srcConfig, ",", srcConfig, "]")
+        );
+        vm.expectRevert(bytes("duplicate srcEid in srcConfigs"));
+        harness.runWith(json, address(harness));
     }
 
-    function testReusePathsValidateAndWire() public {
+    function testZeroOwnerRevertsBeforeAnythingIsDeployed() public {
+        // A zero owner makes _handOver skip transferOwnership, so the handover
+        // never happens and the deployer keeps immediate control. The
+        // pre-flight must catch it before the first deployment, not after
+        // three.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
-        address existingFeeLib = address(harness.getDeployedFeeLib());
-
-        // Second run reuses both; nothing is redeployed or reconfigured.
-        DeployHarness second = new DeployHarness();
-        string memory json = string.concat(
-            "{",
-            "\"relay\":\"", vm.toString(address(relay)), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
-            "\"localEid\":40294,",
-            "\"owner\":\"", vm.toString(GOV), "\",",
-            "\"timelockDurationSeconds\":0,",
-            "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
-            "\"sources\":[],",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"},",
-            "\"feeLib\":{\"address\":\"", vm.toString(existingFeeLib), "\"}",
-            "}"
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
+            string.concat("\"owner\":\"", vm.toString(address(0)), "\"")
         );
-        second.runWith(json, "unit", address(second));
+        vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
+        harness.runWith(json, address(harness));
 
-        assertEq(address(second.getDeployedStore()), address(0), "store redeployed");
-        assertEq(second.getWiredStoreAddr(), existingStore, "store not wired");
-        assertEq(second.getWiredFeeLibAddr(), existingFeeLib, "fee lib not wired");
-        assertEq(address(second.getDeployedDvn().feeLib()), existingFeeLib, "DVN not wired to reused fee lib");
-        // Reused contracts keep their governance from the first run.
-        assertEq(FdcDVNFeeLib(existingFeeLib).owner(), address(harness), "reused owner changed");
-        assertEq(FdcDVNFeeLib(existingFeeLib).pendingOwner(), GOV, "reused nomination changed");
+        assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed despite a bad config");
     }
 
-    function testReuseRevertNoCode() public {
+    function testOwnerEqualToDeployerReverts() public {
+        // `_handOver` skips the transfer for a deployer-owner exactly as it does
+        // for a zero one, so the gate must cover both. `owner` names the target
+        // governance, which the signing key never is.
         MockRelay relay = _relayForStack();
-        string memory json = string.concat(
-            "{\"relay\":\"", vm.toString(address(relay)), "\",",
-            "\"feeLib\":{\"address\":\"", vm.toString(address(0xDEAD)), "\"}}"
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\""),
+            string.concat("\"owner\":\"", vm.toString(address(harness)), "\"")
         );
-        vm.expectRevert(bytes("feeLib.address has no code"));
-        harness.runWith(json, "unit", address(harness));
+        vm.expectRevert(bytes("owner is the deployer: declare keepDeployerAsOwner instead"));
+        harness.runWith(json, address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }
 
-    function testReuseRevertStoreRelayMismatch() public {
+    function testMirrorChainDeploysWithARemoteFdcHomeEid() public {
+        // The shape two of the three tracked configs actually use: a mirror
+        // Relay naming another chain as home. Every other deploy test models the
+        // home chain, so without this the check could reject every valid mirror
+        // config and the suite would stay green.
         MockRelay relay = _relayForStack();
-        harness.runWith(_fullConfig(address(relay)), "unit", address(harness));
-        address existingStore = address(harness.getDeployedStore());
-
-        DeployHarness second = new DeployHarness();
-        string memory json = string.concat(
-            "{\"relay\":\"", vm.toString(address(0xBAD)), "\",",
-            "\"store\":{\"address\":\"", vm.toString(existingStore), "\"}}"
+        relay.setSigningPolicySetter(address(0));
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"localEid\":40294",
+            "\"localEid\":40161"
         );
-        vm.expectRevert(bytes("store.address relay mismatch"));
-        second.runWith(json, "unit", address(second));
+
+        harness.runWith(json, address(harness));
+
+        assertEq(harness.getDeployedFeeLib().fdcHomeEid(), 40294, "home eid should survive the deploy");
+        assertEq(harness.getDeployedDvn().localEid(), 40161, "this chain is the mirror, not the home");
+    }
+
+    function testFdcHomeEidClaimedOnAMirrorChainReverts() public {
+        // The dangerous direction: claiming this chain is home when its Relay is
+        // a mirror exempts a destination that really does need a root relayed,
+        // so every quote for it silently drops that cost.
+        MockRelay relay = _relayForStack();
+        relay.setSigningPolicySetter(address(0));
+
+        vm.expectRevert(bytes("fdcHomeEid must not be this chain's eid: its Relay is a mirror"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testFdcHomeEidPointingElsewhereOnTheHomeChainReverts() public {
+        // The other direction: this chain's Relay signs the roots, so its own
+        // eid is the exempt one and naming a different chain over-charges it.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"fdcHomeEid\":40294",
+            "\"fdcHomeEid\":40161"
+        );
+
+        vm.expectRevert(bytes("fdcHomeEid must be this chain's eid: its Relay signs the roots"));
+        harness.runWith(json, address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testKeepDeployerAsOwnerAllowsZeroOwner() public {
+        // The posture a testnet wants: no governance address exists yet and the
+        // deploying key is governance. Declared, so it deploys and warns.
+        MockRelay relay = _relayForStack();
+        string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(0));
+
+        harness.runWith(json, address(harness));
+
+        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
+    }
+
+    function testKeepDeployerAsOwnerAllowsOwnerEqualToDeployer() public {
+        // The same intent spelled the other way: `owner` names the deploying
+        // key rather than being left unfilled.
+        MockRelay relay = _relayForStack();
+        string memory json = _keepDeployerAsOwner(_fullConfig(address(relay)), address(harness));
+
+        harness.runWith(json, address(harness));
+
+        assertEq(harness.getDeployedDvn().owner(), address(harness), "deployer should stay owner");
+    }
+
+    function testKeepDeployerAsOwnerSetFalseStillRequiresAnOwner() public {
+        // Present-and-false must read as "not declared". Testing the key's
+        // presence alone would let an explicit `false` open the gate.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(address(0)), "\",\"keepDeployerAsOwner\":false,")
+        );
+
+        vm.expectRevert(bytes("owner missing: set it, or declare keepDeployerAsOwner"));
+        harness.runWith(json, address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testKeepDeployerAsOwnerRejectsAThirdPartyOwner() public {
+        // Contradiction: the flag says the deployer keeps control while `owner`
+        // names governance, and _handOver would nominate it regardless.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\","),
+            string.concat("\"owner\":\"", vm.toString(GOV), "\",\"keepDeployerAsOwner\":true,")
+        );
+
+        vm.expectRevert(bytes("keepDeployerAsOwner set but owner names someone else"));
+        harness.runWith(json, address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testImplementationsAreRecordedSeparatelyFromProxies() public {
+        // Needed for source verification and as upgrade baselines, so they
+        // must be captured, not just the proxies in front of them.
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        (address feeLibImpl, address dvnImpl) = harness.getImplementations();
+        assertTrue(feeLibImpl != address(0), "fee lib implementation not recorded");
+        assertTrue(dvnImpl != address(0), "DVN implementation not recorded");
+        assertTrue(feeLibImpl != address(harness.getDeployedFeeLib()), "fee lib impl equals its proxy");
+        assertTrue(dvnImpl != address(harness.getDeployedDvn()), "DVN impl equals its proxy");
+    }
+
+    function testEmptySendLibsDeploysReceiveOnly() public {
+        // base-sepolia ships this: no FDC source id exists for it, so it may
+        // only receive. The DVN must still come up, with assignJob shut.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"]"),
+            "\"sendLibs\":[]"
+        );
+        harness.runWith(json, address(harness));
+
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        assertTrue(address(dvn) != address(0), "DVN should still deploy");
+        assertEq(dvn.getMessageLibs().length, 0, "no message lib should be allowlisted");
+        assertFalse(dvn.isMessageLib(SEND_LIB), "send lib must not be allowlisted");
+    }
+
+    function testMissingFeeLibReverts() public {
+        // Without the gate the DVN deploys with feeLib == address(0), and
+        // _quote returns 0, so every OApp job is quoted at 0 wei.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat(
+                "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
+                "\"srcNativeDecimals\":18,",
+                "\"verifyGasUnits\":450000,\"verifyCallDataSize\":8000,",
+                "\"rootRelayGasUnits\":500000,\"rootRelayCallDataSize\":5000,",
+            "\"fdcHomeEid\":40294},"
+            ),
+            ""
+        );
+        vm.expectRevert(bytes("feeLib missing: a DVN cannot be deployed without a pricing hook"));
+        harness.runWith(json, address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed with no fee lib");
+    }
+
+    // ── _network(): the chain-id map ─────────────────────────────────────────
+
+    function testNetworkMapsEverySupportedChainId() public {
+        // Only the sepolia branch was exercised, so a wrong mapping would load
+        // another chain's config: its relay, receiveUln302 and localEid.
+        vm.chainId(114);
+        assertEq(harness.network(), "coston2");
+        vm.chainId(11155111);
+        assertEq(harness.network(), "sepolia");
+        vm.chainId(84532);
+        assertEq(harness.network(), "base-sepolia");
+        vm.chainId(31337);
+        assertEq(harness.network(), "local");
+    }
+
+    function testNetworkRevertsOnUnsupportedChainId() public {
+        // Resolving to a name instead would also disable the zero-owner and
+        // missing-feeLib gates, both of which exempt "local".
+        vm.chainId(999);
+        vm.expectRevert(bytes("Unsupported chain id: 999"));
+        harness.network();
+    }
+
+    // ── _checkDefaultUlnConfirmations() ──────────────────────────────────────
+
+    function testUlnConfirmationsCheckSkipsCodelessReceiveUln() public {
+        // Every other deploy test uses a code-less receiveUln302, so this is
+        // the path they all take and the only one previously executed.
+        harness.checkDefaultUlnConfirmations(address(0xBEEF), 40161, 2);
+    }
+
+    function testUlnConfirmationsCheckRunsAgainstALiveUln() public {
+        // With code present the try/getUlnConfig path executes. Both the
+        // below-default and at-or-above cases must complete; the warning
+        // itself is console output, so only execution is asserted here.
+        MockReceiveUln302 uln = new MockReceiveUln302();
+        uln.setDefaultConfirmations(15);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 2);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 15);
+        harness.checkDefaultUlnConfirmations(address(uln), 40161, 20);
+    }
+
+    function testNetworkArgMismatchReverts() public {
+        // The RPC picks the config; the argument is only the operator's
+        // intent. A Sepolia endpoint pasted under COSTON2_RPC_URL must abort
+        // rather than quietly deploy a second Sepolia stack over the first.
+        vm.chainId(11155111);
+        vm.expectRevert(bytes("network mismatch: asked for coston2, the RPC is sepolia"));
+        harness.run("coston2");
+    }
+
+    function testTimelockDurationAboveMaxReverts() public {
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            string.concat("\"timelockDurationSeconds\":", vm.toString(TIMELOCK_SECONDS)),
+            "\"timelockDurationSeconds\":604801"
+        );
+        vm.expectRevert(bytes("timelockDurationSeconds exceeds 7 days"));
+        harness.runWith(json, address(harness));
+    }
+
+    function testMalformedDstConfigElementRevertsLoudly() public {
+        // The destination sentinel's mirror of the source one: a typo'd
+        // element must abort the whole run rather than silently truncating
+        // the loop and leaving that destination unpriced. Exercised through a
+        // complete deployment, since `_dstConfigExists` alone is unit tested.
+        MockRelay relay = _relayForStack();
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            ",\"minFeeWei\":\"0\"}]",
+            ",\"minFeeWei\":\"0\"},{\"dstEidTypo\":40245}]"
+        );
+        // Proves the abort is the element being parsed, not the loop stopping
+        // short of it: the sentinel keys on element existence, so a typo'd
+        // element still enters the loop and dies on its own field parse.
+        assertTrue(harness.dstConfigExists(json, 1), "malformed element must still enter the loop");
+
+        // No selector, for the reason given on the source-side test: the abort
+        // is Foundry's own parse failure.
+        vm.expectRevert();
+        harness.runWith(json, address(harness));
     }
 
     function testMalformedSourceElementRevertsLoudly() public {
@@ -418,7 +1179,12 @@ contract DeployDvnStackTest is Test {
             "\"requiredConfirmations\":2}]",
             "\"requiredConfirmations\":2},{\"srcEidTypo\":40245}]"
         );
+        // Deliberately without a selector: the abort comes from `vm.parseJsonUint`
+        // failing to find the field, and pinning Foundry's internal cheatcode
+        // message would make this brittle across versions. The property under
+        // test is that a malformed element aborts the run rather than silently
+        // truncating the loop.
         vm.expectRevert();
-        harness.runWith(json, "unit", address(harness));
+        harness.runWith(json, address(harness));
     }
 }

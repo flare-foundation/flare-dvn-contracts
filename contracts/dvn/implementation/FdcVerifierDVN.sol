@@ -1,50 +1,46 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
-import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "../../userInterfaces/IReceiveUlnLookup.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
+import {PacketV1Codec} from "@layerzerolabs/lz-evm-protocol-v2/contracts/messagelib/libs/PacketV1Codec.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
+import {IRelayFeeExemption} from "../interface/IRelayFeeExemption.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
  * @title FdcVerifierDVN
- * @notice FDC-backed LayerZero V2 DVN, deployed once per destination chain.
- *         It proves source `PacketSent` logs against the local Relay,
- *         submits votes to `ReceiveUln302`, and implements send-side job
- *         quoting and assignment.
- * @dev UUPS proxy. Source additions and upgrades use the owner-timelock
- *      path; source removal and the role-gated pause are immediate. Removal
+ * @notice FDC-backed LayerZero V2 DVN, deployed once per chain and serving
+ *         both roles: it proves source `PacketSent` logs against the local
+ *         Relay, submits votes to `ReceiveUln302`, and implements send-side
+ *         job quoting and assignment.
+ * @dev UUPS implementation behind an ERC-1967 proxy, which is the address
+ *      OApps configure. Source config changes and upgrades use the
+ *      owner-timelock path; source removal and the role-gated pause are
+ *      immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
  *      rotate affected OApps' receive config (AGENTS.md).
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
-
-    // Decoded LayerZero packet header; memory-only, so field order follows the
-    // wire layout rather than storage packing.
-    // solhint-disable-next-line gas-struct-packing
-    struct PacketHeader {
-        uint8 version;
-        uint64 nonce;
-        uint32 srcEid;
-        bytes32 sender;
-        uint32 dstEid;
-        bytes32 receiver;
-    }
+    using EnumerableSet for EnumerableSet.UintSet;
+    using PacketV1Codec for bytes;
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
     bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
     bytes32 public constant PACKET_SENT_SIG = keccak256("PacketSent(bytes,bytes,address)");
-    uint256 public constant PACKET_HEADER_LENGTH = 81;
     uint256 public constant PACKET_MIN_LENGTH = 113;
+
+    // `PacketSent`'s ABI head is three words, so the first member always
+    // starts here. Any other value is a crafted envelope, not an encoding.
+    uint256 public constant PACKET_SENT_DATA_OFFSET = 0x60;
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
@@ -56,9 +52,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     address public receiveUln302;
     uint32 public localEid;
 
-    mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
+    mapping(uint32 srcEid => SrcConfig) public srcConfigs;
     EnumerableSet.AddressSet private messageLibs;
     IFdcDVNFeeLib public feeLib;
+
+    // Mirrors the configured `srcConfigs` keys.
+    EnumerableSet.UintSet private configuredSrcEids;
 
     modifier onlyMessageLib() {
         require(messageLibs.contains(msg.sender), OnlyMessageLib());
@@ -85,11 +84,11 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external
         initializer
     {
-        require(_relay != address(0) && _receiveUln302 != address(0), ZeroAddress());
+        require(_relay != address(0), ZeroAddress());
         require(_localEid != 0, InvalidEid());
         __Ownable_init(_initialOwner);
         relay = IRelay(_relay);
-        receiveUln302 = _receiveUln302;
+        _setReceiveUln302(_receiveUln302);
         localEid = _localEid;
         _setFeeLib(_feeLib);
         _addMessageLibs(_messageLibs);
@@ -102,15 +101,16 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external payable
         whenNotPaused
     {
-        uint256 relayFee = relay.protocolFeeInWei(FDC_PROTOCOL_ID);
+        uint256 relayFee = effectiveRelayFee();
         require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
+        uint256 excessFee = msg.value - relayFee;
 
         // The canonical Relay reverts internally on an invalid Merkle proof;
         // InvalidProof() only fires if a Relay returns false without
         // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(_proof.data));
         require(
-            relay.verify{value: msg.value}(
+            relay.verify{value: relayFee}(
                 FDC_PROTOCOL_ID,
                 _proof.data.votingRound,
                 leaf,
@@ -119,16 +119,15 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             InvalidProof()
         );
 
-        _validateResponseShape(_proof.data);
+        IEVMTransaction.Event calldata packetSent = _validatePacketSentLog(_proof.data);
 
-        IEVMTransaction.Event calldata packetSent = _findPacketSent(_proof.data.responseBody.events);
+        bytes calldata packet = _packetFromEventData(packetSent.data);
+        bytes32 payloadHash = packet.payloadHash();
+        _validatePacketHeader(packet);
 
-        (bytes memory encodedPayload, , ) = abi.decode(packetSent.data, (bytes, bytes, address));
-        (bytes memory packetHeader, bytes32 payloadHash) = _splitPacket(encodedPayload);
-        PacketHeader memory decodedHeader = _decodePacketHeader(packetHeader);
-
-        SourceConfig memory config = sourceConfigs[decodedHeader.srcEid];
-        require(config.fdcSourceId != bytes32(0), SourceNotConfigured(decodedHeader.srcEid));
+        // Header fields are re-read at each use rather than hoisted: stack-too-deep.
+        SrcConfig memory config = srcConfigs[packet.srcEid()];
+        require(config.fdcSourceId != bytes32(0), SrcNotConfigured(packet.srcEid()));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
         // FDC proves at least the requested confirmation count. Treat the
         // config as a floor and forward the proven value, serving OApps that
@@ -138,13 +137,14 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             provenConfirmations >= config.requiredConfirmations,
             WrongConfirmations(provenConfirmations, config.requiredConfirmations)
         );
-        require(packetSent.emitterAddress == config.sourceEndpointV2, WrongEmitter(packetSent.emitterAddress));
+        require(packetSent.emitterAddress == config.srcEndpointV2, WrongEmitter(packetSent.emitterAddress));
 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
-        // a new or stronger vote. commitVerification clears it, allowing
-        // legitimate re-verification (e.g. nilify recovery). Redundant
-        // submissions revert atomically, including the Relay fee.
-        bytes32 headerHash = keccak256(packetHeader);
+        // a new or stronger vote. A commit clears it when the config it
+        // resolved includes this DVN, allowing legitimate re-verification
+        // (e.g. nilify recovery). Redundant submissions revert atomically,
+        // including the Relay fee.
+        bytes32 headerHash = keccak256(packet.header());
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
             payloadHash,
@@ -153,65 +153,77 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(!submitted || provenConfirmations > storedConfirmations, AlreadyVerified(storedConfirmations));
 
         IReceiveUlnE2(receiveUln302).verify(
-            packetHeader,
+            packet.header(),
             payloadHash,
             uint64(provenConfirmations)
         );
 
-        emit Verified(
-            keccak256(abi.encode(headerHash, payloadHash)),
-            _proof.data.votingRound,
-            decodedHeader.receiver,
-            decodedHeader.srcEid,
-            decodedHeader.dstEid,
-            decodedHeader.sender,
-            decodedHeader.nonce,
-            payloadHash
-        );
+        _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
+
+        // Refund only after verification and the ULN vote. A failed refund
+        // reverts the entire transaction, including the Relay payment and vote.
+        if (excessFee != 0) {
+            // solhint-disable-next-line avoid-low-level-calls
+            (bool success, ) = payable(msg.sender).call{value: excessFee}("");
+            require(success, ExcessFeeRefundFailed(msg.sender, excessFee));
+        }
     }
 
-    /// @inheritdoc ILayerZeroDVN
+    /// @inheritdoc IFdcVerifierDVN
     function assignJob(
         AssignJobParam calldata _param,
         bytes calldata _options
     )
         external payable
         onlyMessageLib
+        whenNotPaused
         returns (uint256 _fee)
     {
-        // Payable only to satisfy ILayerZeroDVN; the DVN charges via getFee and
-        // has no native-recovery path, so reject any value to avoid trapping it.
+        // Payable only to satisfy ILayerZeroDVN. The fee is the value this
+        // returns, which the send library accrues; nothing is paid here, and
+        // there is no native-recovery path, so reject any value.
         require(msg.value == 0, NonZeroValue());
         return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function addSourceConfig(
-        uint32 _srcEid,
-        SourceConfig calldata _config
+    function setSrcConfigs(
+        uint32[] calldata _srcEids,
+        SrcConfig[] calldata _configs
     )
         external
         onlyOwnerWithTimelock
     {
-        require(_srcEid != 0, InvalidEid());
-        require(_config.fdcSourceId != bytes32(0), InvalidSourceConfig());
-        require(_config.sourceEndpointV2 != address(0), ZeroAddress());
-        require(_config.requiredConfirmations > 0, InvalidConfirmations());
-        require(sourceConfigs[_srcEid].fdcSourceId == bytes32(0), SourceAlreadyConfigured(_srcEid));
-        sourceConfigs[_srcEid] = _config;
-        emit SourceConfigAdded(_srcEid, _config);
+        require(_srcEids.length == _configs.length, LengthMismatch());
+
+        for (uint256 i = 0; i < _srcEids.length; i++) {
+            uint32 srcEid = _srcEids[i];
+            SrcConfig calldata config = _configs[i];
+            require(srcEid != 0, InvalidEid());
+            require(config.fdcSourceId != bytes32(0), InvalidSrcConfig());
+            require(config.srcEndpointV2 != address(0), ZeroAddress());
+            require(config.requiredConfirmations > 0, InvalidConfirmations());
+            srcConfigs[srcEid] = config;
+            // An upsert: false here just means already tracked.
+            configuredSrcEids.add(srcEid);
+            emit SrcConfigSet(srcEid, config);
+        }
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function removeSourceConfig(
-        uint32 _srcEid
+    function removeSrcConfigs(
+        uint32[] calldata _srcEids
     )
         external
         onlyOwner
     {
-        require(sourceConfigs[_srcEid].fdcSourceId != bytes32(0), SourceNotConfigured(_srcEid));
-        delete sourceConfigs[_srcEid];
-        emit SourceConfigRemoved(_srcEid);
+        for (uint256 i = 0; i < _srcEids.length; i++) {
+            uint32 srcEid = _srcEids[i];
+            // remove() returns false for an eid that was never configured.
+            require(configuredSrcEids.remove(srcEid), SrcNotConfigured(srcEid));
+            delete srcConfigs[srcEid];
+            emit SrcConfigRemoved(srcEid);
+        }
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -219,7 +231,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         address[] calldata _libs
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _addMessageLibs(_libs);
     }
@@ -242,9 +254,19 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         address _feeLib
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         _setFeeLib(_feeLib);
+    }
+
+    /// @inheritdoc IIFdcVerifierDVN
+    function setReceiveUln302(
+        address _receiveUln302
+    )
+        external
+        onlyOwnerWithTimelock
+    {
+        _setReceiveUln302(_receiveUln302);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -254,7 +276,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256 _amount
     )
         external
-        onlyOwner
+        onlyOwnerWithTimelock
     {
         require(messageLibs.contains(_lib), OnlyMessageLib());
         require(_to != address(0), ZeroAddress());
@@ -281,6 +303,19 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IFdcVerifierDVN
+    function getConfiguredSrcEids()
+        external view
+        returns (uint32[] memory _srcEids)
+    {
+        uint256[] memory values = configuredSrcEids.values();
+        _srcEids = new uint32[](values.length);
+        for (uint256 i = 0; i < values.length; i++) {
+            // Values only ever enter through setSrcConfigs's uint32 parameter.
+            _srcEids[i] = uint32(values[i]);
+        }
+    }
+
+    /// @inheritdoc IFdcVerifierDVN
     function rootAvailable(
         uint64 _votingRound
     )
@@ -290,7 +325,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         return relay.isFinalized(FDC_PROTOCOL_ID, _votingRound);
     }
 
-    /// @inheritdoc ILayerZeroDVN
+    /// @inheritdoc IFdcVerifierDVN
     function getFee(
         uint32 _dstEid,
         uint64 _confirmations,
@@ -298,6 +333,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         bytes calldata _options
     )
         external view
+        whenNotPaused
         returns (uint256 _fee)
     {
         return _quote(_dstEid, _confirmations, _sender, _options);
@@ -312,6 +348,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external view
         returns (bool)
     {
+        // A requirement above the FDC ceiling can never be met, so answering
+        // "true" would loop the worker through unprovable proof purchases.
+        require(_minConfirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_minConfirmations));
         // Mirrors verifyPacket's live-vote guard: true when no vote is
         // stored (including after consumption) or the stored vote is below
         // `_minConfirmations`.
@@ -342,16 +381,15 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         super.upgradeToAndCall(_newImplementation, _data);
     }
 
-    /**
-     * @notice Disabled to prevent permanently frozen administration; rotate
-     *         governance through two-step ownership transfer.
-     */
-    function renounceOwnership()
-        public
-        pure
-        override
+    /// @inheritdoc IFdcVerifierDVN
+    function effectiveRelayFee()
+        public view
+        returns (uint256)
     {
-        revert RenounceDisabled();
+        if (IRelayFeeExemption(address(relay)).feeExemptAddress(address(this))) {
+            return 0;
+        }
+        return relay.protocolFeeInWei(FDC_PROTOCOL_ID);
     }
 
     /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the
@@ -363,13 +401,26 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         override
     {}
 
+    // Every proxy is born with a pricing hook configured. Only nonzero is
+    // enforced - an address that cannot price still fails at quote time.
     function _setFeeLib(
         address _feeLib
     )
         internal
     {
+        require(_feeLib != address(0), ZeroAddress());
         feeLib = IFdcDVNFeeLib(_feeLib);
         emit FeeLibSet(_feeLib);
+    }
+
+    function _setReceiveUln302(
+        address _receiveUln302
+    )
+        internal
+    {
+        require(_receiveUln302 != address(0), ZeroAddress());
+        receiveUln302 = _receiveUln302;
+        emit ReceiveUln302Set(_receiveUln302);
     }
 
     function _addMessageLibs(
@@ -384,9 +435,30 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         }
     }
 
+    // separate function to avoid stack-too-deep in coverage
+    function _emitVerified(
+        bytes calldata _packet,
+        uint64 _votingRound,
+        bytes32 _headerHash,
+        bytes32 _payloadHash
+    )
+        internal
+    {
+        emit Verified(
+            keccak256(abi.encode(_headerHash, _payloadHash)),
+            _votingRound,
+            _packet.receiver(),
+            _packet.srcEid(),
+            _packet.dstEid(),
+            _packet.sender(),
+            _packet.nonce(),
+            _payloadHash
+        );
+    }
+
     // Pricing is delegated so the model can evolve without redeploying the
-    // DVN. While no fee lib is configured, jobs are accepted and quoted at
-    // zero.
+    // DVN. It can never be cleared, so there is no unpriced state; only
+    // nonzero is enforced, and a hook that cannot price fails at quote time.
     function _quote(
         uint32 _dstEid,
         uint64 _confirmations,
@@ -396,39 +468,54 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
         returns (uint256 _fee)
     {
-        // FDC confirmations are uint16; reject higher demands here so the
-        // worker never buys a proof that cannot commit.
+        // Both guards are the DVN's own: what it can deliver, checked before a
+        // replaceable fee lib is asked what it costs.
+        require(_options.length == 0, UnsupportedOptions());
+        // FDC confirmations are uint16, so reject a higher send-side demand.
+        // This covers the sender's config only: the receiver's requirement
+        // lives in its own receive-ULN config on the destination chain, which
+        // needsVerification bounds instead.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
-        IFdcDVNFeeLib lib = feeLib;
-        if (address(lib) == address(0)) {
-            return 0;
-        }
-        return lib.getFee(_dstEid, _confirmations, _sender, _options);
+        // A zero quote would sell verification for free, so fail closed. Under
+        // the current fee lib a real quote is never zero (fixedUsd is mandatory
+        // and the gas legs are guarded), but the hook is replaceable.
+        _fee = feeLib.getFee(_dstEid, _confirmations, _sender, _options);
+        require(_fee != 0, ZeroFeeQuoted(_dstEid));
     }
 
-    function _decodePacketHeader(
-        bytes memory _packetHeader
+    function _validatePacketHeader(
+        bytes calldata _packet
     )
         internal view
-        returns (PacketHeader memory _decoded)
     {
-        require(_packetHeader.length == PACKET_HEADER_LENGTH, PacketTooShort(_packetHeader.length));
-        _decoded.version = uint8(_packetHeader[0]);
-        _decoded.nonce = _readUint64(_packetHeader, 1);
-        _decoded.srcEid = _readUint32(_packetHeader, 9);
-        _decoded.sender = _readBytes32(_packetHeader, 13);
-        _decoded.dstEid = _readUint32(_packetHeader, 45);
-        _decoded.receiver = _readBytes32(_packetHeader, 49);
-
-        require(_decoded.version == PACKET_VERSION, WrongPacketVersion(_decoded.version));
-        require(_decoded.dstEid == localEid, WrongPacketDestinationEid(_decoded.dstEid));
+        require(_packet.version() == PACKET_VERSION, WrongPacketVersion(_packet.version()));
+        require(_packet.dstEid() == localEid, WrongPacketDstEid(_packet.dstEid()));
     }
 
-    function _validateResponseShape(
+    // Slices the packet out of the log's ABI tuple, keeping it in calldata for
+    // PacketV1Codec and verify(); abi.decode would copy to memory. The offset
+    // is pinned because an in-bounds crafted one would select other bytes
+    // rather than revert.
+    function _packetFromEventData(
+        bytes calldata _data
+    )
+        internal pure
+        returns (bytes calldata)
+    {
+        uint256 offset = uint256(bytes32(_data[0:32]));
+        require(offset == PACKET_SENT_DATA_OFFSET, MalformedPacketSentData(offset));
+        uint256 length = uint256(bytes32(_data[offset:offset + 32]));
+        require(length >= PACKET_MIN_LENGTH, PacketTooShort(length));
+        return _data[offset + 32:offset + 32 + length];
+    }
+
+    // Also returns the log, so the single-event bound is not asserted twice.
+    function _validatePacketSentLog(
         IEVMTransaction.Response calldata _response
     )
         internal pure
+        returns (IEVMTransaction.Event calldata)
     {
         require(_response.attestationType == EVM_TRANSACTION_ATTESTATION_TYPE, InvalidAttestationType());
         require(_response.requestBody.listEvents, MissingRequestedLog());
@@ -441,94 +528,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             _response.responseBody.events.length == 1,
             UnexpectedRequestedLogCount(_response.responseBody.events.length)
         );
+        IEVMTransaction.Event calldata packetSent = _response.responseBody.events[0];
+        require(packetSent.logIndex == _response.requestBody.logIndices[0], MissingRequestedLog());
+        require(!packetSent.removed, LogRemoved());
         require(
-            _response.responseBody.events[0].logIndex == _response.requestBody.logIndices[0],
-            MissingRequestedLog()
-        );
-        require(!_response.responseBody.events[0].removed, LogRemoved());
-    }
-
-    function _findPacketSent(
-        IEVMTransaction.Event[] calldata _events
-    )
-        internal pure
-        returns (IEVMTransaction.Event calldata)
-    {
-        require(_events.length == 1, UnexpectedRequestedLogCount(_events.length));
-        require(
-            _events[0].topics.length > 0 &&
-            _events[0].topics[0] == PACKET_SENT_SIG,
+            // PacketSent has no indexed parameters, so a genuine emission
+            // carries exactly its signature.
+            packetSent.topics.length == 1 &&
+            packetSent.topics[0] == PACKET_SENT_SIG,
             PacketSentLogMissing()
         );
-        return _events[0];
-    }
-
-    function _splitPacket(
-        bytes memory _encodedPayload
-    )
-        internal pure
-        returns (bytes memory _header, bytes32 _payloadHash)
-    {
-        require(_encodedPayload.length >= PACKET_MIN_LENGTH, PacketTooShort(_encodedPayload.length));
-        _header = new bytes(PACKET_HEADER_LENGTH);
-        // Cancun MCOPY copies the exact 81-byte header without over-copy.
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            mcopy(add(_header, 0x20), add(_encodedPayload, 0x20), PACKET_HEADER_LENGTH)
-        }
-
-        // Hash the tail in place to avoid a size-dependent allocation and
-        // copy; the PACKET_MIN_LENGTH check makes the subtraction safe.
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            let payloadLength := mload(_encodedPayload)
-            _payloadHash := keccak256(
-                add(_encodedPayload, add(0x20, PACKET_HEADER_LENGTH)),
-                sub(payloadLength, PACKET_HEADER_LENGTH)
-            )
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readUint64(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (uint64 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := shr(192, mload(add(add(_data, 0x20), _offset)))
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readUint32(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (uint32 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := shr(224, mload(add(add(_data, 0x20), _offset)))
-        }
-    }
-
-    /// @dev Caller guarantees `_offset + 32 <= _data.length`; unchecked, loads a full word.
-    function _readBytes32(
-        bytes memory _data,
-        uint256 _offset
-    )
-        private pure
-        returns (bytes32 _value)
-    {
-        // solhint-disable-next-line no-inline-assembly
-        assembly ("memory-safe") {
-            _value := mload(add(add(_data, 0x20), _offset))
-        }
+        return packetSent;
     }
 
 }

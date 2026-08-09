@@ -1,0 +1,389 @@
+# Operator runbook
+
+Running a deployed stack: what to watch, which lever to pull, and the
+hygiene that keeps governance from surprising you. For deploying in the
+first place see [the deployment guide](./deployment.md).
+
+## What to monitor
+
+Nothing in pricing detects staleness on-chain: the prices, the source-native
+USD value and the Arbitrum gas extensions are pushed snapshots carrying no
+timestamp, written by an approved updater or by the owner, which always
+passes that check; the denominator, model mappings, compression percentage
+and updater set are owner-only — and the PriceFeed itself is upgradeable. So
+these are off-chain obligations, not alerts the contracts can raise:
+
+- **Quotes against realized costs.** The essential backstop — an
+  under-quote is otherwise absorbed silently by the operator. Earlier
+  signals exist and are worth having too: PriceFeed updater activity and
+  cadence, the stored feed values themselves, independent gas/price
+  benchmarks, and sudden deltas between consecutive quotes.
+- **Root-relay liveness on every mirror chain**, and against the Relay's
+  finalization cutoff. A stored root never expires, so a pause over a
+  round whose root already landed is pure delay — but an *unfinalized*
+  message that misses the cutoff can never be stored, which turns waiting
+  packets into loss. Watch the gap between the rounds you still need and
+  `lastInitializedRewardEpoch`.
+- **The `Relay` each DVN reads.** Its per-chain upgrade owner can replace
+  `verify` outright, so treat an upgrade there as a P0 event on par with
+  one of our own — see [the trust model](./specs/TrustModel.md).
+- **Any predecessor `Relay`**, on terms set by its deployment form. A UUPS
+  predecessor has an implementation and an upgrade owner to watch, and the
+  Relay does not enforce that predecessor and successor share that owner, so
+  watch for the equivalence diverging. An immutable one has neither: confirm
+  once that the deployed runtime is the reviewed one, then watch its
+  configuration and any embedded authority. Either way its **posted**
+  `protocolFeeInWei` belongs on the list, because our forwarded fee has to
+  keep matching it — see Relay migrations below.
+- **The LayerZero receive library each route resolves to.** Our votes go
+  into the one `ReceiveUln302` the DVN is configured with — one pointer for
+  every source and every OApp — while LayerZero resolves libraries per
+  `(receiver, srcEid)`. An OApp, or the Endpoint owner for anyone on the
+  chain default, can move a route away at any time, and our votes keep
+  landing in the old library with nothing reverting. Watching the chain
+  default is not enough, since an OApp can set its own library per
+  `(receiver, srcEid)`: poll the effective current-and-grace library for
+  every serviced pathway, and watch all four selection events —
+  `DefaultReceiveLibrarySet`, `DefaultReceiveLibraryTimeoutSet`,
+  `ReceiveLibrarySet` and `ReceiveLibraryTimeoutSet`, the last two being
+  the per-OApp ones. Note what the response
+  is *not*: `setReceiveUln302` moves every route at once, so it answers a
+  chain-wide migration, never one OApp's private move — see below.
+- **The LayerZero `PriceFeed`**: it is upgradeable, and its owner controls
+  the price-ratio denominator, the per-destination model mappings, the
+  Arbitrum compression setting and the updater set — none of which any
+  updater can touch — while itself passing the updater check, so it can
+  write the prices directly too. Watch the implementation, owner and updater
+  set alongside the prices. **None of its price, updater, denominator,
+  model or compression setters emits an event**, and its updater mapping is
+  not enumerable, so this means polling the getters and inspecting owner and
+  updater calldata. Subscribing to its events shows only ownership transfer
+  and proxy upgrades - never a setter.
+- **The `Relay`'s Safe-governed fee state on every mirror**: the protocol
+  fee, this DVN's exemption, and the fee-collection address. A Safe quorum
+  cannot forge a verification. Raising the fee or revoking our exemption
+  makes verification cost more and breaks any caller still sending the old
+  amount; a reverting fee collector blocks paid verification outright.
+  Alert on changes rather than discovering them through a failing
+  `verifyPacket`.
+- **The Safe plane behind that state**: `GovernanceSettingsApplied` and
+  `GovernanceOwnerConfigUpdated`, plus the admitted owners, threshold,
+  active config hash and nonce state, and whether they still match the live
+  source Safe. After any fee or exemption change, re-check predecessor fee
+  compatibility on every chain that can still serve pre-boundary rounds — an
+  edit that is correct for new rounds can break historical ones.
+- **Config-change events on our own contracts**: `SrcConfigSet` /
+  `SrcConfigRemoved`, `DstConfigSet` / `DstConfigRemoved`, `FeeLibSet`,
+  `PriceFeedSet`, `VerifyGasSet`, `RootRelayGasSet`, `TimelockDurationSet`,
+  `FeeWithdrawn`, `ReceiveUln302Set`, the message-library and pause-role
+  events, and `Upgraded`.
+  Any of these you did not authorize is an incident. Only the timelocked
+  ones should also match a queue entry — removals and pause are immediate
+  by design and never pass through the queue at all.
+- **Queued timelocked calls.** Keep an authoritative off-chain index
+  reconstructed from `CallTimelocked`, `TimelockedCallCanceled` and
+  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer.
+- **`OwnershipTransferred`.** Governance transfer is one atomic step, so
+  treat this as a P0 alert rather than something with a review window.
+- **Pause-role membership**, since grants and revocations are timelocked
+  and therefore visible in advance.
+- **Our own contract state**, read back directly rather than inferred from
+  those events: the implementation behind each proxy, the owner, and the
+  timelock duration.
+- **Paused state per chain**, so a pause is never discovered by noticing
+  that verification stopped.
+- **`effectiveRelayFee()` per chain**, plus whether the Relay's fee
+  collector still accepts payment — a reverting collector blocks paid
+  verification as effectively as a fee rise.
+- **Worker health**: backlog, proof-purchase failures, and proof retention.
+  A silent worker looks identical to a quiet mesh.
+- **Money on both sides**: accrued fees in each source chain's send
+  library (they are pulled, not pushed), and the destination-chain gas
+  balance the worker spends from.
+
+## Incident levers, fastest first
+
+| Lever | Who | Effect | Delay |
+|---|---|---|---|
+| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
+| `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
+| `removeDstConfigs` | owner | that destination stops quoting | none |
+| `removeSrcConfigs` | owner | stops **new** votes from that source | none |
+| `cancelTimelockedCall` | owner | drops a queued call | none |
+
+Every incident lever above is immediate by design. Restoration is *not*:
+only role-gated `unpause` restores service without a delay. Re-adding a
+source, a destination or a message library is timelocked, and so is
+`setPriceFeed`, so every halt here is much faster to perform than to
+undo — prefer the reversible lever when both would work, and expect the
+timelock duration to be your recovery time.
+
+**Know the blast radius before pulling a send-side lever.** `SendUlnBase`
+sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
+`getFee` or `assignJob` fails the OApp's entire `quote()` and `send()` —
+not just the portion involving this DVN. That applies to
+`removeMessageLibs` and `removeDstConfigs` alike.
+
+## Pausing is a mesh-wide action
+
+`pause()` covers both directions on the instance it is called on, and that
+instance's two directions concern **different packets**: it sells jobs for
+packets leaving its chain and verifies packets arriving at it. So pausing
+one chain neither stops the jobs other chains are selling *into* it, nor is
+implied by them.
+
+Incidents themselves can be chain-local — one Relay, one receive library,
+one PriceFeed, one bad deployment. What is not chain-local is the response:
+**by policy, any incident serious enough to reach for this pause is paused
+across the whole mesh**, even when first observed on a single chain. That is
+a decision, not a property of the failure, which is why the fan-out below is
+a runbook obligation rather than something the contracts arrange.
+
+Three consequences, none of which the contract can enforce:
+
+- **Fan out to every instance, and alert until all report paused.** A
+  partial mesh pause is a P0 in itself: retry the chains that failed.
+- **The rollout is not atomic.** Between the first pause transaction and the
+  last, some chains still sell while others no longer verify. No ordering
+  removes that window, because each instance controls both directions.
+- **Jobs already sold stay sold.** A pause stops new assignments; it does
+  not cancel or refund the ones already paid for.
+
+Recovery is deliberately coarse. `unpause` resumes both directions at once,
+so draining a backlog *before* reopening sales means `removeMessageLibs`,
+then unpause, then a **timelocked** `addMessageLibs` to reopen. That path is
+accepted as exceptional; if it stops being exceptional, the answer is a
+second pause bit for the send side, which is an upgrade rather than a
+config change.
+
+**Stopping only the send side does not need the pause**, and should not use
+it — that is what the owner levers are for:
+
+| Want | Lever | Who | Speed |
+|---|---|---|---|
+| Stop one route selling | `removeDstConfigs` | owner | immediate; re-add timelocked |
+| Stop the whole chain selling | `removeMessageLibs` | owner | immediate; re-add timelocked |
+| Stop all quoting on a chain, deliberately | `setPriceFeed(0)` | owner | **timelocked** to clear and to restore |
+| Stop everything, everywhere | `pause()` on every instance | pausers | immediate per chain |
+
+`setPriceFeed(0)` still fails closed — every quote reverts and verification
+is untouched — but since it went under the timelock it is a planned stop,
+not an incident lever. Verification keeps running under all three
+send-side options, which is the point: an instance's inbound work is
+unrelated to the jobs it sells.
+
+## What a halt does *not* undo
+
+`pause()` and `removeSrcConfigs` stop new votes; `pause()` also stops new
+sales. Neither reaches votes already
+written: they live in LayerZero storage, and `commitVerification` consumes
+them without consulting this DVN again. Therefore:
+
+- A stored vote remains committable after the source is removed.
+- A public removal can be front-run by one last `verifyPacket`;
+  coordinate privately or atomically where possible.
+- Votes are not bound to a config generation — remove and re-add does not
+  invalidate them.
+
+A complete response also rotates the affected OApps' current receive-ULN
+and DVN configuration, coordinated with those OApp owners — and rotating
+the *current* library is not enough on its own. An unexpired grace library
+stays valid under its own ULN config, so a route can still commit through
+it: expire or remove the grace library too, or harden the configuration of
+every receive library still valid for that pathway.
+
+For packets already committed to the Endpoint but not yet executed, use
+`nilify` — but note nilification does not neutralize an unconsumed stored
+vote, since a later successful commit can overwrite the NIL hash. Pair it
+with the rotation.
+
+## Timelock hygiene
+
+**Cancel queued calls before removing a source.** Queued calls are keyed
+only by calldata hash: removing a source does not cancel a queued
+`setSrcConfigs`, and anyone can execute that call once its ETA passes,
+with no fresh approval. Enumerate outstanding queues, cancel every entry
+relevant to the affected endpoint id, and only then remove. A batched call
+counts as one entry covering every eid in it, so cancelling to protect one
+source drops the whole batch — re-queue the rest.
+
+A failed execution attempt restores the deleted queue entry, so a stale
+entry stays live until explicitly cancelled.
+
+The same hygiene applies outside incidents: cancel outstanding queued
+calls before governance is transferred, and cancel a superseded
+`setTimelockDuration` as soon as its replacement is queued.
+
+## Upgrades
+
+Both contracts are UUPS implementations behind ERC-1967 proxies.
+`upgradeToAndCall` is timelocked, so
+with a nonzero duration an upgrade is queued, waits out the delay, and is
+then executed with the exact same calldata — the queue is keyed by its
+hash, and execution after the ETA is permissionless. **With a zero
+duration it executes immediately**, which is the bring-up posture, not a
+production one.
+
+The procedure, in order:
+
+1. **At the first production deployment, capture and freeze the build-info
+   for every implementation.** The reference cannot be reconstructed later,
+   and without it the validator has nothing to compare against. Store it
+   somewhere durable — CI artifacts expire.
+2. **Validate the candidate against every implementation version still
+   live on any chain**, not just the newest. Chains upgrade at different
+   times, so more than one predecessor can be in service at once.
+3. **Check the storage rules hold**: append only to sequential storage,
+   append only within an existing ERC-7201 namespace, and give any new
+   namespaced module its own derived slot.
+4. **Exercise the migration through the timelock's self-call path** on a
+   fork before queueing it. An ordinary `onlyOwner` entry point is not a
+   valid migration target just because the owner could call it directly.
+5. **Queue the exact calldata**, wait out the delay, then execute with
+   the identical bytes — the queue is keyed by their hash.
+6. **Read back the ERC-1967 implementation slot and the critical
+   configuration** after execution. The upgrade transaction succeeding is
+   not evidence that the migration produced the state you intended.
+
+
+## Withdrawing fees
+
+Fees accrue in the source chain's send library, not in the DVN, and are
+pulled with `withdrawFee` — which is timelocked, so a sweep is a queued
+call with recipient and amount visible for the whole delay.
+
+One ordering constraint: `withdrawFee` requires the send library to still
+be on the message-library allowlist. **Withdraw accrued fees before
+removing a library**, or temporarily re-add it — which also restores its
+`assignJob` authority for that window.
+
+## Relay migrations
+
+A `Relay` cutover — a new deployment whose `oldRelay` points at the current
+one — moves `startingVotingRoundIdForInitialRewardEpochId` forward. Rounds
+below that boundary are served by the old Relay, which charges **its** fee
+schedule and does not honor this DVN's exemption on the new Relay.
+
+Our quote is round-agnostic: `effectiveRelayFee()` reads the new Relay only
+and forwards exactly that. The delegation branch, meanwhile, forwards the
+predecessor's **posted** `protocolFeeInWei` — not what that predecessor
+would charge us, since no exemption applies on this path — and refunds the
+difference to its caller. So a below-boundary round reverts unless the two
+amounts are equal: `TooLowFee` if ours is lower, which includes being exempt
+against a nonzero posted fee, and `RefundFailed` if ours is higher, since
+the refund lands on the DVN proxy, which cannot receive a plain transfer.
+
+This does not arise in normal operation: attestations are bought as packets
+are sent, so their rounds are always above the boundary. It arises only for
+packets attested *before* a cutover and verified *after* it.
+
+Two conditions narrow it further. A Relay **upgrade** does not move the
+boundary — only a fresh deployment with `oldRelay` set does, so an
+in-place UUPS upgrade is not a cutover. And on an FDC-home Relay the
+protocol fee is permanently zero by construction, so the mismatch is
+impossible there; it can only affect a replaced mirror.
+
+Before replacing a mirror Relay, therefore: let in-flight packets verify
+first, or audit fee compatibility across the **whole** predecessor chain —
+a predecessor may delegate to an older Relay in turn, so every boundary
+counts. Three rules, each a consequence of how the forwarding is written:
+
+- Our effective fee at the configured Relay must **equal** the immediate
+  predecessor's posted fee. Not "cover" it: the surplus is refunded to us,
+  and the refund is what reverts.
+- Every further hop that forwards-and-refunds needs the same equality
+  against *its* predecessor's posted fee. A hop that keeps overpayment
+  instead — the pre-Safe implementation forwards `msg.value` untouched and
+  sweeps it to its collector — only needs its posted fee not to exceed what
+  arrives.
+- A predecessor must **not exempt its successor** while posting a nonzero
+  fee. It would charge zero against the forwarded amount and refund all of
+  it to the successor Relay, which has no payable receive path either. An
+  exemption meant as a courtesy is a route outage.
+
+Chains whose Relay has no predecessor (`oldRelay == address(0)`) cannot hit
+any of this.
+
+## Receive-library migrations
+
+When a route moves to another receive library, our votes keep landing in
+the library `receiveUln302` names. While that library is still valid for
+the route — the move left a nonzero grace period and it has not expired —
+those votes still commit through it, so nothing is lost yet and the grace
+window is exactly the time you have to react. Once the grace expires, or if
+the move set none at all, the same votes go somewhere that route's commit
+never looks.
+
+Nothing reverts in either case: `ReceiveUln302.verify` has no caller gate,
+so we pay the Relay fee, write the vote, and `needsVerification` reports
+the packet as done whether or not anyone can still use it. Only an
+`isValidReceiveLibrary(receiver, srcEid, ourUln)` pre-check tells the two
+apart.
+
+**`setReceiveUln302` is not a per-route lever.** One pointer serves every
+source eid and every OApp on the chain, so moving it follows one route at
+the cost of every other — future votes land in a library those routes may
+not accept. It is only for a migration where *every* serviced route ends up
+accepting the new library, as current or unexpired grace: LayerZero moving
+the chain default, or an operator-coordinated move. A single OApp
+migrating on its own cannot be followed. That OApp stays on the supported
+library, joins a coordinated migration, or is served by a separately
+configured DVN instance.
+
+For a migration that does qualify, in order:
+
+1. **Vet the new library before queueing anything.** The setter checks only
+   that the address is nonzero. Confirm code provenance and that
+   `hashLookup`/`verify` behave as `ReceiveUln302` does; that it is
+   registered on this chain's Endpoint and supports the source eids we
+   serve; that it is bound to the right Endpoint and `localEid`; that every
+   serviced route accepts it; and that this DVN appears in each route's
+   effective ULN config *in that library*.
+2. **Use the grace window.** Old votes keep counting until the timeout
+   expires, and that window is the whole budget for the rest of this.
+3. **Queue `setReceiveUln302`** on every affected chain. It is timelocked,
+   so if LayerZero's timeout is shorter than our delay the routes go dark
+   until the call matures — which is the argument for watching the default
+   library rather than learning from failed deliveries.
+4. **Re-verify what the switch stranded.** Votes do not migrate. A packet
+   verified but not yet committed can still commit through the old library
+   while that library remains valid; once it does not, or once the commit
+   has to go through the new one, the packet needs a fresh `verifyPacket`
+   at full FDC and Relay cost.
+
+One part is not ours to fix: each OApp's ULN config lives *inside* the
+library, so an OApp that migrates must list this DVN in the new one. If it
+does not, the route is gone regardless of what we deploy.
+
+## Onboarding a new destination or source
+
+- A destination needs `fixedUsd` and an explicit `minFeeWei` (zero is a
+  valid, deliberate choice) before it can be quoted.
+- A source needs its FDC source id, the expected source `EndpointV2`, and
+  a confirmations floor — and `setSrcConfigs` is timelocked, because
+  admitting a new packet origin expands trust. It is an upsert, so
+  correcting a live source's floor, source id or endpoint is one queued
+  call rather than a remove-then-add that would leave the source verifying
+  nothing for the length of the delay.
+- Both setters take arrays, so onboarding a whole mesh is **one** queued
+  call per contract rather than one per entry — one ETA to track, and the
+  batch applies atomically. Watch for the flip side when raising a
+  confirmations floor: proofs already bought at the old depth stop being
+  accepted the moment the call executes, so drain or re-target in-flight
+  work during the delay.
+- Before pricing any destination, re-probe LayerZero's `PriceFeed` for
+  it: an entry must exist and, for an L2, `eidToModelType` must be set,
+  or the L1 data cost is silently dropped from every quote. Mind the key:
+  `estimateFeeByEid` normalizes the endpoint id internally while
+  `getPrice` takes the key you give it, so a raw V2 eid normally reads a
+  different, unset slot and looks like a missing entry. Probe the
+  normalized key, or better, call `estimateFeeByEid` — the same path the
+  fee lib uses.
+- Onboarding the `PriceFeed` on a **new chain** is wider than that
+  per-destination probe. Record and check, once, before pricing anything
+  there: the proxy and the implementation behind it, with provenance; the
+  proxy's upgrade authority and the feed's `owner()`; the approved
+  updaters; the price-ratio denominator and `nativeTokenPriceUSD`; and per
+  destination the normalized price entry, `eidToModelType`, and whichever
+  Arbitrum or OP-stack extension inputs that model reads. None of it emits
+  an event, so re-read it on a schedule instead of waiting to be told.

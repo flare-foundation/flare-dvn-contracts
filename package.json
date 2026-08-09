@@ -9,14 +9,15 @@
   "scripts": {
     "build": "forge build",
     "test": "forge test -vvv",
-    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --skip CommitVerificationGas --report lcov",
+    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --report lcov",
     "lint-sol": "pnpm lint-sol-contracts && pnpm lint-sol-test && pnpm lint-sol-deployment",
     "lint-sol-contracts": "solhint \"contracts/**/*.sol\"",
     "lint-sol-test": "solhint \"test/**/*.sol\"",
     "lint-sol-deployment": "solhint \"deployment/**/*.sol\"",
     "deploy_dvn": "bash deployment/scripts/deploy-dvn.sh",
+    "verify_dvn": "tsx deployment/scripts/verify-deployment.ts",
     "build:upgrade-info": "FOUNDRY_PROFILE=upgrade_validation forge clean && FOUNDRY_PROFILE=upgrade_validation forge build",
-    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcVerifierDVN.sol:FdcVerifierDVN && openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib && openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/ftso/implementation/FtsoV2PriceStore.sol:FtsoV2PriceStore",
+    "validate-upgrade": "openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcVerifierDVN.sol:FdcVerifierDVN && openzeppelin-upgrades-core validate artifacts-upgrades/build-info --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib",
     "typecheck": "tsc --noEmit",
     "lint:check": "eslint \"deployment/**/*.ts\"",
     "lint:fix": "eslint \"deployment/**/*.ts\" --fix",
@@ -37,7 +38,8 @@
     "prettier-plugin-solidity": "^2.3.1",
     "solhint": "^6.0.1",
     "tsx": "^4.21.0",
-    "typescript": "^5.0.0"
+    "typescript": "^5.0.0",
+    "viem": "^2.55.10"
   },
   "packageManager": "pnpm@11.10.0+sha512.0b7f8b98060031904c017e3a41eb187a16d40eeb829b95c4f8cb03681761fc4ab53dd219115b9b447f4dce1a05a214764461e7d3703392a9f32f9511ce8c86c8",
   "prettier": "@flarenetwork/prettier-config-flare"

@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
-import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {IOwnableWithTimelock} from "../../userInterfaces/IOwnableWithTimelock.sol";
 
 /**
  * @title OwnableWithTimelock
  * @notice Ownable extension that timelocks selected owner calls using a dedicated storage slot.
- * @dev Upgradeable: built on `Ownable2StepUpgradeable`; the concrete contract calls
- *      `__Ownable_init` from its `initialize`. Its own state lives at a fixed ERC-7201 slot,
- *      independent of the inherited namespaced storage.
+ * @dev Upgradeable: built on `OwnableUpgradeable`; the concrete contract calls
+ *      `__Ownable_init` from its `initialize`. Ownership transfer is one step - atomic and
+ *      immediate, unrecoverable if the target is wrong - by decision; the deploy pre-flight's
+ *      owner checks are the guard. Its own state lives at a fixed ERC-7201 slot, independent
+ *      of the inherited namespaced storage.
  */
-abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTimelock {
+abstract contract OwnableWithTimelock is OwnableUpgradeable, IOwnableWithTimelock {
 
     /// @custom:storage-location erc7201:utils.OwnableWithTimelock.State
     struct State {
@@ -22,9 +24,7 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
 
     uint256 internal constant MAX_TIMELOCK_DURATION_SECONDS = 7 days;
 
-    bytes32 internal constant STATE_POSITION = keccak256(
-        abi.encode(uint256(keccak256("utils.OwnableWithTimelock.State")) - 1)
-    ) & ~bytes32(uint256(0xff));
+    bytes32 internal constant STATE_POSITION = bytes32(erc7201("utils.OwnableWithTimelock.State"));
 
     modifier onlyOwnerWithTimelock() {
         if (_timeToExecuteTimelockedCall()) {
@@ -111,6 +111,18 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
         require(_allowedAfterTimestamp != 0, TimelockInvalidSelector());
     }
 
+    /**
+     * @notice Disabled to prevent permanently frozen administration; rotate
+     *         governance through `transferOwnership`.
+     */
+    function renounceOwnership()
+        public
+        pure
+        override
+    {
+        revert RenounceDisabled();
+    }
+
     function _beforeExecuteTimelockedCall()
         internal
         virtual
@@ -132,10 +144,8 @@ abstract contract OwnableWithTimelock is Ownable2StepUpgradeable, IOwnableWithTi
     {
         State storage state = getState();
         _checkOwner();
-        // Execution replays only calldata via a zero-value self-call, so any
-        // value sent when queuing (e.g. a payable upgradeToAndCall) would be
-        // trapped. Reject it; immediate execution (duration 0) still forwards
-        // value normally.
+        // Execution replays only calldata via a zero-value self-call, so value
+        // sent when queuing would be trapped; duration 0 still forwards it.
         require(msg.value == 0, TimelockValueNotAllowed());
         bytes32 encodedCallHash = keccak256(_encodedCall);
         uint256 allowedAt = block.timestamp + state.timelockDurationSeconds;

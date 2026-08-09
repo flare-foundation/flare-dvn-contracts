@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity ^0.8.35;
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
@@ -18,7 +18,7 @@ contract FdcVerifierDVNProxy is ERC1967Proxy {
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id.
      * @param _initialOwner The initial owner (deployer during setup, then governance).
-     * @param _feeLib The pricing fee lib; while zero, jobs are quoted at zero.
+     * @param _feeLib The pricing fee lib; must be nonzero.
      * @param _messageLibs Message libraries allowlisted for `assignJob`; may
      *        be empty.
      */

@@ -1,3 +1,10 @@
+# Refuse a version published in the last week: the window in which a
+# compromised release is usually caught and yanked. 10080 minutes = 7 days.
+minimumReleaseAge: 10080
+
+# Never resolve to a version older than the one already locked.
+trustPolicy: no-downgrade
+
 # pnpm install/build-script (lifecycle) policy: no dependency install scripts.
 # This denies each package's INSTALL script; it does NOT prevent packaged native
 # binaries from loading at runtime.

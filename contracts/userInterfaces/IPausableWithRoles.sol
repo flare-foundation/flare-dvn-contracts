@@ -83,7 +83,7 @@ interface IPausableWithRoles {
     /**
      * @notice Reverts when a zero address is added as a pause role.
      */
-    error ZeroPauseAccount();
+    error ZeroPauseRoleAccount();
 
     /**
      * @notice Reverts when the address is already a pauser.

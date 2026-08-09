@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.27;
+pragma solidity 0.8.35;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console2} from "forge-std/Test.sol";
 
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
@@ -13,23 +13,27 @@ import {Errors} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/Errors.so
 import {ReceiveUln302} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/uln302/ReceiveUln302.sol";
 import {ReceiveUlnBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/ReceiveUlnBase.sol";
 import {UlnConfig, SetDefaultUlnConfigParam} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
 import {MockOApp} from "./utils/MockOApp.sol";
+import {MockFeeLib} from "./utils/MockFeeLib.sol";
+import {FaithfulRelay} from "./utils/FaithfulRelay.sol";
 
 /**
  * @title FdcVerifierDVNUlnIntegrationTest
  * @notice Lifecycle tests against the REAL pinned `EndpointV2` and
  *         `ReceiveUln302`, not mocks: vote storage and deletion, commit,
- *         execution, nilify recovery, confirmation upgrades, and the
- *         vote-survives-removal property the incident runbook documents.
+ *         execution, nilify recovery, confirmation upgrades, the
+ *         vote-survives-removal property the incident runbook documents, and
+ *         the verify-leg gas budget.
  */
 contract FdcVerifierDVNUlnIntegrationTest is Test {
     // Deployment parameters.
     uint32 private constant LOCAL_EID = 202;
 
     // Configured source chain.
-    address private constant SOURCE_ENDPOINT = address(0xE7D0);
-    bytes32 private constant SOURCE_ID = bytes32("testSRC");
+    address private constant SRC_ENDPOINT = address(0xE7D0);
+    bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
 
@@ -71,18 +75,20 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                     address(uln),
                     LOCAL_EID,
                     address(this),
-                    address(0),
+                    address(new MockFeeLib()),
                     new address[](0)
                 )
             )
         );
-        dvn.addSourceConfig(
-            SRC_EID,
-            IFdcVerifierDVN.SourceConfig({
-                fdcSourceId: SOURCE_ID,
-                sourceEndpointV2: SOURCE_ENDPOINT,
-                requiredConfirmations: REQ_CONFS
-            })
+        dvn.setSrcConfigs(
+            _eids(SRC_EID),
+            _srcConfigs(
+                IFdcVerifierDVN.SrcConfig({
+                    fdcSourceId: FDC_SOURCE_ID,
+                    srcEndpointV2: SRC_ENDPOINT,
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
         );
 
         // Wire the real LayerZero stack: register the receive library, make it
@@ -91,6 +97,149 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         endpoint.registerLibrary(address(uln));
         _setDefaultUlnConfirmations(REQ_CONFS);
         endpoint.setDefaultReceiveLibrary(SRC_EID, address(uln), 0);
+    }
+
+    // ── Gas and calldata budgets ──────────────────────────────────────────────
+
+    // What the tracked configs set for verifyGasUnits and verifyCallDataSize:
+    // the two figures we bill the destination transaction at. verifyGasUnits
+    // includes the 21,000 overhead and excludes calldata, which the PriceFeed
+    // prices from verifyCallDataSize instead - so the two are measured apart.
+    uint256 private constant VERIFY_GAS_BUDGET = 450_000;
+    uint256 private constant VERIFY_CALL_DATA_BUDGET = 8_000;
+
+    // Part of what verifyGasUnits budgets for, and absent from a measurement
+    // taken inside a call.
+    uint256 private constant INTRINSIC_GAS = 21_000;
+
+    // Regression ceiling on the stable fixture, a few percent above the 116,240
+    // it reports today. The budget alone leaves enough slack that execution
+    // could triple and still pass.
+    uint256 private constant STABLE_GAS_CEILING = 125_000;
+
+    // The capacity the configured budgets imply, which the worker must not
+    // exceed: a proof deep enough for 65,536 attestations in one round - FDC
+    // rounds hold orders of magnitude fewer - beside the largest message that
+    // still fits verifyCallDataSize with it. Encodes to 7,588 bytes today.
+    uint256 private constant MAX_PROOF_DEPTH = 16;
+    uint256 private constant MAX_MESSAGE_BYTES = 5_600;
+
+    // The worst case must both fit the configured budget and leave half of it
+    // again as headroom, so a regression surfaces before it bills below cost.
+    uint256 private constant GAS_HEADROOM_NUMERATOR = 3;
+    uint256 private constant GAS_HEADROOM_DENOMINATOR = 2;
+
+    // Independent copy of the production protocol id.
+    uint256 private constant FDC_PROTOCOL_ID_T = 200;
+
+    // A relay fee, so the fee-forwarding branch is measured rather than skipped.
+    uint256 private constant RELAY_FEE = 1 gwei;
+
+    function testStableFixtureVerifyGasAgainstAFaithfulRelay() public {
+        IEVMTransaction.Proof memory proof = _validProof();
+        FdcVerifierDVN measured = _faithfulStack(proof);
+
+        measured.verifyPacket{value: RELAY_FEE}(proof);
+        uint256 used = _lastCallGas();
+
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket gas, stable fixture (faithful Relay):", used);
+        assertLt(used, STABLE_GAS_CEILING, "verifyPacket execution grew");
+        assertLt(used + INTRINSIC_GAS, VERIFY_GAS_BUDGET, "stable fixture no longer fits verifyGasUnits");
+    }
+
+    function testWorstCaseProofFitsTheCallDataBudget() public view {
+        uint256 encoded = abi.encodeCall(
+            FdcVerifierDVN.verifyPacket,
+            (_sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH))
+        ).length;
+
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket calldata bytes at the declared ceiling:", encoded);
+        assertLe(encoded, VERIFY_CALL_DATA_BUDGET, "worst case no longer fits verifyCallDataSize");
+    }
+
+    function testWorstCaseVerifyGasFitsTheConfiguredBudget() public {
+        IEVMTransaction.Proof memory proof = _sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH);
+        FdcVerifierDVN measured = _faithfulStack(proof);
+
+        measured.verifyPacket{value: RELAY_FEE}(proof);
+        uint256 billed = _lastCallGas() + INTRINSIC_GAS;
+
+        // solhint-disable-next-line no-console
+        console2.log("verifyPacket gas at the declared ceiling (faithful Relay):", billed);
+        assertLe(billed, VERIFY_GAS_BUDGET, "worst case no longer fits verifyGasUnits");
+        assertLe(
+            billed * GAS_HEADROOM_NUMERATOR,
+            VERIFY_GAS_BUDGET * GAS_HEADROOM_DENOMINATOR,
+            "worst case leaves less than half the budget again as headroom"
+        );
+    }
+
+    /// @dev The preceding call's own gas, as the EVM accounted for it. A
+    ///      `gasleft()` delta measures the test frame instead, and how forge
+    ///      meters that frame changed between 1.6 and 1.7 - inflating every
+    ///      execution measurement about 1.7x while leaving real cost untouched.
+    function _lastCallGas() private returns (uint256) {
+        return uint256(vm.lastCallGas().gasTotalUsed);
+    }
+
+    /// @dev A second DVN on the same ULN, behind a Relay that does production
+    ///      work, with the root this proof needs already stored.
+    function _faithfulStack(
+        IEVMTransaction.Proof memory _proof
+    )
+        private
+        returns (FdcVerifierDVN measured)
+    {
+        FaithfulRelay faithful = new FaithfulRelay();
+        faithful.setFee(FDC_PROTOCOL_ID_T, RELAY_FEE);
+        faithful.setMerkleRoot(
+            FDC_PROTOCOL_ID_T,
+            _proof.data.votingRound,
+            _rootFor(keccak256(abi.encode(_proof.data)), _proof.merkleProof)
+        );
+
+        measured = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    address(faithful),
+                    address(uln),
+                    LOCAL_EID,
+                    address(this),
+                    address(new MockFeeLib()),
+                    new address[](0)
+                )
+            )
+        );
+        measured.setSrcConfigs(
+            _eids(SRC_EID),
+            _srcConfigs(
+                IFdcVerifierDVN.SrcConfig({
+                    fdcSourceId: FDC_SOURCE_ID,
+                    srcEndpointV2: SRC_ENDPOINT,
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
+        );
+        // ReceiveUln302.verify has no caller gate and keys votes by msg.sender, so
+        // this DVN needs no ULN config of its own to record one.
+        vm.deal(address(this), RELAY_FEE);
+    }
+
+    /// @dev Folds a leaf with its siblings the way the Relay's Merkle check does.
+    function _rootFor(
+        bytes32 _leaf,
+        bytes32[] memory _proof
+    )
+        private pure
+        returns (bytes32 root)
+    {
+        root = _leaf;
+        for (uint256 i = 0; i < _proof.length; i++) {
+            root = Hashes.commutativeKeccak256(root, _proof[i]);
+        }
     }
 
     // ── Lifecycle: verify -> commit -> execute ────────────────────────────────
@@ -214,7 +363,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // commits afterwards — response must also rotate the OApps'
         // receive-ULN config.
         dvn.verifyPacket(_validProof());
-        dvn.removeSourceConfig(SRC_EID);
+        dvn.removeSrcConfigs(_eids(SRC_EID));
 
         uln.commitVerification(_defaultHeader(), _payloadHash());
         assertEq(
@@ -226,7 +375,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // New proofs for the removed source are blocked as intended.
         IEVMTransaction.Proof memory proof = _proofForNonce(NONCE + 1, REQ_CONFS);
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID)
+            abi.encodeWithSelector(IFdcVerifierDVN.SrcNotConfigured.selector, SRC_EID)
         );
         dvn.verifyPacket(proof);
     }
@@ -319,6 +468,19 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         return bytes("hello over fdc");
     }
 
+    // Single-entry batches; the batch setters take arrays.
+    function _eids(uint32 _eid) internal pure returns (uint32[] memory eids) {
+        eids = new uint32[](1);
+        eids[0] = _eid;
+    }
+
+    function _srcConfigs(
+        IFdcVerifierDVN.SrcConfig memory _config
+    ) internal pure returns (IFdcVerifierDVN.SrcConfig[] memory configs) {
+        configs = new IFdcVerifierDVN.SrcConfig[](1);
+        configs[0] = _config;
+    }
+
     function _defaultHeader() internal view returns (bytes memory) {
         return abi.encodePacked(uint8(1), NONCE, SRC_EID, SENDER, LOCAL_EID, receiverB32);
     }
@@ -349,6 +511,32 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         return _proofForNonce(NONCE, _confirmations);
     }
 
+    /// @dev The stable fixture scaled to a message size and a proof depth.
+    function _sizedProof(
+        uint256 _messageBytes,
+        uint256 _proofDepth
+    )
+        internal view
+        returns (IEVMTransaction.Proof memory proof)
+    {
+        proof = _proofForNonce(NONCE, REQ_CONFS);
+
+        // Nonzero bytes: calldata gas, which verifyCallDataSize stands in for,
+        // costs four times less per zero byte.
+        bytes memory message = new bytes(_messageBytes);
+        for (uint256 i = 0; i < _messageBytes; i++) {
+            message[i] = 0xFF;
+        }
+        bytes memory payload = abi.encodePacked(_defaultHeader(), GUID, message);
+        proof.data.responseBody.events[0].data = abi.encode(payload, bytes(""), SEND_LIB);
+
+        bytes32[] memory merkleProof = new bytes32[](_proofDepth);
+        for (uint256 i = 0; i < _proofDepth; i++) {
+            merkleProof[i] = keccak256(abi.encode("proof-node", i));
+        }
+        proof.merkleProof = merkleProof;
+    }
+
     function _proofForNonce(
         uint64 _nonce,
         uint16 _confirmations
@@ -363,7 +551,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         topics[0] = PACKET_SENT_SIG_T;
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
-            emitterAddress: SOURCE_ENDPOINT,
+            emitterAddress: SRC_ENDPOINT,
             topics: topics,
             data: abi.encode(payload, bytes(""), SEND_LIB),
             removed: false
@@ -379,7 +567,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             merkleProof: merkleProof,
             data: IEVMTransaction.Response({
                 attestationType: EVM_TX_TYPE_T,
-                sourceId: SOURCE_ID,
+                sourceId: FDC_SOURCE_ID,
                 votingRound: VOTING_ROUND,
                 lowestUsedTimestamp: 0,
                 requestBody: IEVMTransaction.RequestBody({

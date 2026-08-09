@@ -4,39 +4,48 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IFdcDVNFeeLib
  * @notice Quotes one FDC DVN job in source-native wei as
- * `(verifyFee + commitFee) * gasPremiumBps / 10000
- *  + fixedUsd * 10^srcNativeDecimals / srcUsd`.
- * Gas fees are LayerZero PriceFeed estimates already converted to source
- * native. `srcUsd` comes from the registry FtsoV2 or an owner-configured
- * compatible source (`setFtsoV2Source`, e.g. the `FtsoV2PriceStore` on
- * chains without FTSO) and is read only when `fixedUsd` is nonzero.
- * Unconfigured destinations, unset/zero gas inputs, and zero, stale, or
- * future-dated USD prices revert; a stale-but-nonzero PriceFeed entry is
- * not detectable on-chain.
+ * `max(verifyFee + rootRelayFee, minFeeWei)
+ *  + ceil(fixedUsd * 10^srcNativeDecimals * ratioDenominator
+ *         / (1e18 * srcNativeUsd))`.
+ * The floor guards the summed gas terms, before the USD term is added; the
+ * USD division rounds up (full-precision `Math.mulDiv`, `Rounding.Ceil`).
+ * Both gas terms are LayerZero PriceFeed estimates already converted to
+ * source native: one for the destination `verifyPacket`, one for relaying an
+ * FDC Merkle root to the destination.
+ * Every live price input comes from LayerZero's PriceFeed - the rest
+ * (`fixedUsd`, `minFeeWei`, the gas and calldata pairs, `srcNativeDecimals`,
+ * `fdcHomeEid`) is this contract's own configuration. On the feed, its owner
+ * or an approved updater writes the price snapshots and source-native USD
+ * value, while the ratio denominator, per-destination fee model and
+ * compression settings are owner-only, and the feed itself is upgradeable.
+ * The root-relay term is skipped for the one destination equal to
+ * `fdcHomeEid`, whose canonical `Relay` already holds the FDC root, so nothing
+ * is relayed to it. Every other destination is assumed to need a relay.
+ * `srcNativeUsd` is the PriceFeed's own `nativeTokenPriceUSD`, scaled by its
+ * `priceRatioDenominator`.
+ * Unconfigured destinations, zero gas quotes, and a zero USD price revert.
+ * No PriceFeed input carries a timestamp, so staleness is not detectable
+ * on-chain.
  */
 interface IFdcDVNFeeLib {
 
     /**
      * @notice Pricing parameters for one destination chain.
-     * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the
-     *        destination Relay protocol fee, operational overhead, and base
-     *        margin. Converted to source native at quote time. Zero allowed.
-     * @param gasUnits Destination execution gas of one `verifyPacket`
-     *        transaction, including the 21,000 transaction overhead and
-     *        excluding calldata gas (the PriceFeed prices calldata separately
-     *        from `callDataSize`). The paired `commitVerification` is priced
-     *        from the constants `COMMIT_GAS_UNITS`/`COMMIT_CALL_DATA_SIZE`
-     *        (see their docs for the supported ULN DVN bound).
-     * @param callDataSize Worst-case ABI-encoded `verifyPacket(proof)`
-     *        calldata size in bytes (the worker's proof-size ceiling).
-     * @param gasPremiumBps Proportional premium on the gas term in basis
-     *        points; must be >= 10000 (1x), i.e. a margin, never a discount.
+     * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the FDC
+     *        attestation fee, the destination `Relay`'s protocol fee, the
+     *        per-epoch signing-policy relay, and margin. Converted to source
+     *        native at quote time. Must be nonzero: it is the only margin over
+     *        modelled gas cost, and marks the destination as configured.
+     * @param minFeeWei Floor on the summed gas legs, in source-native wei;
+     *        the converted `fixedUsd` is added on top, so the quote never
+     *        falls below `minFeeWei` plus the margin. Guards destinations
+     *        whose modelled gas legs can collapse - a dropped or unset
+     *        PriceFeed model, a zero L1 data entry - without letting the
+     *        margin be absorbed into covering gas. Zero means no floor.
      */
     struct DstConfig {
         uint128 fixedUsd;
-        uint64 gasUnits;
-        uint32 callDataSize;
-        uint16 gasPremiumBps;
+        uint128 minFeeWei;
     }
 
     /**
@@ -66,43 +75,44 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Emitted when the FTSO source override is set or cleared.
-     * @param source The FtsoV2-compatible source; zero switches back to the
-     *        Flare ContractRegistry resolution.
+     * @notice Emitted when the destination `verifyPacket` gas inputs are set.
+     * @param gasUnits Execution gas of one `verifyPacket`.
+     * @param callDataSize Worst-case `verifyPacket(proof)` calldata bytes.
      */
-    event FtsoV2SourceSet(
-        address source
+    event VerifyGasSet(
+        uint64 gasUnits,
+        uint32 callDataSize
     );
 
     /**
-     * @notice Emitted when the source native FTSO feed id is set.
-     * @param feedId The feed id (e.g. FLR/USD).
+     * @notice Emitted when the Merkle-root relaying gas inputs are set.
+     * @param gasUnits Execution gas of one root relay.
+     * @param callDataSize Root-relay calldata bytes.
      */
-    event SrcNativeFeedIdSet(
-        bytes21 feedId
-    );
-
-    /**
-     * @notice Emitted when the source USD price staleness tolerance is set.
-     * @param maxAge Maximum accepted age of the source USD price in seconds.
-     */
-    event MaxSrcUsdAgeSet(
-        uint64 maxAge
+    event RootRelayGasSet(
+        uint64 gasUnits,
+        uint32 callDataSize
     );
 
     /**
      * @notice Reverts when quoting a destination with no pricing config.
      * @param dstEid The unconfigured destination endpoint id.
      */
-    error UnknownDestination(
+    error UnknownDst(
         uint32 dstEid
     );
 
     /**
-     * @notice Reverts when a destination config has a zero eid, gas units,
-     *         or calldata size, or a premium below 10000.
+     * @notice Reverts when a destination config has a zero eid or a zero
+     *         `fixedUsd`, or when a gas config has zero gas units or calldata
+     *         size.
      */
     error InvalidConfig();
+
+    /**
+     * @notice Reverts when a batch setter's parallel arrays differ in length.
+     */
+    error LengthMismatch();
 
     /**
      * @notice Reverts when the source native decimals are outside the
@@ -116,9 +126,9 @@ interface IFdcDVNFeeLib {
     error PriceFeedNotSet();
 
     /**
-     * @notice Reverts when the LayerZero PriceFeed returns a zero fee, price
-     *         ratio, or ratio denominator — an unconfigured or broken
-     *         destination entry that must not be quoted as free.
+     * @notice Reverts when a gas leg returns a zero fee or a zero price ratio,
+     *         or when the shared ratio denominator is zero — an unconfigured or
+     *         broken destination entry that must not be quoted as free.
      * @param dstEid The destination endpoint id.
      */
     error InvalidGasQuote(
@@ -126,33 +136,41 @@ interface IFdcDVNFeeLib {
     );
 
     /**
-     * @notice Reverts when the source USD price is zero, future-dated, or
-     *         older than `maxSrcUsdAge`.
+     * @notice Reverts when the PriceFeed's source-native USD price is zero,
+     *         i.e. unset or explicitly zeroed by its owner or an approved
+     *         updater. The value carries no timestamp, so a stale nonzero
+     *         price is not detectable.
      */
-    error StaleSrcUsdPrice();
+    error InvalidSrcUsdPrice();
 
     /**
-     * @notice Reverts when setting a zero source USD staleness tolerance.
+     * @notice Reverts when DVN options are attached; no option type is
+     *         supported, matching LayerZero's reference DVN fee lib.
      */
-    error InvalidAge();
+    error UnsupportedOptions();
 
     /**
-     * @notice Reverts when setting a zero source native feed id.
+     * @notice Reverts when the requested confirmations exceed FDC's `uint16`
+     *         ceiling. Pricing does not depend on the count, but quoting a job
+     *         no FDC proof could satisfy would be a misleading answer. The DVN
+     *         bounds it too, so a quote made through the DVN never reaches this.
+     * @param confirmations The requested confirmations.
      */
-    error InvalidFeedId();
-
-    /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
-     */
-    error RenounceDisabled();
+    error ConfirmationsExceedFdcMax(
+        uint64 confirmations
+    );
 
     /**
      * @notice Quotes the DVN fee for verifying a packet.
      * @param _dstEid LayerZero endpoint id of the destination chain.
-     * @param _confirmations Source-chain confirmations requested for the job
-     *        (unused by the current pricing model).
+     * @param _confirmations Source-chain confirmations requested for the job.
+     *        Not a pricing input; rejected above FDC's `uint16` ceiling.
      * @param _sender The source OApp requesting the job (unused).
-     * @param _options DVN options (unused).
+     * @param _options DVN options; must be empty. LayerZero routes these by
+     *        the DVN's *index* in the OApp's config, so a non-empty value means
+     *        an option reached this position - not that it was addressed to this
+     *        DVN by identity. Rejected either way rather than silently
+     *        discarded, since no option type is supported.
      * @return _fee Fee in source-chain native wei.
      */
     function getFee(
@@ -174,10 +192,16 @@ interface IFdcDVNFeeLib {
         external view
         returns (
             uint128 fixedUsd,
-            uint64 gasUnits,
-            uint32 callDataSize,
-            uint16 gasPremiumBps
+            uint128 minFeeWei
         );
+
+    /**
+     * @notice The destination endpoint ids currently priced. Enumerable so
+     *         the supported destination set is an on-chain fact. Order is
+     *         not stable across removals (swap-and-pop).
+     * @return _dstEids The endpoint ids with a nonzero `dstConfigs` entry.
+     */
+    function getConfiguredDstEids() external view returns (uint32[] memory _dstEids);
 
     /**
      * @notice The LayerZero PriceFeed the gas term is quoted from (zero
@@ -186,25 +210,46 @@ interface IFdcDVNFeeLib {
     function priceFeed() external view returns (address);
 
     /**
-     * @notice The FtsoV2-compatible source the USD price is read from, or the
-     *         zero address when the Flare ContractRegistry resolution is used.
+     * @notice Execution gas of one destination `verifyPacket`, including the
+     *         21,000 transaction overhead and excluding calldata gas (the
+     *         PriceFeed prices calldata separately). One global value sized
+     *         for the supported worst case: the work is logically the same
+     *         wherever the packet lands, though actual gas moves with the
+     *         Relay and ULN implementations and the chain's own pricing.
      */
-    function ftsoV2Source() external view returns (address);
+    function verifyGasUnits() external view returns (uint64);
 
     /**
-     * @notice FTSO feed id of the source native token (e.g. FLR/USD).
+     * @notice Worst-case ABI-encoded `verifyPacket(proof)` calldata size in
+     *         bytes — the worker's proof-size ceiling.
      */
-    function srcNativeFeedId() external view returns (bytes21);
+    function verifyCallDataSize() external view returns (uint32);
 
     /**
-     * @notice Maximum accepted age of the source USD price in seconds; older
-     *         prices make quotes revert.
+     * @notice Execution gas of relaying one FDC Merkle root to a destination
+     *         mirror `Relay`, whose cost is dominated by signing-policy
+     *         signature verification. Same PriceFeed convention as
+     *         `verifyGasUnits`: include the 21,000 transaction overhead,
+     *         exclude calldata gas.
      */
-    function maxSrcUsdAge() external view returns (uint64);
+    function rootRelayGasUnits() external view returns (uint64);
+
+    /**
+     * @notice Calldata size in bytes of one root relay.
+     */
+    function rootRelayCallDataSize() external view returns (uint32);
 
     /**
      * @notice Decimals of the source chain's native token, fixed at
      *         initialization; used to convert `fixedUsd` to source native wei.
      */
     function srcNativeDecimals() external view returns (uint8);
+
+    /**
+     * @notice LayerZero endpoint id of the chain whose canonical `Relay`
+     *         already holds this deployment's FDC roots. Quotes for that
+     *         destination carry no root-relay term, since no relay happens.
+     *         Fixed at initialization; zero exempts no destination.
+     */
+    function fdcHomeEid() external view returns (uint32);
 }
