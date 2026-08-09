@@ -1144,7 +1144,7 @@ contract FdcVerifierDVNTest is Test {
     function testPauseBlocksGetFee() public {
         // A quote requested while paused must fail rather than advertise a
         // route the DVN will not sell; without this, quote() would succeed
-        // ahead of a send guaranteed to revert on assignJob.
+        // ahead of a send that assignJob rejects while the pause holds.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
 

@@ -444,8 +444,9 @@ deadline** and ULN votes have no intrinsic expiry, so under adverse destination
 conditions (e.g. a gas spike) the DVN can wait and verify later. Waiting is not
 unbounded in *usefulness*, though: the OApp can `skip` the nonce, the packet
 can be executed off a competing commit, the receive library or config can
-change, or the source can be removed/paused — any of which can make a late
-verification moot.
+change, the source config can be removed, or the destination DVN can be
+paused — the pause is instance-wide, not per source — any of which can make a
+late verification moot.
 
 The binding limits on waiting come from FDC and from root delivery, not from
 LayerZero. Two distinct things, often conflated:
