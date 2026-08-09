@@ -23,14 +23,16 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      * @param verifyCallDataSize Worst-case `verifyPacket(proof)` calldata size
      *        in bytes. Settable later (`setVerifyGas`).
      * @param rootRelayGasUnits Execution gas of relaying one FDC Merkle root
-     *        to a destination mirror `Relay`. Settable later
-     *        (`setRootRelayGas`).
+     *        to a destination mirror `Relay`, on the same convention as
+     *        `verifyGasUnits`: including the 21,000 transaction overhead and
+     *        excluding calldata gas. Settable later (`setRootRelayGas`).
      * @param rootRelayCallDataSize Calldata size in bytes of one root relay.
      *        Settable later (`setRootRelayGas`).
      * @param fdcHomeEid LayerZero endpoint id of the chain whose canonical
      *        `Relay` already holds this deployment's FDC roots, exempting it
-     *        from the root-relay term. Not this chain's own eid: it is the FDC
-     *        instance's home, the same value across every fee lib in a mesh.
+     *        from the root-relay term. It is the FDC instance's home - the same
+     *        value across every fee lib in a mesh - which equals this chain's
+     *        own eid on the home deployment and differs from it on a mirror.
      *        Zero exempts no destination. Fixed for the lifetime of the
      *        deployment (no setter).
      */
@@ -65,7 +67,8 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
     /**
      * @notice Sets (or updates) the pricing config for one or more
      *         destination chains. All-or-nothing: one bad entry reverts the
-     *         batch.
+     *         batch, and a repeated eid within one batch leaves the last
+     *         entry in force.
      * @param _dstEids LayerZero endpoint ids of the destination chains.
      * @dev Owner-timelocked: a mistyped `fixedUsd` mis-prices the route while
      *      every gate still passes.
@@ -107,8 +110,10 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
         external;
 
     /**
-     * @notice Sets the gas inputs for one destination `verifyPacket`. Same for
-     *         every destination; only the destination's gas price differs.
+     * @notice Sets the gas inputs for one destination `verifyPacket`. Global
+     *         values sized for the supported worst case rather than a
+     *         per-destination measurement; revalidate when a target Relay or
+     *         ULN implementation changes.
      * @dev Owner-timelocked; retuning is planned work, never urgent.
      * @param _gasUnits Execution gas; must be nonzero.
      * @param _callDataSize Worst-case calldata size in bytes; must be nonzero.
@@ -125,7 +130,9 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *         voting round, so charging it per packet over-recovers as volume
      *         grows; lower these to amortize.
      * @dev Owner-timelocked; retuning is planned work, never urgent.
-     * @param _gasUnits Execution gas; must be nonzero.
+     * @param _gasUnits Execution gas on the PriceFeed's convention -
+     *        including the 21,000 transaction overhead, excluding calldata
+     *        gas, which it prices from `_callDataSize`. Must be nonzero.
      * @param _callDataSize Calldata size in bytes; must be nonzero.
      */
     function setRootRelayGas(

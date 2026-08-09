@@ -16,14 +16,16 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      * @notice Initializes the proxy's deployment parameters, owner, and
      *         send-side wiring. Callable once (UUPS). Fee-library and
      *         message-library wiring reuse the same helpers (and validation)
-     *         as `setFeeLib`/`addMessageLibs`; relay, ReceiveUln302, and
-     *         local eid have no setters.
+     *         as `setFeeLib`/`addMessageLibs`, and `ReceiveUln302` reuses
+     *         `setReceiveUln302`'s; relay and local eid have no setters.
      * @param _relay The Relay holding the FDC Merkle root on this chain.
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
      * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
      * @param _initialOwner The initial owner (governance; deployer during setup).
      * @param _feeLib The pricing fee lib (`setFeeLib` afterwards). Must be
-     *        nonzero: an unset one would quote every job at zero.
+     *        nonzero, so every proxy is born with a pricing hook configured.
+     *        Only nonzero is checked; a hook that cannot price fails at quote
+     *        time rather than at configuration time.
      * @param _messageLibs Message libraries allowlisted for `assignJob`
      *        (`addMessageLibs`/`removeMessageLibs` afterwards); may be empty.
      */
@@ -110,9 +112,9 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
         external;
 
     /**
-     * @notice Replaces the pricing hook. It cannot be cleared - a zero would
-     *         quote every job at zero, so there is no unpriced state to fall
-     *         back to.
+     * @notice Replaces the pricing hook. It cannot be cleared, so there is no
+     *         unpriced state to fall back to; a quote through the zero address
+     *         would revert on empty return data rather than price anything.
      * @dev Owner-timelocked: it replaces the whole pricing contract in one
      *      call.
      * @param _feeLib The new fee lib address; zero reverts.
@@ -126,11 +128,15 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      * @notice Replaces the `ReceiveUln302` this DVN votes through, for a
      *         LayerZero receive-library migration. It cannot be cleared: a
      *         zero would make every `verifyPacket` revert.
-     * @dev Owner-timelocked: it moves where every future vote lands.
-     *      Votes already written stay in the old library and are not
-     *      migrated, so a packet verified but not yet committed needs a fresh
-     *      `verifyPacket` after the switch. Check the route still resolves to
-     *      the new library, as current or unexpired grace, before switching.
+     * @dev Owner-timelocked: it moves where every future vote lands. One
+     *      pointer serves every source eid and every OApp, while LayerZero
+     *      resolves libraries per (receiver, srcEid), so this follows a
+     *      migration only when every serviced route accepts the new library
+     *      as current or unexpired grace - never one OApp's private move.
+     *      Votes already written stay in the old library: they still commit
+     *      there while it remains valid, and need a fresh `verifyPacket`
+     *      once it does not. Only the nonzero check is on-chain; the rest is
+     *      an operator preflight (see the runbook).
      * @param _receiveUln302 The new receive library address; zero reverts.
      */
     function setReceiveUln302(

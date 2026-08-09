@@ -21,8 +21,10 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  *         both roles: it proves source `PacketSent` logs against the local
  *         Relay, submits votes to `ReceiveUln302`, and implements send-side
  *         job quoting and assignment.
- * @dev UUPS proxy. Source config changes and upgrades use the owner-timelock
- *      path; source removal and the role-gated pause are immediate. Removal
+ * @dev UUPS implementation behind an ERC-1967 proxy, which is the address
+ *      OApps configure. Source config changes and upgrades use the
+ *      owner-timelock path; source removal and the role-gated pause are
+ *      immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
  *      rotate affected OApps' receive config (AGENTS.md).
  */
@@ -138,9 +140,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(packetSent.emitterAddress == config.sourceEndpointV2, WrongEmitter(packetSent.emitterAddress));
 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
-        // a new or stronger vote. commitVerification clears it, allowing
-        // legitimate re-verification (e.g. nilify recovery). Redundant
-        // submissions revert atomically, including the Relay fee.
+        // a new or stronger vote. A commit clears it when the config it
+        // resolved includes this DVN, allowing legitimate re-verification
+        // (e.g. nilify recovery). Redundant submissions revert atomically,
+        // including the Relay fee.
         bytes32 headerHash = keccak256(packet.header());
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
@@ -175,8 +178,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         onlyMessageLib
         returns (uint256 _fee)
     {
-        // Payable only to satisfy ILayerZeroDVN; the DVN charges via getFee and
-        // has no native-recovery path, so reject any value to avoid trapping it.
+        // Payable only to satisfy ILayerZeroDVN. The fee is the value this
+        // returns, which the send library accrues; nothing is paid here, and
+        // there is no native-recovery path, so reject any value.
         require(msg.value == 0, NonZeroValue());
         return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
     }
@@ -395,7 +399,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         override
     {}
 
-    // An unset fee lib would quote every job at zero.
+    // Every proxy is born with a pricing hook configured. Only nonzero is
+    // enforced - an address that cannot price still fails at quote time.
     function _setFeeLib(
         address _feeLib
     )
@@ -450,8 +455,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     // Pricing is delegated so the model can evolve without redeploying the
-    // DVN. While no fee lib is configured, jobs are accepted and quoted at
-    // zero.
+    // DVN. It can never be cleared, so there is no unpriced state; only
+    // nonzero is enforced, and a hook that cannot price fails at quote time.
     function _quote(
         uint32 _dstEid,
         uint64 _confirmations,
@@ -470,7 +475,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // needsVerification bounds instead.
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
-        // A real quote is never zero: fixedUsd is mandatory and the gas legs are guarded.
+        // A zero quote would sell verification for free, so fail closed. Under
+        // the current fee lib a real quote is never zero (fixedUsd is mandatory
+        // and the gas legs are guarded), but the hook is replaceable.
         _fee = feeLib.getFee(_dstEid, _confirmations, _sender, _options);
         require(_fee != 0, ZeroFeeQuoted(_dstEid));
     }

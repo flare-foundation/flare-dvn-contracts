@@ -1,0 +1,270 @@
+# Deployment guide
+
+How a stack is deployed to one chain, what the run refuses to do, and how
+to recover when it stops partway. For what gets deployed and why, see
+[the architecture](./specs/Architecture.md).
+
+```bash
+pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
+```
+
+Arguments after `<network>` pass through to `forge script`, so a keystore
+or hardware wallet works without leaving the wrapper:
+
+```bash
+pnpm deploy_dvn coston2 --account <name> --sender <address>
+pnpm deploy_dvn coston2 --ledger --sender <address>
+```
+
+With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
+nor used — and the address record is still written, because the wrapper
+is not bypassed.
+
+## What one run does
+
+Reads `deployment/chain-config/<network>.json`, then deploys the fee lib
+and the DVN with its fee-library and message-library wiring. Those two are
+unconditional — a config without a `feeLib` block does not skip the fee
+lib, it aborts the run. The rest happen **only if the config asks for
+them**: applying `dstConfigs`, adding source configs and pause roles,
+arming the timelock, and handing ownership to governance as the final act.
+
+The `<network>` argument selects which `<NETWORK>_RPC_URL` to dial, but
+the config actually deployed is chosen by the chain id behind that URL.
+The run aborts when the two disagree, so an RPC URL pasted under the
+wrong key cannot deploy another chain's stack over its address record.
+
+## The chain config
+
+One JSON file per network in `deployment/chain-config/`. Every key below is
+required unless marked optional; an absent required key aborts the run at
+parse time rather than defaulting.
+
+| Key | Meaning |
+|---|---|
+| `relay` | the `Relay` this chain's DVN verifies against — canonical in home mode, a mirror otherwise |
+| `receiveUln302` | LayerZero receive library this DVN votes through |
+| `localEid` | this chain's LayerZero endpoint id |
+| `owner` | governance; zero requires `keepDeployerAsOwner` |
+| `timelockDurationSeconds` | 0 disables the delay (warns); capped at 7 days |
+| `keepDeployerAsOwner` | optional bool; declares that the deploying key *is* governance |
+| `pausers`, `unpausers` | optional address arrays; absent or empty both warn |
+| `sendLibs` | optional; send libraries allowed to call `assignJob`. Absent or `[]` means receive-only |
+| `sources[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `sourceEndpointV2`, `requiredConfirmations` (1-65,535) |
+| `feeLib` | **required in practice** — the block may be omitted, but the run then aborts at `feeLib missing` when the DVN is deployed. Receive-only means a fee lib with empty `dstConfigs`, not an absent block |
+| `feeLib.priceFeed` | LayerZero PriceFeed on this chain; onboard it per the runbook before pricing anything through it |
+| `feeLib.srcNativeDecimals` | this chain's native decimals, 1–36 |
+| `feeLib.verifyGasUnits`, `verifyCallDataSize` | destination verify leg, worst-case sized |
+| `feeLib.rootRelayGasUnits`, `rootRelayCallDataSize` | root-relay leg |
+| `feeLib.fdcHomeEid` | the one destination charged no root relay |
+| `dstConfigs[]` | optional; `dstEid`, `fixedUsd` (1e18 scale, nonzero), `minFeeWei` (required, may be `"0"`) |
+
+Large integers are JSON strings (`"300000000000000000"`); small ones are
+numbers. An empty `dstConfigs` is legitimate — a receive-only chain — and
+warns rather than aborting.
+
+## Current readiness
+
+**No *non-local* tracked config is deployable as it stands**, deliberately.
+`local` works, against an Anvil forked from Coston2:
+
+- `owner` is zero in every config and none sets `keepDeployerAsOwner`
+  except `local`, so all non-local runs stop at the governance gate.
+- Both meshes' canonical-deployer constants are zero, so non-local runs
+  would stop at the signer check even with governance named.
+- `coston2` and `sepolia` declare `sendLibs` but no `dstConfigs`, which
+  independently fails the send-side consistency gate.
+- `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
+  has none of the external contracts the config names.
+
+## What the pre-flight refuses
+
+All of these abort before anything is deployed:
+
+- **A signer other than the mesh's canonical account.** The DVN address
+  derives from that account, so any other key would deploy a parallel
+  stack at an address no other chain in the mesh agrees with. Local runs
+  are exempt: nothing derived from a development key is ever published.
+- **A governance configuration that could never hand over.** A zero
+  `owner`, or one equal to the deploying key, leaves the deployer holding
+  immediate control of every proxy. That is a legitimate testnet posture
+  but must be *declared* with `"keepDeployerAsOwner": true`, which then
+  warns instead — and itself rejects an `owner` naming anyone else, since
+  the handover would happen regardless and the flag would be a lie.
+- **A Relay predating the `feeExemptAddress` getter.** Every
+  `verifyPacket` reads it, so without this check the stack deploys clean
+  and then cannot verify anything while it keeps selling jobs.
+- **An `fdcHomeEid` contradicting the local Relay's role**, checked
+  against `signingPolicySetter`: set on the chain whose voter set signs
+  roots, zero on a mirror.
+- **A counterfeit CREATE3 factory**, checked by pinned runtime code hash
+  rather than by address alone. The keyless CREATE2 deployer is hash-checked
+  only when the factory is absent and has to be placed; on a chain that
+  already has the factory, the post-broadcast verifier is what re-checks
+  the keyless address.
+- **A repeated `srcEid` in `sources` or `dstEid` in `dstConfigs`.** Both
+  setters upsert, so a duplicate would silently leave the last entry in
+  force rather than failing.
+- **Contradictory config**, such as allowlisting a send library while
+  pricing no destinations.
+
+It *warns* rather than aborts on a zero timelock duration, empty
+pause-role sets, and an empty `dstConfigs` — each is a legitimate
+bring-up posture, but none should reach production unnoticed.
+
+## Determinism and the two meshes
+
+The DVN proxy goes through a CREATE3 factory, so its address depends only
+on the deploying account and a salt. Two meshes are planned, each with
+its own canonical account and its own pinned address: Flare with the
+mainnets, Coston2 with the testnets. Which mesh a run belongs to follows
+from its chain id.
+
+An **unsupported** chain id never gets that far: `_network()` rejects it
+before mesh selection, so onboarding a chain means updating `_network()`
+and `_isMainnetChain()` together. Adding it to only the former makes it a
+testnet-mesh chain, where its signer and pin satisfy neither constant and
+the run aborts — wrong, but loudly.
+
+The two constants gate in order. A **zero canonical account blocks
+non-local runs outright** — no signer can equal it, so the run aborts
+before any mode question arises. Only once a mesh has an account does the
+address pin matter, and then a zero pin keeps its runs in **rehearsal**:
+they deploy at a separate rehearsal-salt address and claim nothing
+production-shaped. Setting the pin activates that mesh.
+
+Today neither mesh has an account, so non-local runs do not rehearse —
+they **abort** at the canonical-signer check, because no real signer can
+equal a zero address. Only `local` runs, which are exempt from that check,
+work right now. The pin must equal what the
+canonical account and the production salt predict, so a pin computed from
+anything else — the rehearsal salt included — aborts every run.
+
+The factory itself is placed, when absent, through the keyless CREATE2
+deployer at `0x4e59b448...`, from creation code frozen in the repo. Its
+contract lives in flare-smart-contracts-v2; this repo only carries the
+frozen bytes and the pins.
+
+## After the broadcast
+
+Broadcasts are serialized (`--slow`): each transaction is sent only after
+its predecessor confirmed and succeeded, so an on-chain revert stops the
+run instead of letting later transactions land against missing state.
+
+Before anything is recorded, `verify-deployment.ts` reads the chain back
+and checks what actually landed:
+
+- the chain id behind the RPC;
+- **runtime code hashes** against pins, for the keyless CREATE2 deployer
+  and the CREATE3 factory — the two fixed-address links;
+- for the application proxies and implementations, that code is
+  **present** and each ERC-1967 slot points at this run's implementation
+  — presence and wiring, *not* bytecode identity against a blessed build;
+- owner and timelock state, the DVN's wiring and message libraries, and
+  the complete enumerable source and destination configuration.
+
+A mismatch exits nonzero and the recorder never runs: the broadcast is
+final either way, so the gate protects only the curated record.
+
+Proving that a deployed implementation matches reviewed source is a
+separate production step — source verification per chain, or the
+artifact-identity comparison that is still to be built.
+
+```bash
+pnpm verify_dvn <network>                             # re-run verification
+VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
+```
+
+**Prerequisite:** the verifier discovers the four deployed addresses by
+parsing `forge-deploy-output.txt`, which the wrapper writes and which is
+gitignored. A re-run therefore only works while that file is still present
+and belongs to the run you mean to check — it is not standalone against an
+arbitrary deployment.
+
+Addresses then land in `deployment/deploys/<network>.json`, proxies and
+implementations separately.
+
+## Recovering from an interrupted run
+
+**`--resume` is refused.** It replays the signed queue without
+re-simulating, so none of the checks above re-run and the recorder gets
+nothing, after transactions may already have landed.
+
+Re-run instead — but only after a **confirmed pre-DVN failure**: resolve
+every submitted receipt first, and check the predicted DVN address is
+still codeless. An in-flight DVN transaction could otherwise consume the
+salt while the retry broadcasts.
+
+A re-run deploys a **fresh fee lib** and abandons the earlier attempt's.
+That orphan is unreferenced but real — a live, upgradeable,
+deployer-owned proxy the failed run never recorded — so inventory it from
+the broadcast receipts. Clearing its price feed is possible but timelocked,
+and the orphan is unreferenced either way.
+
+If the run died **after** the DVN landed, re-running is not an option,
+because the salt is spent. Finish by hand: every remaining step is an
+ordinary owner call, and the deployer still holds ownership because the
+handover comes last.
+
+## Onboarding a `Relay`
+
+Before pointing a DVN at any `Relay`, record and verify — the script's ABI
+and role probes establish neither provenance nor governance state:
+
+- the proxy's implementation address, with verified source or a runtime
+  hash matching a known build;
+- its **per-chain UUPS upgrade owner**, and whether any external delay
+  applies to that owner;
+- `sourceChainId`, and the home-or-mirror role via `signingPolicySetter`;
+- the Safe address, admitted owners, threshold, active config hash and
+  nonce state — that plane governs the protocol fee and fee collector **on
+  mirrors**, and our fee exemption **in both modes**;
+- `oldRelay` and `startingVotingRoundIdForInitialRewardEpochId` — and then
+  the same checks again for *its* predecessor, since the chain can be
+  several deep. At each boundary record the deployment form (an immutable
+  direct deployment has no upgrade owner to check, a UUPS one does), the
+  code provenance, and the **posted** `protocolFeeInWei` — the amount a
+  successor forwards, exemptions not applying on that path — plus, on any
+  predecessor that refunds overpayment, that it does not exempt its own
+  successor. See Relay migrations in the [operator
+  runbook](./operations.md);
+- the protocol fee, this DVN's exemption, and the fee-collection address. On
+  an FDC-home Relay the **fee** is structurally zero — setter mode rejects
+  fee configs at initialization and ignores Safe fee updates — so the fee and
+  collector matter only on mirrors. Exemption state can still be set later by
+  Safe governance in either mode; at home it is simply irrelevant, since the
+  fee is zero;
+- an `isFinalized(200, votingRound)` returning true for a round **at or
+  after** this Relay's own cutover boundary. An older round can be answered
+  entirely by the predecessor, which proves nothing about the new Relay
+  serving new rounds.
+
+## Before the first production deployment
+
+**There are no production deployments and no published addresses today.**
+Every mesh account and address pin is zero — and note the order: a zero
+canonical account blocks every non-local run outright. Rehearsal mode is
+what a zero *pin* selects once a mesh has an account.
+
+Activation is the last thing done, in this order:
+
+1. flare-smart-contracts-v2 freezes its canonical `Create3Factory` build
+   and salt; re-freeze the bytes and pins here from that build.
+2. Choose each mesh's canonical deploying account — a key-custody
+   decision, and the account every address in that mesh derives from.
+3. Compute each mesh's DVN address from its account and the production
+   salt, and set both pins.
+4. Finalize and review each chain configuration, and complete the `Relay`
+   onboarding checklist above for every chain — including every predecessor
+   Relay. A UUPS predecessor's upgrade owner should match its successor's;
+   an immutable one has no owner to match, so validate its runtime and any
+   embedded authority instead.
+5. Deploy, and publish the resulting addresses in
+   `deployment/deploys/<network>.json`.
+6. **Immediately** capture and freeze the build-info for every deployed
+   implementation; it cannot be reconstructed later, and every future
+   upgrade validates against it.
+
+Steps 1–4 must all precede the first production broadcast: once any chain
+carries the DVN at its pin, the factory bytes, the salt and the account
+can never change without moving every address.

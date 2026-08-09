@@ -161,8 +161,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when send-side requested confirmations exceed FDC's
-     *         `uint16` ceiling.
+     * @notice Reverts when requested confirmations exceed FDC's `uint16`
+     *         ceiling: the send-side demand on `getFee`/`assignJob`, and
+     *         `_minConfirmations` on `needsVerification`.
      * @param confirmations The requested confirmations.
      */
     error ConfirmationsExceedFdcMax(
@@ -320,15 +321,19 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when `assignJob` receives non-zero `msg.value`; the DVN
-     *         is paid via `getFee` and has no native-recovery path.
+     * @notice Reverts when `assignJob` receives non-zero `msg.value`. The job
+     *         fee is the value `assignJob` returns, which the send library
+     *         accrues; nothing should be sent with the call, and the DVN has
+     *         no native-recovery path. `getFee` is a view and pays nothing.
      */
     error NonZeroValue();
 
     /**
      * @notice Reverts when the fee lib quotes zero. A configured lib returning
      *         zero would sell verification for free, so it fails closed rather
-     *         than being forwarded; a valid quote always carries `fixedUsd`.
+     *         than being forwarded. Under the current `FdcDVNFeeLib` a valid
+     *         quote always carries a nonzero `fixedUsd` term; the pricing hook
+     *         is replaceable, so that is a property of today's lib.
      * @param dstEid The destination endpoint id quoted.
      */
     error ZeroFeeQuoted(
@@ -412,6 +417,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *      returns `protocolFeeInWei(FDC_PROTOCOL_ID)`. The configured Relay
      *      must expose `feeExemptAddress`; legacy Relays without that getter
      *      are not supported.
+     *      Reads the currently configured Relay only, so it is not
+     *      round-sensitive: for a voting round below that Relay's cutover
+     *      boundary the call is served by a predecessor with its own fee
+     *      schedule, which this value does not reflect.
      * @return The effective Relay verification fee in wei.
      */
     function effectiveRelayFee()
@@ -434,8 +443,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         for the packet or its vote is below `_minConfirmations`.
      * @param _headerHash keccak256 of the packet header.
      * @param _payloadHash The packet payload hash.
-     * @param _minConfirmations The confirmations the intended consumer needs
-     *        (typically the serviced OApp's receive-ULN `confirmations`).
+     * @param _minConfirmations The depth the caller intends to prove; this
+     *        function discovers none of the inputs to it. A worker passes the
+     *        target it computes (the receive-ULN `confirmations`, this DVN's
+     *        source floor, and the confirmations assigned with the job).
      * @dev Reflects only live ULN state; it does not check proof validity,
      *      pause state, source config, or Endpoint lifecycle. Reverts with
      *      `ConfirmationsExceedFdcMax` above 65,535, which no FDC proof can
@@ -490,7 +501,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     function getConfiguredSrcEids() external view returns (uint32[] memory _srcEids);
 
     /**
-     * @notice The pricing hook jobs are quoted with (zero address when unset).
+     * @notice The pricing hook jobs are quoted with. Never zero on an
+     *         initialized proxy: initialization requires it and it cannot be
+     *         cleared.
      */
     function feeLib() external view returns (IFdcDVNFeeLib);
 

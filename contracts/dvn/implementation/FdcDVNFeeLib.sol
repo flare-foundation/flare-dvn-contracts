@@ -17,8 +17,9 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
  *         term converted at the PriceFeed's own source-native USD price.
  *         Detectably missing or invalid inputs revert; `IFdcDVNFeeLib`
  *         documents the formula and failures.
- * @dev UUPS proxy with a stable address; upgrades use its owner-timelock
- *      path (immediate while the duration is zero).
+ * @dev UUPS implementation behind an ERC-1967 proxy, whose address is the
+ *      stable one; upgrades use its owner-timelock path (immediate while the
+ *      duration is zero).
  */
 contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.UintSet;
@@ -38,7 +39,9 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     // Decimals of this (source) chain's native token.
     uint8 public srcNativeDecimals;
 
-    // Same work wherever the packet lands, so these are not per destination.
+    // Global, sized for the supported worst case: the work is logically the
+    // same wherever the packet lands, though actual gas moves with the Relay
+    // and ULN implementations and the chain's own pricing.
     uint64 public verifyGasUnits;
     uint32 public verifyCallDataSize;
     uint64 public rootRelayGasUnits;

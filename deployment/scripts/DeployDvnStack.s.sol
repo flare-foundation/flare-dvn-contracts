@@ -312,10 +312,10 @@ contract DeployDvnStack is Script {
     )
         internal
     {
-        // Unconditional: a DVN without a fee lib accepts jobs quoted at ZERO, and
-        // no network wants that. `local` used to be exempt; it now ships a fee
-        // lib like every other config.
-        require(feeLibAddr != address(0), "feeLib missing: a DVN without a fee lib quotes jobs at zero");
+        // Unconditional: every DVN must be born with a pricing hook configured,
+        // so the send side either prices or fails loudly. `local` used to be
+        // exempt; it now ships a fee lib like every other config.
+        require(feeLibAddr != address(0), "feeLib missing: a DVN cannot be deployed without a pricing hook");
         // Absent and empty both mean receive-only (assignJob then reverts for
         // every caller), and the constructor needs a concrete array either way.
         address[] memory sendLibs = vm.keyExistsJson(_config, ".sendLibs")
@@ -372,7 +372,7 @@ contract DeployDvnStack is Script {
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
         // verify any inbound packet; valid only for a send-only chain or a
-        // deploy that adds sources later via addSourceConfig.
+        // deploy that adds sources later via setSourceConfig.
         if (sourceCount == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;

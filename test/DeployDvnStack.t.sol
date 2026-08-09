@@ -1080,7 +1080,7 @@ contract DeployDvnStackTest is Test {
             ),
             ""
         );
-        vm.expectRevert(bytes("feeLib missing: a DVN without a fee lib quotes jobs at zero"));
+        vm.expectRevert(bytes("feeLib missing: a DVN cannot be deployed without a pricing hook"));
         harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "DVN deployed with no fee lib");

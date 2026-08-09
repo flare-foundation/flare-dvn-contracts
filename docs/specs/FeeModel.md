@@ -1,0 +1,200 @@
+# Fee model
+
+What the DVN charges for one packet, and why each term exists. The
+mechanics of *where* that fee is charged and withdrawn are in
+[the message lifecycle](./MessageLifecycle.md); this document is only
+about the amount.
+
+Pricing lives in
+[`FdcDVNFeeLib`](../../contracts/dvn/implementation/FdcDVNFeeLib.sol),
+a separate proxy behind `setFeeLib`, so changing the model is a fee-lib
+swap rather than a verifier upgrade.
+
+## The shape
+
+```
+fee = usdTerm + max(verifyGasLeg + rootRelayGasLeg, minFeeWei)
+```
+
+Both gas legs are priced through LayerZero's own on-chain `PriceFeed`,
+which converts destination gas into source-native wei. The USD term is
+added on top, after the floor.
+
+Both legs also follow the PriceFeed's accounting convention, which its
+`gasUnits` inputs must match: **include** the 21,000 transaction overhead
+and **exclude** calldata gas, which the feed prices itself from the
+matching `callDataSize` input.
+
+The ordering is deliberate: the floor guards the **gas legs only** — the
+terms a collapsed or misconfigured price model can shrink — so the margin
+can never be absorbed into covering gas. Flooring the total instead would
+let a large margin mask a broken gas quote.
+
+## The terms
+
+### Verify gas leg
+
+One `verifyPacket` transaction on the destination chain: the FDC proof,
+the Merkle walk, and the vote written into `ReceiveUln302`. Priced from
+two global inputs, `verifyGasUnits` and `verifyCallDataSize`, because the
+work is logically the same wherever the packet lands. Logically, not
+physically: actual gas moves with the Relay and ULN implementations, the
+chain's execution and calldata pricing, and proof size. The globals are
+sized for the supported worst case and must be revalidated whenever a
+target implementation changes.
+
+### Root-relay gas leg
+
+Relaying one FDC Merkle root to the destination chain's mirror `Relay`,
+priced from `rootRelayGasUnits` and `rootRelayCallDataSize`. **Skipped
+entirely when the destination is `fdcHomeEid`** — that chain's canonical
+`Relay` already holds the root, so there is nothing to relay and nothing
+to charge.
+
+`fdcHomeEid` is configuration rather than a constant, because the exempt
+chain follows whichever FDC instance a given mesh reads. The deploy
+script cross-checks it against the local `Relay`'s `signingPolicySetter`
+— set in home mode, zero on a mirror — which proves `fdcHomeEid ==
+localEid` on the home chain and only `fdcHomeEid != localEid` on a
+mirror. Which *remote* endpoint id is the true home cannot be checked
+locally; that is a mesh-level review step, and one value per mesh.
+
+**Known margin:** one root serves every packet in its voting round, so
+charging this leg per packet over-recovers as volume grows *given* the
+worker batches per round — a pricing assumption, listed with the other
+worker requirements below. Lower `rootRelayGasUnits` to amortize.
+
+### The floor, `minFeeWei`
+
+A per-destination absolute floor, in source-native wei, on the summed gas
+legs. It exists because the gas legs can collapse in ways the fail-closed
+guards cannot see: a dropped or unset price model, a zero L1 data entry
+on an OP-stack destination, or Ethereum's calldata floor, which a linear
+`callDataSize x gasPerByte + gasUnits` model cannot express.
+
+It is a backstop, not a substitute for failing closed: the zero-quote
+guards stay, because `max()` can guarantee a minimum but can never detect
+wrongness.
+
+The config key is **required**, not defaulted — a destination with no
+floor declares an explicit zero. A protection against silent gas collapse
+must not itself be silently absent.
+
+### The USD term, `fixedUsd`
+
+A per-destination fixed margin, denominated in USD at `1e18` scale and
+converted to source-native wei at quote time using the PriceFeed's own
+`nativeTokenPriceUSD`. It covers the FDC attestation fee, the Relay
+protocol fee, and the operator's margin. It must be nonzero: it is the
+only margin over modelled cost, so an unpriced destination should revert
+rather than quote bare gas.
+
+Note it is computed *through* `nativeTokenPriceUSD`, which the fee lib
+cannot cross-check on-chain — as it cannot cross-check any PriceFeed input
+— and a stale-high value silently shrinks
+the margin, and `minFeeWei` does **not** rescue it, because the floor
+applies to the gas legs before this term is added. What the floor does
+guarantee is that the total never falls below it; the margin itself is
+only as good as that price. Detecting a stale-but-nonzero price is an
+off-chain job.
+
+## Failing closed
+
+| Condition | Result |
+|---|---|
+| Destination has no `fixedUsd` | `UnknownDestination` |
+| No price feed configured | `PriceFeedNotSet` |
+| Zero fee, price ratio, or denominator returned by the feed | `InvalidGasQuote` |
+| Zero source-native USD price | `InvalidSrcUsdPrice` |
+| Non-empty per-DVN options | `UnsupportedOptions` |
+| Confirmations above the FDC ceiling | `ConfirmationsExceedFdcMax` |
+
+Every one of these reverts the quote rather than returning a low number,
+so an OApp sees a failed `quote()` instead of a send that cannot later be
+verified economically.
+
+One of those rows only fires for a feed that *returns* a zero denominator.
+The pinned PriceFeed divides by its own denominator before returning it,
+so an owner setting that value to zero makes the call revert inside the
+feed with a division panic — our `InvalidGasQuote` never sees it. Either
+way the quote fails closed; only the error differs.
+
+Note the limit of that guarantee: these are the *detectable* faults —
+missing configuration and zero values. A stale or simply wrong **nonzero**
+price passes every check. The floor bounds how far the *gas legs* can be
+under-quoted; it does not bound a wrong source-USD conversion, and nothing
+bounds a quote that comes out too high.
+
+There is no staleness detection anywhere in pricing: no PriceFeed input
+carries a timestamp, so a stale value is undetectable on-chain. Monitoring
+quotes against realized costs is an operational requirement, not an on-chain
+one.
+
+## Precision and rounding
+
+The USD conversion uses full-precision `mulDiv` and rounds **up**, so
+that term is never truncated downward. The gas legs come from the
+PriceFeed already converted, and its internal arithmetic floors, so the
+round-up guarantee covers the USD term only. Source
+native decimals are configured (`srcNativeDecimals`, validated 1–36)
+rather than assumed to be 18; destination decimals never enter, because
+the PriceFeed returns destination gas already converted to source-native
+wei via its price ratio.
+
+## What the fee does and does not cover
+
+`fixedUsd` budgets the per-packet costs that are not modelled gas: the FDC
+attestation request, the Relay protocol fee where one applies, the
+amortized cost of relaying each epoch's signing-policy update to a mirror,
+and the operator's margin.
+
+It has **no semantic upper bound** beyond `uint128`. That is deliberate:
+`setDstConfig` is timelocked, so a mistyped value sits in a queued,
+reviewable call rather than landing instantly, and review is the control
+instead of a hardcoded ceiling.
+
+Note also what the fee lib does *not* read. The Relay's own protocol fee
+and this DVN's exemption from it are governed separately, on the Relay,
+and the fee lib has no visibility into either — so `fixedUsd` has to be
+monitored against the *effective* Relay cost rather than assumed to track
+it. A Relay fee change is not a fee-lib event.
+
+The PriceFeed is its own governance domain too: it is upgradeable, and its
+owner sets the price-ratio denominator, the per-destination fee model, the
+Arbitrum compression percentage and the updater set — none of which any
+updater can touch. The reverse does not hold: the owner passes the
+updater check as well, so it can write the prices directly. Monitor the
+owner alongside the prices, not only instead.
+
+## Assumptions about the worker
+
+These are requirements on the off-chain worker, which lives in another
+repository; this repo cannot enforce or verify them.
+
+- It refuses packets above the priced size ceiling before buying a proof.
+- It batches root relaying per voting round, which is what makes the
+  root-relay leg's per-packet charge an over-recovery rather than a
+  shortfall.
+- It resolves each OApp's live receive library and effective ULN config per
+  job rather than caching them, and proves the greatest of: the
+  confirmations assigned with the job on the source side, this DVN's
+  per-source floor, and the receiver's effective requirement.
+- It retains proofs long enough to submit them.
+
+## Setting the inputs
+
+The gas and calldata inputs are global and governance-set
+(`setVerifyGas`, `setRootRelayGas`); `fixedUsd` and `minFeeWei` are
+per-destination (`setDstConfig`). Priced destinations are enumerable
+on-chain through `getConfiguredDstEids()`.
+
+Over-quoting is the safe direction: an over-estimate costs OApps money
+and is visible immediately, while an under-estimate is absorbed silently
+by the operator until it is noticed.
+
+Correcting one is never quick. `setDstConfig`, `setVerifyGas`,
+`setRootRelayGas` and `setPriceFeed` are all timelocked, so a retune waits
+out the delay — and the PriceFeed's own values are outside this governance
+entirely. When pricing has to stop *now*, the lever is `removeDstConfig`
+for one route or `removeMessageLibs` for the chain, both immediate; putting
+either back is timelocked in turn.

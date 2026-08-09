@@ -1,0 +1,138 @@
+# Architecture
+
+Two contracts, each a UUPS implementation behind its own ERC-1967 proxy,
+with one live instance of each per chain (a future pricing change deploys a
+new fee-lib proxy and points `setFeeLib` at it). The verifier
+plays both LayerZero roles — it quotes and sells jobs on the send side,
+and verifies packets on the receive side — while pricing lives in a
+separate, replaceable library.
+
+For the end-to-end flow of a single message see
+[the message lifecycle](./MessageLifecycle.md); for who must be honest
+see [the trust model](./TrustModel.md).
+
+## The two contracts
+
+### `FdcVerifierDVN`
+
+[`contracts/dvn/implementation/FdcVerifierDVN.sol`](../../contracts/dvn/implementation/FdcVerifierDVN.sol),
+public interface
+[`IFdcVerifierDVN`](../../contracts/userInterfaces/IFdcVerifierDVN.sol).
+
+Implements LayerZero's `ILayerZeroDVN`:
+
+- **`getFee`** — permissionless quote. Delegates to the fee lib. Reverts
+  for an unconfigured destination rather than quoting zero, and rejects
+  non-empty per-DVN options rather than silently ignoring them.
+- **`assignJob`** — restricted to allowlisted message libraries. Sells
+  the job; the fee accrues inside the send library, not here.
+- **`verifyPacket`** — permissionless. Takes an FDC `EVMTransaction`
+  proof of a source `PacketSent` log, re-derives the packet, and forwards
+  a vote to `ReceiveUln302`.
+- **`needsVerification`** — a live vote-strength probe: it reads only this
+  DVN's cell in `ReceiveUln302` and answers whether a vote is absent or
+  below the requested depth. It is not a job-status oracle. A commit clears
+  this DVN's cell only when the config it resolved includes this DVN, so
+  after a commit the probe may read either way.
+
+Immutable-in-practice configuration, set at initialization with no
+setter: `relay` and `localEid`. Getting one wrong costs an upgrade or a
+redeployment. `receiveUln302` starts the same way but is governance-set
+afterwards, through the timelocked `setReceiveUln302` — one pointer for
+the whole chain, not per route. The deploy script checks what it can before
+deploying — nonzero values, the Relay answering the ABI it must, and that
+Relay's home-or-mirror role against `fdcHomeEid` — and re-reads the
+deployed proxy afterwards to confirm it holds the manifest's values. Note
+what that does *not* prove: manifest equality is not address provenance,
+so confirming `localEid` against the canonical Endpoint and
+`receiveUln302` against the registered library remains an operator
+preflight step.
+
+Governance-set configuration: `feeLib` (replaceable), the message-library
+allowlist, and one `SourceConfig` per source endpoint id — the FDC source
+id for that chain, the expected source `EndpointV2`, and a
+confirmations floor. The configured source ids are enumerable on-chain
+through `getConfiguredSrcEids()`, so the trusted origin set is a fact
+readable from the contract rather than an event replay.
+
+`FDC_PROTOCOL_ID` is a constant, not configuration: this is one DVN per
+chain proving against one FDC. A wrong-but-plausible id normally bricks
+verification outright, since the Relay rejects an unset root with
+`NotFinalized` rather than checking a proof against zero — and if that id
+happened to carry a populated tree, it would bind the verifier to the
+wrong one. Neither failure is worth a config field.
+
+### `FdcDVNFeeLib`
+
+[`contracts/dvn/implementation/FdcDVNFeeLib.sol`](../../contracts/dvn/implementation/FdcDVNFeeLib.sol),
+public interface
+[`IFdcDVNFeeLib`](../../contracts/userInterfaces/IFdcDVNFeeLib.sol).
+
+Prices a job from LayerZero's on-chain `PriceFeed` for the live gas and
+price inputs, combined with its own configured parameters: a destination
+`verifyPacket` gas leg, an FDC root-relaying gas leg (skipped for the
+configured `fdcHomeEid`, whose canonical `Relay` already holds the root),
+a per-destination floor on those gas legs, and a
+per-destination fixed-USD term added on top. Priced destinations are
+enumerable through `getConfiguredDstEids()`.
+
+The fee lib is deliberately swappable: a change to the pricing model is a
+`setFeeLib` call rather than a verifier upgrade. The current one cannot be
+cleared and rejects a zero quote — though governance could of course
+install a different library, or upgrade the verifier, and price a route
+near zero.
+
+## Address determinism
+
+**The DVN sits at a deterministic address; no other application contract
+does.** It is deployed through a CREATE3 factory, so its address follows
+from the deploying account and a salt alone — not from the deployed code
+— which is what lets every chain in a mesh agree on it even though
+`relay`, `receiveUln302` and `localEid` differ per chain. That matters
+because the DVN address is the one OApps configure and the one
+`ReceiveUln302` keys votes by.
+
+**Nothing is deployed yet.** Two meshes are *planned*, each to sit at its
+own address and be separated by its own deploying account: Flare with the
+mainnets, and Coston2 with the testnets. The factory namespaces its salt
+by the caller, so two accounts reach two addresses through one salt.
+Neither mesh has an account or a pin yet, which means non-local runs abort
+at the canonical-signer check rather than rehearsing; addresses will be
+published once both are set.
+
+Everything else — both implementations and the fee-lib proxy — is an
+ordinary nonce deployment. The DVN references its fee lib, but no OApp or
+LayerZero integration requires that address to be predetermined or
+uniform across chains,
+and a single-use address would force an interrupted deployment to adopt
+leftovers instead of redeploying cleanly.
+
+Note that a deterministic address does **not** commit to code, unlike
+CREATE2. Verifying "the DVN is at 0xABC on every chain" still means
+checking code hashes per chain.
+
+## Shared building blocks
+
+- [`OwnableWithTimelock`](../../contracts/utils/implementation/OwnableWithTimelock.sol)
+  — one non-renounceable owner role, atomic single-step transfer, and an
+  optional delay on the functions that expand capability. Adapted from
+  flare-smart-accounts.
+- [`PausableWithRoles`](../../contracts/utils/implementation/PausableWithRoles.sol)
+  — a role-gated circuit breaker guarding `verifyPacket`. Pausers can
+  halt verification; they deliberately cannot stop the send side, since
+  a paused chain's own inbound state says nothing about the jobs it
+  sells.
+
+## Storage layout discipline
+
+Both contracts use sequential storage with append-only evolution, and the
+shared modules use ERC-7201 namespaced storage, so a base-contract field
+does not collide with a leaf's provided each namespace identifier is
+unique and derived correctly — which the raw-slot tests are what actually
+enforce, pinning every field position including packed offsets.
+
+OpenZeppelin's upgrade validator also runs in CI, but note what it does
+today: it runs **referenceless**, so it catches present-version hazards
+and checks annotated namespace schemas. It cannot yet compare against a
+deployed version, because there isn't one; wiring a frozen reference build
+is a first-deployment step.

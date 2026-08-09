@@ -9,6 +9,9 @@ all tests, and MUST be reviewed by at least one other contributor.
 
 ## Set up your dev environment
 
+Node **>= 24** is required, and pnpm is pinned through Corepack rather than
+installed globally.
+
 ```bash
 # install Foundryup
 curl -L https://foundry.paradigm.xyz | bash
@@ -17,7 +20,9 @@ foundryup
 # install Solidity dependencies (into ./dependencies, gitignored)
 forge soldeer install
 
-# install Node tooling (solhint, ESLint, Prettier, cspell)
+# enable the pinned pnpm, then install Node tooling
+# (solhint, ESLint, Prettier, cspell)
+corepack enable pnpm
 pnpm install
 
 # compile contracts
@@ -58,10 +63,10 @@ and failing tests. To show more information change the verbosity level with the
   ESLint and formatted with Prettier, and type-checked with `tsc`.
 - **Spelling** across contracts, tests, deployment scripts, and docs is
   checked with `cspell`.
-- **Upgrade safety** — both implementations (verifier and fee lib) are UUPS
-  proxies, so their storage layouts must stay append-only. The OpenZeppelin
-  `upgrades-core` validator checks the compiled implementation and blocks on
-  failure. After the first implementation
+- **Upgrade safety** — both implementations (verifier and fee lib) sit behind
+  ERC-1967 proxies under UUPS, so their storage layouts must stay
+  append-only. The OpenZeppelin `upgrades-core` validator checks the compiled
+  implementation and blocks on failure. After the first implementation
   is deployed, wire it to also diff storage against that frozen build-info
   (`--referenceBuildInfoDirs`/`--reference`/`--requireReference`); after later
   upgrades, validate against every distinct implementation still live on any

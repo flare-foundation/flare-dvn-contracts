@@ -4,19 +4,28 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IFdcDVNFeeLib
  * @notice Quotes one FDC DVN job in source-native wei as
- * `verifyFee + rootRelayFee
- *  + fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`.
+ * `max(verifyFee + rootRelayFee, minFeeWei)
+ *  + ceil(fixedUsd * 10^srcNativeDecimals * ratioDenominator
+ *         / (1e18 * srcNativeUsd))`.
+ * The floor guards the summed gas terms, before the USD term is added; the
+ * USD division rounds up (full-precision `Math.mulDiv`, `Rounding.Ceil`).
  * Both gas terms are LayerZero PriceFeed estimates already converted to
  * source native: one for the destination `verifyPacket`, one for relaying an
  * FDC Merkle root to the destination.
+ * Every live price input comes from LayerZero's PriceFeed - the rest
+ * (`fixedUsd`, `minFeeWei`, the gas and calldata pairs, `srcNativeDecimals`,
+ * `fdcHomeEid`) is this contract's own configuration. On the feed, its owner
+ * or an approved updater writes the price snapshots and source-native USD
+ * value, while the ratio denominator, per-destination fee model and
+ * compression settings are owner-only, and the feed itself is upgradeable.
  * The root-relay term is skipped for the one destination equal to
  * `fdcHomeEid`, whose canonical `Relay` already holds the FDC root, so nothing
  * is relayed to it. Every other destination is assumed to need a relay.
  * `srcNativeUsd` is the PriceFeed's own `nativeTokenPriceUSD`, scaled by its
  * `priceRatioDenominator`.
  * Unconfigured destinations, zero gas quotes, and a zero USD price revert.
- * Every PriceFeed input is an updater-pushed snapshot carrying no timestamp,
- * so staleness is not detectable on-chain.
+ * No PriceFeed input carries a timestamp, so staleness is not detectable
+ * on-chain.
  */
 interface IFdcDVNFeeLib {
 
@@ -128,8 +137,9 @@ interface IFdcDVNFeeLib {
 
     /**
      * @notice Reverts when the PriceFeed's source-native USD price is zero,
-     *         i.e. its price updater has never set one. The value carries no
-     *         timestamp, so a stale nonzero price is not detectable.
+     *         i.e. unset or explicitly zeroed by its owner or an approved
+     *         updater. The value carries no timestamp, so a stale nonzero
+     *         price is not detectable.
      */
     error InvalidSrcUsdPrice();
 
@@ -202,8 +212,10 @@ interface IFdcDVNFeeLib {
     /**
      * @notice Execution gas of one destination `verifyPacket`, including the
      *         21,000 transaction overhead and excluding calldata gas (the
-     *         PriceFeed prices calldata separately). Same for every
-     *         destination; only the destination's gas price differs.
+     *         PriceFeed prices calldata separately). One global value sized
+     *         for the supported worst case: the work is logically the same
+     *         wherever the packet lands, though actual gas moves with the
+     *         Relay and ULN implementations and the chain's own pricing.
      */
     function verifyGasUnits() external view returns (uint64);
 
@@ -216,7 +228,9 @@ interface IFdcDVNFeeLib {
     /**
      * @notice Execution gas of relaying one FDC Merkle root to a destination
      *         mirror `Relay`, whose cost is dominated by signing-policy
-     *         signature verification.
+     *         signature verification. Same PriceFeed convention as
+     *         `verifyGasUnits`: include the 21,000 transaction overhead,
+     *         exclude calldata gas.
      */
     function rootRelayGasUnits() external view returns (uint64);
 

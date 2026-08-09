@@ -6,8 +6,9 @@ pragma solidity >=0.8.4 <0.9;
  * @notice Generic interface for ownable timelocked call execution.
  * @dev Two properties callers must plan around, neither visible in the ABI.
  *
- *      A guarded call **either applies or queues**, returning success and a
- *      zero return value either way. Read back
+ *      A guarded call **either applies or queues**, and both return success.
+ *      A void guarded call returns empty ABI data in each case, so the return
+ *      value cannot distinguish them either. Read back
  *      `getExecuteTimelockedCallTimestamp` or the target's own getter to tell
  *      which happened.
  *
@@ -79,7 +80,8 @@ interface IOwnableWithTimelock {
     error TimelockValueNotAllowed();
 
     /**
-     * @notice Reverts on any `renounceOwnership` call; ownership is permanent.
+     * @notice Reverts on any `renounceOwnership` call. The role cannot be
+     *         given up; it can still be transferred, in one atomic step.
      */
     error RenounceDisabled();
 
