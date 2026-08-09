@@ -40,7 +40,7 @@ contract SequentialStorageLayoutTest is Test {
     address private constant FEE_LIB = address(0xFEEB);
     address private constant MESSAGE_LIB = address(0x11B5);
     uint32 private constant SRC_EID = 0x0000A1CE;
-    bytes32 private constant SOURCE_ID = bytes32("testSRC");
+    bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     address private constant SRC_ENDPOINT = address(0xE7D0);
     uint16 private constant REQ_CONFS = 7;
 
@@ -128,7 +128,7 @@ contract SequentialStorageLayoutTest is Test {
             _eids(SRC_EID),
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
-                    fdcSourceId: SOURCE_ID,
+                    fdcSourceId: FDC_SOURCE_ID,
                     srcEndpointV2: SRC_ENDPOINT,
                     requiredConfirmations: REQ_CONFS
                 })
@@ -146,20 +146,20 @@ contract SequentialStorageLayoutTest is Test {
         // A mapping root is never written, so slot 2 stays zero either way; the
         // entry at its derived slot is what pins the mapping to slot 2.
         assertEq(_load(proxy, 2), 0, "srcConfigs mapping root must be slot 2");
-        uint256 srcSlot = uint256(keccak256(abi.encode(SRC_EID, uint256(2))));
+        uint256 srcConfigSlot = uint256(keccak256(abi.encode(SRC_EID, uint256(2))));
         assertEq(
-            _load(proxy, srcSlot),
-            uint256(SOURCE_ID),
+            _load(proxy, srcConfigSlot),
+            uint256(FDC_SOURCE_ID),
             "srcConfigs[SRC_EID].fdcSourceId: derived from slot 2"
         );
         // The struct's second word packs the endpoint and the confirmations.
-        uint256 sourceWord1 = _load(proxy, srcSlot + 1);
+        uint256 srcConfigWord1 = _load(proxy, srcConfigSlot + 1);
         assertEq(
-            _field(sourceWord1, 0, 20),
+            _field(srcConfigWord1, 0, 20),
             uint256(uint160(SRC_ENDPOINT)),
             "srcConfigs[SRC_EID].srcEndpointV2: word 1 offset 0"
         );
-        assertEq(_field(sourceWord1, 20, 2), REQ_CONFS, "requiredConfirmations: word 1 offset 20");
+        assertEq(_field(srcConfigWord1, 20, 2), REQ_CONFS, "requiredConfirmations: word 1 offset 20");
 
         // EnumerableSet.AddressSet is two slots: the values array then its
         // position mapping, so feeLib lands at 5 rather than 4.

@@ -33,7 +33,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
     // Configured source chain.
     address private constant SRC_ENDPOINT = address(0xE7D0);
-    bytes32 private constant SOURCE_ID = bytes32("testSRC");
+    bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
 
@@ -84,7 +84,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             _eids(SRC_EID),
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
-                    fdcSourceId: SOURCE_ID,
+                    fdcSourceId: FDC_SOURCE_ID,
                     srcEndpointV2: SRC_ENDPOINT,
                     requiredConfirmations: REQ_CONFS
                 })
@@ -217,7 +217,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             _eids(SRC_EID),
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
-                    fdcSourceId: SOURCE_ID,
+                    fdcSourceId: FDC_SOURCE_ID,
                     srcEndpointV2: SRC_ENDPOINT,
                     requiredConfirmations: REQ_CONFS
                 })
@@ -567,7 +567,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             merkleProof: merkleProof,
             data: IEVMTransaction.Response({
                 attestationType: EVM_TX_TYPE_T,
-                sourceId: SOURCE_ID,
+                sourceId: FDC_SOURCE_ID,
                 votingRound: VOTING_ROUND,
                 lowestUsedTimestamp: 0,
                 requestBody: IEVMTransaction.RequestBody({
