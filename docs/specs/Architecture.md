@@ -118,10 +118,12 @@ checking code hashes per chain.
   optional delay on the functions that expand capability. Adapted from
   flare-smart-accounts.
 - [`PausableWithRoles`](../../contracts/utils/implementation/PausableWithRoles.sol)
-  — a role-gated circuit breaker guarding `verifyPacket`. Pausers can
-  halt verification; they deliberately cannot stop the send side, since
-  a paused chain's own inbound state says nothing about the jobs it
-  sells.
+  — a role-gated circuit breaker guarding `verifyPacket` and both send-side
+  entry points.
+  It is a mesh-wide kill switch rather than a chain-local lever: an
+  instance sells jobs leaving its chain and verifies packets arriving at
+  it, so pausing one chain says nothing about the jobs another is selling
+  into it.
 
 ## Storage layout discipline
 

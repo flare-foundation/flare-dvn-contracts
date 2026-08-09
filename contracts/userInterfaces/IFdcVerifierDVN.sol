@@ -369,7 +369,13 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice Quotes a verification job without buying it. Permissionless, so
      *         it is also how an OApp discovers whether a route is served: an
-     *         unpriced destination reverts rather than quoting zero.
+     *         unpriced destination reverts rather than quoting zero, and a
+     *         paused DVN reverts with `IsPaused` rather than advertising a
+     *         route it will not sell. A successful quote is not a promise
+     *         that `assignJob` will succeed: it checks neither the caller's
+     *         message library nor anything that may change before the send.
+     *         Pausing here is a state check, not caller authorization; for a
+     *         price while paused, read the fee lib directly.
      * @param _dstEid LayerZero endpoint id of the destination chain.
      * @param _confirmations Requested source confirmations. Ceiling-checked
      *        here and forwarded; the current fee lib does not vary its price
@@ -395,7 +401,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice Buys a verification job for one outbound packet. Callable only
      *         by an allowlisted message library, which is what makes the quote
-     *         binding rather than advisory.
+     *         binding rather than advisory. Refused while paused: the pause is
+     *         a mesh-wide kill switch, so a paused instance stops taking on
+     *         obligations as well as stopping verification.
      * @param _param The job, whose `dstEid` selects the destination priced.
      * @param _options Must be empty; no option type is supported.
      * @return Fee in source-chain native wei, from the fee lib.

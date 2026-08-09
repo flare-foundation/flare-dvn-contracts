@@ -105,7 +105,7 @@ these are off-chain obligations, not alerts the contracts can raise:
 
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
-| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent | none |
+| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
 | `removeDstConfig` | owner | that destination stops quoting | none |
 | `removeSourceConfig` | owner | stops **new** votes from that source | none |
@@ -124,11 +124,60 @@ sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
 not just the portion involving this DVN. That applies to
 `removeMessageLibs` and `removeDstConfig` alike.
 
+## Pausing is a mesh-wide action
+
+`pause()` covers both directions on the instance it is called on, and that
+instance's two directions concern **different packets**: it sells jobs for
+packets leaving its chain and verifies packets arriving at it. So pausing
+one chain neither stops the jobs other chains are selling *into* it, nor is
+implied by them.
+
+Incidents themselves can be chain-local — one Relay, one receive library,
+one PriceFeed, one bad deployment. What is not chain-local is the response:
+**by policy, any incident serious enough to reach for this pause is paused
+across the whole mesh**, even when first observed on a single chain. That is
+a decision, not a property of the failure, which is why the fan-out below is
+a runbook obligation rather than something the contracts arrange.
+
+Three consequences, none of which the contract can enforce:
+
+- **Fan out to every instance, and alert until all report paused.** A
+  partial mesh pause is a P0 in itself: retry the chains that failed.
+- **The rollout is not atomic.** Between the first pause transaction and the
+  last, some chains still sell while others no longer verify. No ordering
+  removes that window, because each instance controls both directions.
+- **Jobs already sold stay sold.** A pause stops new assignments; it does
+  not cancel or refund the ones already paid for.
+
+Recovery is deliberately coarse. `unpause` resumes both directions at once,
+so draining a backlog *before* reopening sales means `removeMessageLibs`,
+then unpause, then a **timelocked** `addMessageLibs` to reopen. That path is
+accepted as exceptional; if it stops being exceptional, the answer is a
+second pause bit for the send side, which is an upgrade rather than a
+config change.
+
+**Stopping only the send side does not need the pause**, and should not use
+it — that is what the owner levers are for:
+
+| Want | Lever | Who | Speed |
+|---|---|---|---|
+| Stop one route selling | `removeDstConfig` | owner | immediate; re-add timelocked |
+| Stop the whole chain selling | `removeMessageLibs` | owner | immediate; re-add timelocked |
+| Stop all quoting on a chain, deliberately | `setPriceFeed(0)` | owner | **timelocked** to clear and to restore |
+| Stop everything, everywhere | `pause()` on every instance | pausers | immediate per chain |
+
+`setPriceFeed(0)` still fails closed — every quote reverts and verification
+is untouched — but since it went under the timelock it is a planned stop,
+not an incident lever. Verification keeps running under all three
+send-side options, which is the point: an instance's inbound work is
+unrelated to the jobs it sells.
+
 ## What a halt does *not* undo
 
-`pause()` and `removeSourceConfig` stop new votes only. Votes already
-written live in LayerZero storage, and `commitVerification` consumes them
-without consulting this DVN again. Therefore:
+`pause()` and `removeSourceConfig` stop new votes; `pause()` also stops new
+sales. Neither reaches votes already
+written: they live in LayerZero storage, and `commitVerification` consumes
+them without consulting this DVN again. Therefore:
 
 - A stored vote remains committable after the source is removed.
 - A public removal can be front-run by one last `verifyPacket`;

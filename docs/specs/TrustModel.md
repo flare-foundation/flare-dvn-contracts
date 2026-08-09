@@ -236,8 +236,9 @@ to use it.
 a feed points every quote at a contract nobody here can verify, which is the
 same trust extension as replacing the fee lib. The cost is that clearing it
 is no longer an incident lever: the immediate send-side stops are
-`removeDstConfig` for one route and `removeMessageLibs` for the whole chain,
-and the fastest halt remains `pause`, on the receive side.
+`removeDstConfig` for one route and `removeMessageLibs` for the whole
+chain, and the fastest halt remains `pause`, which stops verification and
+sales together on the instance it is called on.
 
 ## Dependencies assumed honest or correct
 

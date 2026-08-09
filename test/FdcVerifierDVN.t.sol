@@ -1128,6 +1128,42 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()), "verify did not resume after unpause");
     }
 
+    function testPauseBlocksAssignJob() public {
+        // The pause is a mesh-wide kill switch: a paused instance stops taking
+        // on obligations, not just stops verifying.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.assignJob(param, "");
+    }
+
+    function testPauseBlocksGetFee() public {
+        // A quote requested while paused must fail rather than advertise a
+        // route the DVN will not sell; without this, quote() would succeed
+        // ahead of a send guaranteed to revert on assignJob.
+        dvn.addPausers(_one(address(this)));
+        dvn.pause();
+
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.getFee(SRC_EID, REQ_CONFS, address(0xABCD), "");
+    }
+
+    function testUnpauseRestoresAssignJob() public {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        dvn.addPausers(_one(address(this)));
+        dvn.addUnpausers(_one(address(this)));
+        dvn.pause();
+        dvn.unpause();
+
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        vm.prank(SEND_LIB);
+        assertGt(dvn.assignJob(param, ""), 0, "assignJob did not resume after unpause");
+    }
+
     function testPauseRevertNonPauser() public {
         vm.expectRevert(abi.encodeWithSelector(IPausableWithRoles.NotPauser.selector, address(this)));
         dvn.pause();
@@ -2112,8 +2148,8 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testAdminAvailableWhilePaused() public {
-        // Pause guards only verifyPacket; incident levers and send-side
-        // administration keep working.
+        // Pause guards the service entry points; incident levers and
+        // send-side administration keep working.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
 

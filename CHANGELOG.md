@@ -30,7 +30,9 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   different fee library or upgrade the verifier, so this is a property of
   the current implementation rather than a guarantee against the owner.
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding
-  `verifyPacket`.
+  `verifyPacket`, `getFee` and `assignJob` - a mesh-wide kill switch, meant
+  to be applied to every instance, so a quote requested while paused fails
+  rather than advertising a paused route.
 - Enumerable configuration surfaces: `getConfiguredSrcEids()` on the
   verifier and `getConfiguredDstEids()` on the fee lib, so the trusted
   sources and priced destinations are on-chain facts rather than event

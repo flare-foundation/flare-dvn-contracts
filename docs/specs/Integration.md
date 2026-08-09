@@ -101,9 +101,12 @@ each proof. Two consequences:
 
 ## What happens when things go wrong
 
-- **Verification paused.** A pauser can halt `verifyPacket` on a chain.
-  Sends from that chain keep working — the pause concerns packets
-  arriving *at* it, and those are verified by that chain's instance.
+- **Paused.** A pauser halts all three service entry points on an
+  instance: `verifyPacket`, `getFee` and `assignJob`. So your `quote()` and
+  `send()` through that chain revert while it is paused, as does inbound
+  verification on it. The intended procedure applies the pause to every
+  instance in the mesh, so treat it as the whole DVN being unavailable
+  rather than one direction of one chain.
 - **A route is unpriced or a price input breaks.** Your `quote()` and
   `send()` revert. This is deliberate: a send that cannot be verified
   economically is worse than a send that fails immediately.

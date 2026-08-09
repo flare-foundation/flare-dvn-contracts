@@ -580,11 +580,18 @@ while `transferOwnership` is immediate though it moves the trusted role.
 
 Deploy is unaffected: the duration starts at zero and is armed last, so a run
 that applies destination configs still executes them immediately.
-- `pause`/`unpause` are immediate and role-gated; only `verifyPacket` is
-  pause-guarded (it blocks before the Relay fee is spent; stop the send side
-  granularly via `removeMessageLibs`). Production must provision nonzero pauser
+- `pause`/`unpause` are immediate and role-gated, and guard **both**
+  `verifyPacket` and `assignJob`: the pause is a mesh-wide kill switch, so a
+  paused instance stops taking on obligations as well as verifying. `getFee`
+  is guarded too, so a quote requested while paused fails instead of
+  advertising a paused route - it is not a promise the later send will
+  succeed, since the allowlist, pricing and pause state can all change in
+  between. For a price while paused, read the fee lib directly. Production
+  must provision nonzero pauser
   and unpauser sets — the tracked testnet configs are empty, which leaves no
-  fast pause valve. A compromised pauser controls receive-side liveness and a
+  fast pause valve. A compromised pauser now controls both directions'
+  liveness on its chain, including every outbound OApp that lists this DVN
+  (LayerZero's fee loop has no `try`/`catch`), and a
   compromised unpauser can defeat an emergency pause; **both remedies are
   equally timelocked**, so the duration chosen for `setTimelockDuration` (max 7
   days) is also the worst-case window for either. The timelock on removal is
@@ -659,8 +666,22 @@ namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 ### Incident response
 
 `pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
-before any Relay fee is spent and without waiting for the timelock. It neither
-revokes votes already written to `ReceiveUln302` nor stops the send side.
+before any Relay fee is spent, and new `assignJob` sales, without waiting for
+the timelock. It does not revoke votes already written to `ReceiveUln302`, and
+it does not cancel or refund jobs already sold - those stay paid obligations.
+**Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
+chain and verifies packets arriving at it - different packets - so pausing one
+chain neither stops the jobs other chains are selling into it nor is implied by
+them. The invariant is operational: fan out to every instance and alert until
+all report paused, because nothing on-chain enforces it and the rollout is not
+atomic.
+
+**A send-only stop does not use the pause.** `removeDstConfig` (one route) and
+`removeMessageLibs` (the chain) are immediate and owner-held, with timelocked
+re-adds; `setPriceFeed(0)` still fails every quote closed but is timelocked
+since `280fa2a`, so it is a planned stop rather than a brake. All three leave
+verification running, which is usually what you want - the packets an instance
+verifies are not the ones it sells.
 
 `removeSourceConfig` likewise stops only **new** votes. Votes live in LayerZero
 storage (`hashLookup[headerHash][payloadHash][dvn]`), and `commitVerification`

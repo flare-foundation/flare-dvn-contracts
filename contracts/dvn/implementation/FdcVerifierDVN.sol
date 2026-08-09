@@ -176,6 +176,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     )
         external payable
         onlyMessageLib
+        whenNotPaused
         returns (uint256 _fee)
     {
         // Payable only to satisfy ILayerZeroDVN. The fee is the value this
@@ -332,6 +333,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         bytes calldata _options
     )
         external view
+        whenNotPaused
         returns (uint256 _fee)
     {
         return _quote(_dstEid, _confirmations, _sender, _options);
