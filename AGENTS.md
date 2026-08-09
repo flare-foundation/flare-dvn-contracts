@@ -277,7 +277,7 @@ verify.
 
 Config gates fail a malformed manifest loudly rather than deploying a stack
 wired to the wrong values: a repeated `dstEid` in `dstConfigs` or `srcEid` in
-`sources` reverts - both setters upsert, so a duplicate would otherwise
+`srcConfigs` reverts - both setters upsert, so a duplicate would otherwise
 leave only the last entry in force - and a destination's `fixedUsd` must be
 nonzero. Empty `dstConfigs` and a source-less
 DVN are both allowed but warned — the first leaves outbound quotes failing

@@ -366,20 +366,20 @@ contract DeployDvnStack is Script {
     {
         address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
         // The setter takes the whole batch, so size the arrays first.
-        uint256 sourceCount = 0;
-        while (_srcConfigExists(_config, sourceCount)) {
-            sourceCount++;
+        uint256 srcConfigCount = 0;
+        while (_srcConfigExists(_config, srcConfigCount)) {
+            srcConfigCount++;
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
         // verify any inbound packet; valid only for a send-only chain or a
         // deploy that adds sources later via setSrcConfigs.
-        if (sourceCount == 0) {
+        if (srcConfigCount == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;
         }
-        uint32[] memory srcEids = new uint32[](sourceCount);
-        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](sourceCount);
-        for (uint256 i = 0; i < sourceCount; i++) {
+        uint32[] memory srcEids = new uint32[](srcConfigCount);
+        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](srcConfigCount);
+        for (uint256 i = 0; i < srcConfigCount; i++) {
             string memory path = string.concat(".srcConfigs[", vm.toString(i), "]");
             uint16 requiredConfirmations = _toUint16(
                 vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))

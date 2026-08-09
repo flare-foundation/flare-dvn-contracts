@@ -202,7 +202,7 @@ async function main(): Promise<void> {
     `[${gotLibs.join(",")}]`
   );
 
-  const sources = config.srcConfigs ?? [];
+  const srcConfigs = config.srcConfigs ?? [];
   const srcEids = (await client.readContract({
     address: dvn,
     abi: dvnAbi,
@@ -211,20 +211,20 @@ async function main(): Promise<void> {
   })) as readonly number[];
   checkEidSet(
     "DVN configured sources",
-    sources.map((s) => s.srcEid),
+    srcConfigs.map((s) => s.srcEid),
     srcEids
   );
-  for (const source of sources) {
+  for (const srcConfig of srcConfigs) {
     const [fdcSourceId, srcEndpointV2, requiredConfirmations] = (await client.readContract({
       address: dvn,
       abi: dvnAbi,
       functionName: "srcConfigs",
-      args: [source.srcEid],
+      args: [srcConfig.srcEid],
       ...at,
     })) as readonly [string, string, number];
-    checkEq(`source ${source.srcEid} fdcSourceId`, source.fdcSourceId, fdcSourceId);
-    checkEq(`source ${source.srcEid} endpoint`, source.srcEndpointV2, srcEndpointV2);
-    checkEq(`source ${source.srcEid} confirmations`, source.requiredConfirmations, requiredConfirmations);
+    checkEq(`source ${srcConfig.srcEid} fdcSourceId`, srcConfig.fdcSourceId, fdcSourceId);
+    checkEq(`source ${srcConfig.srcEid} endpoint`, srcConfig.srcEndpointV2, srcEndpointV2);
+    checkEq(`source ${srcConfig.srcEid} confirmations`, srcConfig.requiredConfirmations, requiredConfirmations);
   }
 
   // Fee-lib globals and the complete destination set.

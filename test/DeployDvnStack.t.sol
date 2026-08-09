@@ -885,7 +885,7 @@ contract DeployDvnStackTest is Test {
         MockRelay relay = _relayForStack();
         // setSrcConfigs is an upsert, so nothing on-chain rejects a repeated
         // srcEid; the script is the only place a duplicated source is caught.
-        string memory source = string.concat(
+        string memory srcConfig = string.concat(
             "{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
             "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
@@ -893,8 +893,8 @@ contract DeployDvnStackTest is Test {
         );
         string memory json = vm.replace(
             _fullConfig(address(relay)),
-            string.concat("\"srcConfigs\":[", source, "]"),
-            string.concat("\"srcConfigs\":[", source, ",", source, "]")
+            string.concat("\"srcConfigs\":[", srcConfig, "]"),
+            string.concat("\"srcConfigs\":[", srcConfig, ",", srcConfig, "]")
         );
         vm.expectRevert(bytes("duplicate srcEid in srcConfigs"));
         harness.runWith(json, address(harness));
