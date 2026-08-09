@@ -17,14 +17,14 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
   restricted to allowlisted message libraries, both rejecting non-empty per-DVN
   options; pricing delegated to a replaceable fee lib.
-- Governance: one-step ownership, renunciation disabled; `setSourceConfig`,
-  `addMessageLibs`, `setFeeLib`, `setReceiveUln302`, `setDstConfig`,
+- Governance: one-step ownership, renunciation disabled; `setSourceConfigs`,
+  `addMessageLibs`, `setFeeLib`, `setReceiveUln302`, `setDstConfigs`,
   `setVerifyGas`, `setRootRelayGas`, `setPriceFeed`, `withdrawFee`,
   `upgradeToAndCall`, `setTimelockDuration`, and pause-role changes are
-  timelocked; the removals (`removeSourceConfig`, `removeMessageLibs`,
-  `removeDstConfig`) and pause/unpause are immediate; `renounceOwnership`
+  timelocked; the removals (`removeSourceConfigs`, `removeMessageLibs`,
+  `removeDstConfigs`) and pause/unpause are immediate; `renounceOwnership`
   reverts. The config setters take arrays, so onboarding a mesh is one
-  queued call per contract, and `setSourceConfig` is an upsert - a live
+  queued call per contract, and `setSourceConfigs` is an upsert - a live
   source is corrected in place rather than removed first. The fee lib cannot
   be cleared and cannot quote zero. Governance could still install a
   different fee library or upgrade the verifier, so this is a property of

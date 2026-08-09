@@ -77,7 +77,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *        modelled gas cost, and its presence is what marks the
      *        destination as configured.
      */
-    function setDstConfig(
+    function setDstConfigs(
         uint32[] calldata _dstEids,
         DstConfig[] calldata _configs
     )
@@ -89,7 +89,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      *         reverts the batch.
      * @param _dstEids LayerZero endpoint ids of the destination chains.
      */
-    function removeDstConfig(
+    function removeDstConfigs(
         uint32[] calldata _dstEids
     )
         external;
@@ -101,7 +101,7 @@ interface IIFdcDVNFeeLib is IFdcDVNFeeLib {
      * @dev Owner-timelocked in both directions: installing a feed points
      *      pricing at a contract this repo cannot verify, and clearing one is
      *      therefore not an immediate lever either. The immediate send-side
-     *      stops are `removeDstConfig` per route and `removeMessageLibs`
+     *      stops are `removeDstConfigs` per route and `removeMessageLibs`
      *      across the chain.
      */
     function setPriceFeed(

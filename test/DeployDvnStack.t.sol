@@ -871,7 +871,7 @@ contract DeployDvnStackTest is Test {
 
     function testDuplicateDstEidReverts() public {
         MockRelay relay = _relayForStack();
-        // Both entries carry a nonzero fixedUsd so the first setDstConfig
+        // Both entries carry a nonzero fixedUsd so the first setDstConfigs
         // succeeds and the duplicate eid is what trips the guard.
         string memory dup = string.concat(
             "[{\"dstEid\":40161,\"fixedUsd\":\"1\",\"minFeeWei\":\"0\"},",
@@ -883,7 +883,7 @@ contract DeployDvnStackTest is Test {
 
     function testDuplicateSrcEidReverts() public {
         MockRelay relay = _relayForStack();
-        // setSourceConfig is an upsert, so nothing on-chain rejects a repeated
+        // setSourceConfigs is an upsert, so nothing on-chain rejects a repeated
         // srcEid; the script is the only place a duplicated source is caught.
         string memory source = string.concat(
             "{\"srcEid\":40161,",

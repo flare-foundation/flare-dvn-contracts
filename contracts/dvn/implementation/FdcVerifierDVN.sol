@@ -187,7 +187,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function setSourceConfig(
+    function setSourceConfigs(
         uint32[] calldata _srcEids,
         SourceConfig[] calldata _configs
     )
@@ -211,7 +211,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function removeSourceConfig(
+    function removeSourceConfigs(
         uint32[] calldata _srcEids
     )
         external
@@ -310,7 +310,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256[] memory values = configuredSrcEids.values();
         _srcEids = new uint32[](values.length);
         for (uint256 i = 0; i < values.length; i++) {
-            // Values only ever enter through setSourceConfig's uint32 parameter.
+            // Values only ever enter through setSourceConfigs's uint32 parameter.
             _srcEids[i] = uint32(values[i]);
         }
     }

@@ -283,7 +283,7 @@ nonzero. Empty `dstConfigs` and a source-less
 DVN are both allowed but warned — the first leaves outbound quotes failing
 closed (valid for a receive-only chain), the second leaves inbound verification
 off (valid for a send-only chain, or one adding sources later via
-`setSourceConfig`).
+`setSourceConfigs`).
 
 Pre-deploy rule: **confirm `fdcHomeEid` against the chain it names.** The
 script checks the local half — `Relay.signingPolicySetter()` is zero on a
@@ -427,7 +427,7 @@ with `withdrawFee(lib, to, amount)` (owner, timelocked).
 `FdcDVNFeeLib` is initialized with its global pricing fields
 (`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, the gas inputs for
 both priced transactions, and `fdcHomeEid`); destinations are configured
-separately (`setDstConfig`). Every field except the decimals and `fdcHomeEid`
+separately (`setDstConfigs`). Every field except the decimals and `fdcHomeEid`
 keeps an owner setter validating identically to initialization — those two are
 deployment identity, so correcting either means a new fee lib and a
 `setFeeLib`. It quotes `fee = max(verifyFee + rootRelayFee, minFeeWei) +
@@ -510,7 +510,7 @@ destination declares that explicitly.
   destination and compare quotes against verification receipts. An updater
   compromise therefore moves our fee directly. Clearing the feed fails
   closed but is timelocked, so the immediate halts are `removeMessageLibs`
-  for the whole send side and `removeDstConfig` for a single route;
+  for the whole send side and `removeDstConfigs` for a single route;
   `setFeeLib` cannot be cleared at all. A chain that is never an FDC source
   simply has no dst configs, so its outbound quotes revert.
 - The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
@@ -564,10 +564,10 @@ slogan, because there are deliberate exceptions in both directions: pause-role
 removal and `withdrawFee` are timelocked though they withdraw capability,
 while `transferOwnership` is immediate though it moves the trusted role.
 
-- `onlyOwnerWithTimelock`: `setSourceConfig` (adding a source can weaken
+- `onlyOwnerWithTimelock`: `setSourceConfigs` (adding a source can weaken
   verification), `addMessageLibs` (an allowed library assigns jobs and is a
   `withdrawFee` target), `setFeeLib` (replaces pricing wholesale),
-  `setDstConfig`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
+  `setDstConfigs`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
   mistyped value mis-prices or bricks a route while every gate still
   passes), `setReceiveUln302` (it moves where every future vote lands),
   pause-role
@@ -577,8 +577,8 @@ while `transferOwnership` is immediate though it moves the trusted role.
   (`executeTimelockedCall`), and the owner can cancel; with duration zero it
   executes immediately. Lowering a nonzero duration itself traverses the
   current timelock.
-- Immediate `onlyOwner`: `removeSourceConfig`, `removeMessageLibs` and
-  `removeDstConfig` (the incident levers), `cancelTimelockedCall`, and
+- Immediate `onlyOwner`: `removeSourceConfigs`, `removeMessageLibs` and
+  `removeDstConfigs` (the incident levers), `cancelTimelockedCall`, and
   `transferOwnership` — one step and immediate, so the pre-flight's owner
   checks are the only guard against a wrong address.
 
@@ -680,17 +680,18 @@ them. The invariant is operational: fan out to every instance and alert until
 all report paused, because nothing on-chain enforces it and the rollout is not
 atomic.
 
-**A send-only stop does not use the pause.** `removeDstConfig` (one route) and
+**A send-only stop does not use the pause.** `removeDstConfigs` (one route) and
 `removeMessageLibs` (the chain) are immediate and owner-held, with timelocked
 re-adds; `setPriceFeed(0)` still fails every quote closed but is timelocked
 since `280fa2a`, so it is a planned stop rather than a brake. All three leave
 verification running, which is usually what you want - the packets an instance
 verifies are not the ones it sells.
 
-`removeSourceConfig` likewise stops only **new** votes. Votes live in LayerZero
-storage (`hashLookup[headerHash][payloadHash][dvn]`), and `commitVerification`
-consumes them without consulting this DVN again. So: a stored vote remains
-committable after removal; a public removal can be front-run by one last
+`removeSourceConfigs` likewise stops only **new** votes. Votes live in
+LayerZero storage (`hashLookup[headerHash][payloadHash][dvn]`), and
+`commitVerification` consumes them without consulting this DVN again. So: a
+stored vote remains committable after removal; a public removal can be
+front-run by one last
 `verifyPacket` (coordinate privately/atomically where possible); and old votes
 are not bound to a config generation — remove + re-add does not invalidate
 them. A complete response therefore also rotates the affected OApps' current
@@ -705,7 +706,7 @@ commit can overwrite the NIL hash), so pair it with the rotation above.
 
 **Cancel queued timelocked calls before removing a source.** Queued calls are
 keyed only by calldata hash, with no expiry, proposer, or config generation.
-Removing a source does not cancel a queued `setSourceConfig`; anyone can
+Removing a source does not cancel a queued `setSourceConfigs`; anyone can
 execute it once its ETA passes, with no fresh approval or delay (execution
 emits `TimelockedCallExecuted`). Enumerate outstanding queues from
 `CallTimelocked` events, cancel every entry relevant to the affected EID, and
@@ -723,7 +724,7 @@ misconfigured for a destination (detectable only off-chain), `setPriceFeed(0)`
 fails closed - all quotes revert, the send side halts, verification is
 unaffected - but it is timelocked, so it is a decision rather than a brake. The
 immediate stops are `removeMessageLibs` for the whole send side and
-`removeDstConfig` for one route.
+`removeDstConfigs` for one route.
 
 Understand the blast radius before pulling any of them, because it is total.
 `SendUlnBase` sums DVN fees in a bare loop with no `try`/`catch`, so **any**
@@ -738,7 +739,7 @@ Affected OApps can only escape by changing their on-chain send config.
 Clearing the DVN's fee lib is not available as a response: `setFeeLib(0)`
 reverts, so every proxy keeps a pricing hook configured (only nonzero is
 enforced; a hook that cannot price fails at quote time). The only graceful
-mitigation is `removeDstConfig` for a single route, and there is no on-chain
+mitigation is `removeDstConfigs` for a single route, and there is no on-chain
 signal to trigger it: the PriceFeed carries no timestamp, so detection has to
 come from off-chain monitoring of LayerZero's price updater.
 
@@ -775,7 +776,7 @@ independent optional vote also required, or an optional-only set with
 threshold 1, or an overlap resolving to us alone -
 makes it a single point of failure: any forged verification —
 a dishonest voter majority, a compromised mirror `Relay`, a compromised
-`setSourceConfig`, or a malicious upgrade — commits arbitrary inbound packets
+`setSourceConfigs`, or a malicious upgrade — commits arbitrary inbound packets
 for that OApp. A second independent DVN in `requiredDVNs` is what removes
 that concentration, but whether to run one is the OApp's own risk decision -
 state the consequence to integrators, do not prescribe their config.
@@ -805,7 +806,7 @@ third event field is Endpoint-written and unforgeable, so the expected library
 could be pinned per source in `SourceConfig` and checked in `verifyPacket` (a
 few lines; appending to a mapping-value struct is layout-safe, so there is no
 deploy deadline). The costs are that a stale pin after a LayerZero library
-migration takes that route down for the length of the `setSourceConfig`
+migration takes that route down for the length of the `setSourceConfigs`
 timelock, and that OApps using a non-default send library would stop verifying.
 This is also not a deviation from the common design: LayerZero's own reference
 DVN does no on-chain source verification at all — its `execute()` checks a

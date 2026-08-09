@@ -140,7 +140,7 @@ also required, but equally an optional-only configuration
 with threshold 1, or one where this DVN appears in both sets and the
 remaining quorum is still satisfiable without anyone else. The failures:
 a dishonest voter quorum, a compromised or upgraded `Relay`, a
-compromised `setSourceConfig`, or a malicious upgrade of the verifier.
+compromised `setSourceConfigs`, or a malicious upgrade of the verifier.
 
 Adding a second DVN removes that concentration only if the effective
 quorum actually requires the second vote. Whether the concentration is
@@ -221,7 +221,7 @@ function rather than the slogan:
 
 | Immediate | Timelocked |
 |---|---|
-| `removeSourceConfig`, `removeDstConfig`, `removeMessageLibs` | `setSourceConfig`, `setDstConfig`, `addMessageLibs` |
+| `removeSourceConfigs`, `removeDstConfigs`, `removeMessageLibs` | `setSourceConfigs`, `setDstConfigs`, `addMessageLibs` |
 | `pause` / `unpause`, role-gated | `setPriceFeed`, `setFeeLib`, `setReceiveUln302` |
 | `cancelTimelockedCall` | `setVerifyGas`, `setRootRelayGas` |
 | `transferOwnership` | `addPausers`, `removePausers`, `addUnpausers`, `removeUnpausers` |
@@ -236,7 +236,7 @@ to use it.
 a feed points every quote at a contract nobody here can verify, which is the
 same trust extension as replacing the fee lib. The cost is that clearing it
 is no longer an incident lever: the immediate send-side stops are
-`removeDstConfig` for one route and `removeMessageLibs` for the whole
+`removeDstConfigs` for one route and `removeMessageLibs` for the whole
 chain, and the fastest halt remains `pause`, which stops verification and
 sales together on the instance it is called on.
 

@@ -88,7 +88,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function setDstConfig(
+    function setDstConfigs(
         uint32[] calldata _dstEids,
         DstConfig[] calldata _configs
     )
@@ -111,7 +111,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     }
 
     /// @inheritdoc IIFdcDVNFeeLib
-    function removeDstConfig(
+    function removeDstConfigs(
         uint32[] calldata _dstEids
     )
         external
@@ -166,7 +166,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         uint256[] memory values = configuredDstEids.values();
         _dstEids = new uint32[](values.length);
         for (uint256 i = 0; i < values.length; i++) {
-            // Values only ever enter through setDstConfig's uint32 parameter.
+            // Values only ever enter through setDstConfigs's uint32 parameter.
             _dstEids[i] = uint32(values[i]);
         }
     }

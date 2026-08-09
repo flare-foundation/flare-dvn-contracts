@@ -81,7 +81,7 @@ contract SequentialStorageLayoutTest is Test {
 
         // configuredDstEids (EnumerableSet.UintSet) is two slots: the values
         // array then its position mapping. An entry pins both.
-        FdcDVNFeeLib(proxy).setDstConfig(
+        FdcDVNFeeLib(proxy).setDstConfigs(
             _eids(HOME_EID),
             _dstConfigs(IFdcDVNFeeLib.DstConfig({fixedUsd: 1, minFeeWei: 2}))
         );
@@ -97,7 +97,7 @@ contract SequentialStorageLayoutTest is Test {
             1,
             "configuredDstEids position of HOME_EID: derived from slot 4"
         );
-        // The entry the setDstConfig above wrote is what actually pins the
+        // The entry the setDstConfigs above wrote is what actually pins the
         // mapping to slot 1; its zero root proves nothing on its own. One
         // slot, two packed halves: fixedUsd low, minFeeWei high.
         uint256 dstEntry = _load(proxy, uint256(keccak256(abi.encode(uint256(HOME_EID), uint256(1)))));
@@ -124,7 +124,7 @@ contract SequentialStorageLayoutTest is Test {
         // Every slot from 2 up must be reachable through a value only its own
         // declaration produces. Left empty, slots 2-5 read zero under any
         // declaration order and no assertion over them can tell orders apart.
-        dvn.setSourceConfig(
+        dvn.setSourceConfigs(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({

@@ -149,7 +149,7 @@ amortized cost of relaying each epoch's signing-policy update to a mirror,
 and the operator's margin.
 
 It has **no semantic upper bound** beyond `uint128`. That is deliberate:
-`setDstConfig` is timelocked, so a mistyped value sits in a queued,
+`setDstConfigs` is timelocked, so a mistyped value sits in a queued,
 reviewable call rather than landing instantly, and review is the control
 instead of a hardcoded ceiling.
 
@@ -185,16 +185,16 @@ repository; this repo cannot enforce or verify them.
 
 The gas and calldata inputs are global and governance-set
 (`setVerifyGas`, `setRootRelayGas`); `fixedUsd` and `minFeeWei` are
-per-destination (`setDstConfig`). Priced destinations are enumerable
+per-destination (`setDstConfigs`). Priced destinations are enumerable
 on-chain through `getConfiguredDstEids()`.
 
 Over-quoting is the safe direction: an over-estimate costs OApps money
 and is visible immediately, while an under-estimate is absorbed silently
 by the operator until it is noticed.
 
-Correcting one is never quick. `setDstConfig`, `setVerifyGas`,
+Correcting one is never quick. `setDstConfigs`, `setVerifyGas`,
 `setRootRelayGas` and `setPriceFeed` are all timelocked, so a retune waits
 out the delay — and the PriceFeed's own values are outside this governance
-entirely. When pricing has to stop *now*, the lever is `removeDstConfig`
+entirely. When pricing has to stop *now*, the lever is `removeDstConfigs`
 for one route or `removeMessageLibs` for the chain, both immediate; putting
 either back is timelocked in turn.

@@ -107,8 +107,8 @@ these are off-chain obligations, not alerts the contracts can raise:
 |---|---|---|---|
 | `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
-| `removeDstConfig` | owner | that destination stops quoting | none |
-| `removeSourceConfig` | owner | stops **new** votes from that source | none |
+| `removeDstConfigs` | owner | that destination stops quoting | none |
+| `removeSourceConfigs` | owner | stops **new** votes from that source | none |
 | `cancelTimelockedCall` | owner | drops a queued call | none |
 
 Every incident lever above is immediate by design. Restoration is *not*:
@@ -122,7 +122,7 @@ timelock duration to be your recovery time.
 sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
 `getFee` or `assignJob` fails the OApp's entire `quote()` and `send()` —
 not just the portion involving this DVN. That applies to
-`removeMessageLibs` and `removeDstConfig` alike.
+`removeMessageLibs` and `removeDstConfigs` alike.
 
 ## Pausing is a mesh-wide action
 
@@ -161,7 +161,7 @@ it — that is what the owner levers are for:
 
 | Want | Lever | Who | Speed |
 |---|---|---|---|
-| Stop one route selling | `removeDstConfig` | owner | immediate; re-add timelocked |
+| Stop one route selling | `removeDstConfigs` | owner | immediate; re-add timelocked |
 | Stop the whole chain selling | `removeMessageLibs` | owner | immediate; re-add timelocked |
 | Stop all quoting on a chain, deliberately | `setPriceFeed(0)` | owner | **timelocked** to clear and to restore |
 | Stop everything, everywhere | `pause()` on every instance | pausers | immediate per chain |
@@ -174,7 +174,7 @@ unrelated to the jobs it sells.
 
 ## What a halt does *not* undo
 
-`pause()` and `removeSourceConfig` stop new votes; `pause()` also stops new
+`pause()` and `removeSourceConfigs` stop new votes; `pause()` also stops new
 sales. Neither reaches votes already
 written: they live in LayerZero storage, and `commitVerification` consumes
 them without consulting this DVN again. Therefore:
@@ -201,7 +201,7 @@ with the rotation.
 
 **Cancel queued calls before removing a source.** Queued calls are keyed
 only by calldata hash: removing a source does not cancel a queued
-`setSourceConfig`, and anyone can execute that call once its ETA passes,
+`setSourceConfigs`, and anyone can execute that call once its ETA passes,
 with no fresh approval. Enumerate outstanding queues, cancel every entry
 relevant to the affected endpoint id, and only then remove. A batched call
 counts as one entry covering every eid in it, so cancelling to protect one
@@ -360,7 +360,7 @@ does not, the route is gone regardless of what we deploy.
 - A destination needs `fixedUsd` and an explicit `minFeeWei` (zero is a
   valid, deliberate choice) before it can be quoted.
 - A source needs its FDC source id, the expected source `EndpointV2`, and
-  a confirmations floor — and `setSourceConfig` is timelocked, because
+  a confirmations floor — and `setSourceConfigs` is timelocked, because
   admitting a new packet origin expands trust. It is an upsert, so
   correcting a live source's floor, source id or endpoint is one queued
   call rather than a remove-then-add that would leave the source verifying

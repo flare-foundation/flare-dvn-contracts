@@ -286,7 +286,7 @@ contract DeployDvnStack is Script {
         for (uint256 i = 0; i < count; i++) {
             string memory path = string.concat(".dstConfigs[", vm.toString(i), "]");
             uint32 dstEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".dstEid")));
-            // setDstConfig is an upsert, so a duplicated eid would silently
+            // setDstConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
                 require(dstEids[j] != dstEid, "duplicate dstEid in dstConfigs");
@@ -301,7 +301,7 @@ contract DeployDvnStack is Script {
                 minFeeWei: _toUint128(vm.parseJsonUint(_config, string.concat(path, ".minFeeWei")))
             });
         }
-        deployedFeeLib.setDstConfig(dstEids, dstConfigs);
+        deployedFeeLib.setDstConfigs(dstEids, dstConfigs);
     }
 
     // 3. Deploy and initialize the DVN proxy with deployer ownership and
@@ -372,7 +372,7 @@ contract DeployDvnStack is Script {
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
         // verify any inbound packet; valid only for a send-only chain or a
-        // deploy that adds sources later via setSourceConfig.
+        // deploy that adds sources later via setSourceConfigs.
         if (sourceCount == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;
@@ -390,7 +390,7 @@ contract DeployDvnStack is Script {
                 requiredConfirmations: requiredConfirmations
             });
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
-            // setSourceConfig is an upsert, so a duplicated eid would silently
+            // setSourceConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
                 require(srcEids[j] != srcEid, "duplicate srcEid in sources");
@@ -399,7 +399,7 @@ contract DeployDvnStack is Script {
             console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEid), "..."));
             _checkDefaultUlnConfirmations(receiveUln302, srcEid, requiredConfirmations);
         }
-        deployedDvn.setSourceConfig(srcEids, sourceConfigs);
+        deployedDvn.setSourceConfigs(srcEids, sourceConfigs);
     }
 
     // 5. Grant pause roles before enabling the timelock or handing over

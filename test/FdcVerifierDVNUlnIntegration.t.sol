@@ -80,7 +80,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        dvn.setSourceConfig(
+        dvn.setSourceConfigs(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({
@@ -213,7 +213,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        measured.setSourceConfig(
+        measured.setSourceConfigs(
             _eids(SRC_EID),
             _sourceConfigs(
                 IFdcVerifierDVN.SourceConfig({
@@ -363,7 +363,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // commits afterwards — response must also rotate the OApps'
         // receive-ULN config.
         dvn.verifyPacket(_validProof());
-        dvn.removeSourceConfig(_eids(SRC_EID));
+        dvn.removeSourceConfigs(_eids(SRC_EID));
 
         uln.commitVerification(_defaultHeader(), _payloadHash());
         assertEq(
