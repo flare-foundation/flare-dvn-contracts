@@ -179,7 +179,7 @@ contract DeployDvnStack is Script {
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
-        _addSourceConfigs(_config);
+        _addSrcConfigs(_config);
         _grantPauseRoles(_config);
         _handOverGovernance(_config, _deployer);
     }
@@ -326,7 +326,7 @@ contract DeployDvnStack is Script {
         } else {
             // The two fields contradict each other: allowlisting a send library
             // advertises a send side that cannot price anything, so every
-            // getFee reverts UnknownDestination and no OApp can quote or send.
+            // getFee reverts UnknownDst and no OApp can quote or send.
             // Declare receive-only with "sendLibs": [] instead.
             require(
                 _sendSideCanQuote(_config),
@@ -359,7 +359,7 @@ contract DeployDvnStack is Script {
     }
 
     // 4. Add inbound source configs.
-    function _addSourceConfigs(
+    function _addSrcConfigs(
         string memory _config
     )
         internal
@@ -372,25 +372,25 @@ contract DeployDvnStack is Script {
         }
         // A source-less DVN still quotes and accepts send-side jobs but cannot
         // verify any inbound packet; valid only for a send-only chain or a
-        // deploy that adds sources later via setSourceConfigs.
+        // deploy that adds sources later via setSrcConfigs.
         if (sourceCount == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;
         }
         uint32[] memory srcEids = new uint32[](sourceCount);
-        IFdcVerifierDVN.SourceConfig[] memory sourceConfigs = new IFdcVerifierDVN.SourceConfig[](sourceCount);
+        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](sourceCount);
         for (uint256 i = 0; i < sourceCount; i++) {
             string memory path = string.concat(".sources[", vm.toString(i), "]");
             uint16 requiredConfirmations = _toUint16(
                 vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
             );
-            sourceConfigs[i] = IFdcVerifierDVN.SourceConfig({
+            srcConfigs[i] = IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
-                sourceEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".sourceEndpointV2")),
+                srcEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".srcEndpointV2")),
                 requiredConfirmations: requiredConfirmations
             });
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
-            // setSourceConfigs is an upsert, so a duplicated eid would silently
+            // setSrcConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
                 require(srcEids[j] != srcEid, "duplicate srcEid in sources");
@@ -399,7 +399,7 @@ contract DeployDvnStack is Script {
             console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEid), "..."));
             _checkDefaultUlnConfirmations(receiveUln302, srcEid, requiredConfirmations);
         }
-        deployedDvn.setSourceConfigs(srcEids, sourceConfigs);
+        deployedDvn.setSrcConfigs(srcEids, srcConfigs);
     }
 
     // 5. Grant pause roles before enabling the timelock or handing over

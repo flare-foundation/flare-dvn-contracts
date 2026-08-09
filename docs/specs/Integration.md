@@ -34,7 +34,7 @@ model](./TrustModel.md) for exactly what you would be concentrating.
 send anything. Two behaviors differ from a typical DVN and are worth
 knowing before you debug a revert:
 
-- **An unconfigured destination reverts** (`UnknownDestination`) rather
+- **An unconfigured destination reverts** (`UnknownDst`) rather
   than quoting zero. If a route is not priced, you find out at quote
   time.
 - **Per-DVN options are rejected** (`UnsupportedOptions`) rather than
@@ -175,7 +175,7 @@ both have to be right before a route works. Walk this once per pathway.
 
 **Destination side.**
 
-- This DVN's `sourceConfigs` includes your source chain, or nothing will
+- This DVN's `srcConfigs` includes your source chain, or nothing will
   be verified.
 - The route resolves to this DVN's configured `ReceiveUln302`, as either
   the current or an unexpired grace library. That pointer is **one value

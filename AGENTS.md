@@ -283,7 +283,7 @@ nonzero. Empty `dstConfigs` and a source-less
 DVN are both allowed but warned — the first leaves outbound quotes failing
 closed (valid for a receive-only chain), the second leaves inbound verification
 off (valid for a send-only chain, or one adding sources later via
-`setSourceConfigs`).
+`setSrcConfigs`).
 
 Pre-deploy rule: **confirm `fdcHomeEid` against the chain it names.** The
 script checks the local half — `Relay.signingPolicySetter()` is zero on a
@@ -396,7 +396,7 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
    this chain (`localEid`). Using their library rather than replicating the
    offsets keeps one definition of the wire format — the same one
    `ReceiveUln302` parses the header with.
-6. Loads the `SourceConfig` for the header's source EID (must be configured)
+6. Loads the `SrcConfig` for the header's source EID (must be configured)
    and checks the attestation source id, that the requested confirmations meet
    the config's floor (stronger proofs are accepted), and the `PacketSent`
    emitter.
@@ -564,7 +564,7 @@ slogan, because there are deliberate exceptions in both directions: pause-role
 removal and `withdrawFee` are timelocked though they withdraw capability,
 while `transferOwnership` is immediate though it moves the trusted role.
 
-- `onlyOwnerWithTimelock`: `setSourceConfigs` (adding a source can weaken
+- `onlyOwnerWithTimelock`: `setSrcConfigs` (adding a source can weaken
   verification), `addMessageLibs` (an allowed library assigns jobs and is a
   `withdrawFee` target), `setFeeLib` (replaces pricing wholesale),
   `setDstConfigs`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
@@ -577,7 +577,7 @@ while `transferOwnership` is immediate though it moves the trusted role.
   (`executeTimelockedCall`), and the owner can cancel; with duration zero it
   executes immediately. Lowering a nonzero duration itself traverses the
   current timelock.
-- Immediate `onlyOwner`: `removeSourceConfigs`, `removeMessageLibs` and
+- Immediate `onlyOwner`: `removeSrcConfigs`, `removeMessageLibs` and
   `removeDstConfigs` (the incident levers), `cancelTimelockedCall`, and
   `transferOwnership` — one step and immediate, so the pre-flight's owner
   checks are the only guard against a wrong address.
@@ -687,7 +687,7 @@ since `280fa2a`, so it is a planned stop rather than a brake. All three leave
 verification running, which is usually what you want - the packets an instance
 verifies are not the ones it sells.
 
-`removeSourceConfigs` likewise stops only **new** votes. Votes live in
+`removeSrcConfigs` likewise stops only **new** votes. Votes live in
 LayerZero storage (`hashLookup[headerHash][payloadHash][dvn]`), and
 `commitVerification` consumes them without consulting this DVN again. So: a
 stored vote remains committable after removal; a public removal can be
@@ -706,7 +706,7 @@ commit can overwrite the NIL hash), so pair it with the rotation above.
 
 **Cancel queued timelocked calls before removing a source.** Queued calls are
 keyed only by calldata hash, with no expiry, proposer, or config generation.
-Removing a source does not cancel a queued `setSourceConfigs`; anyone can
+Removing a source does not cancel a queued `setSrcConfigs`; anyone can
 execute it once its ETA passes, with no fresh approval or delay (execution
 emits `TimelockedCallExecuted`). Enumerate outstanding queues from
 `CallTimelocked` events, cancel every entry relevant to the affected EID, and
@@ -732,7 +732,7 @@ revert from `getFee`/`assignJob` fails the OApp's whole `quote()`/`send()`.
 Listing this DVN as *optional* provides no insulation: `optionalDVNThreshold`
 is consulted only at commit time, never at pricing time, so a 1-of-3-optional
 OApp that could tolerate this DVN being down still cannot send at all. The same
-applies to `UnknownDestination`, `PriceFeedNotSet`,
+applies to `UnknownDst`, `PriceFeedNotSet`,
 `ConfirmationsExceedFdcMax`, `UnsupportedOptions` and `InvalidSrcUsdPrice`.
 Affected OApps can only escape by changing their on-chain send config.
 
@@ -776,7 +776,7 @@ independent optional vote also required, or an optional-only set with
 threshold 1, or an overlap resolving to us alone -
 makes it a single point of failure: any forged verification —
 a dishonest voter majority, a compromised mirror `Relay`, a compromised
-`setSourceConfigs`, or a malicious upgrade — commits arbitrary inbound packets
+`setSrcConfigs`, or a malicious upgrade — commits arbitrary inbound packets
 for that OApp. A second independent DVN in `requiredDVNs` is what removes
 that concentration, but whether to run one is the OApp's own risk decision -
 state the consequence to integrators, do not prescribe their config.
@@ -803,10 +803,10 @@ opens cheaper doors than this one — swapping a destination's default receive
 library bypasses DVNs entirely for OApps on default configs — and the available
 fix carries a liveness risk likelier than the attack it prevents. That fix: the
 third event field is Endpoint-written and unforgeable, so the expected library
-could be pinned per source in `SourceConfig` and checked in `verifyPacket` (a
+could be pinned per source in `SrcConfig` and checked in `verifyPacket` (a
 few lines; appending to a mapping-value struct is layout-safe, so there is no
 deploy deadline). The costs are that a stale pin after a LayerZero library
-migration takes that route down for the length of the `setSourceConfigs`
+migration takes that route down for the length of the `setSrcConfigs`
 timelock, and that OApps using a non-default send library would stop verifying.
 This is also not a deviation from the common design: LayerZero's own reference
 DVN does no on-chain source verification at all — its `execute()` checks a

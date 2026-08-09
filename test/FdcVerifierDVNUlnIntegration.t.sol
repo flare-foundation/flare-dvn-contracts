@@ -32,7 +32,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     uint32 private constant LOCAL_EID = 202;
 
     // Configured source chain.
-    address private constant SOURCE_ENDPOINT = address(0xE7D0);
+    address private constant SRC_ENDPOINT = address(0xE7D0);
     bytes32 private constant SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
@@ -80,12 +80,12 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        dvn.setSourceConfigs(
+        dvn.setSrcConfigs(
             _eids(SRC_EID),
-            _sourceConfigs(
-                IFdcVerifierDVN.SourceConfig({
+            _srcConfigs(
+                IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: SOURCE_ID,
-                    sourceEndpointV2: SOURCE_ENDPOINT,
+                    srcEndpointV2: SRC_ENDPOINT,
                     requiredConfirmations: REQ_CONFS
                 })
             )
@@ -213,12 +213,12 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        measured.setSourceConfigs(
+        measured.setSrcConfigs(
             _eids(SRC_EID),
-            _sourceConfigs(
-                IFdcVerifierDVN.SourceConfig({
+            _srcConfigs(
+                IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: SOURCE_ID,
-                    sourceEndpointV2: SOURCE_ENDPOINT,
+                    srcEndpointV2: SRC_ENDPOINT,
                     requiredConfirmations: REQ_CONFS
                 })
             )
@@ -363,7 +363,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // commits afterwards — response must also rotate the OApps'
         // receive-ULN config.
         dvn.verifyPacket(_validProof());
-        dvn.removeSourceConfigs(_eids(SRC_EID));
+        dvn.removeSrcConfigs(_eids(SRC_EID));
 
         uln.commitVerification(_defaultHeader(), _payloadHash());
         assertEq(
@@ -375,7 +375,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // New proofs for the removed source are blocked as intended.
         IEVMTransaction.Proof memory proof = _proofForNonce(NONCE + 1, REQ_CONFS);
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.SourceNotConfigured.selector, SRC_EID)
+            abi.encodeWithSelector(IFdcVerifierDVN.SrcNotConfigured.selector, SRC_EID)
         );
         dvn.verifyPacket(proof);
     }
@@ -474,10 +474,10 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         eids[0] = _eid;
     }
 
-    function _sourceConfigs(
-        IFdcVerifierDVN.SourceConfig memory _config
-    ) internal pure returns (IFdcVerifierDVN.SourceConfig[] memory configs) {
-        configs = new IFdcVerifierDVN.SourceConfig[](1);
+    function _srcConfigs(
+        IFdcVerifierDVN.SrcConfig memory _config
+    ) internal pure returns (IFdcVerifierDVN.SrcConfig[] memory configs) {
+        configs = new IFdcVerifierDVN.SrcConfig[](1);
         configs[0] = _config;
     }
 
@@ -551,7 +551,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         topics[0] = PACKET_SENT_SIG_T;
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
-            emitterAddress: SOURCE_ENDPOINT,
+            emitterAddress: SRC_ENDPOINT,
             topics: topics,
             data: abi.encode(payload, bytes(""), SEND_LIB),
             removed: false

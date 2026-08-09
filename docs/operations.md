@@ -72,8 +72,8 @@ these are off-chain obligations, not alerts the contracts can raise:
   source Safe. After any fee or exemption change, re-check predecessor fee
   compatibility on every chain that can still serve pre-boundary rounds — an
   edit that is correct for new rounds can break historical ones.
-- **Config-change events on our own contracts**: `SourceConfigSet` /
-  `SourceConfigRemoved`, `DstConfigSet` / `DstConfigRemoved`, `FeeLibSet`,
+- **Config-change events on our own contracts**: `SrcConfigSet` /
+  `SrcConfigRemoved`, `DstConfigSet` / `DstConfigRemoved`, `FeeLibSet`,
   `PriceFeedSet`, `VerifyGasSet`, `RootRelayGasSet`, `TimelockDurationSet`,
   `FeeWithdrawn`, `ReceiveUln302Set`, the message-library and pause-role
   events, and `Upgraded`.
@@ -108,7 +108,7 @@ these are off-chain obligations, not alerts the contracts can raise:
 | `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
-| `removeSourceConfigs` | owner | stops **new** votes from that source | none |
+| `removeSrcConfigs` | owner | stops **new** votes from that source | none |
 | `cancelTimelockedCall` | owner | drops a queued call | none |
 
 Every incident lever above is immediate by design. Restoration is *not*:
@@ -174,7 +174,7 @@ unrelated to the jobs it sells.
 
 ## What a halt does *not* undo
 
-`pause()` and `removeSourceConfigs` stop new votes; `pause()` also stops new
+`pause()` and `removeSrcConfigs` stop new votes; `pause()` also stops new
 sales. Neither reaches votes already
 written: they live in LayerZero storage, and `commitVerification` consumes
 them without consulting this DVN again. Therefore:
@@ -201,7 +201,7 @@ with the rotation.
 
 **Cancel queued calls before removing a source.** Queued calls are keyed
 only by calldata hash: removing a source does not cancel a queued
-`setSourceConfigs`, and anyone can execute that call once its ETA passes,
+`setSrcConfigs`, and anyone can execute that call once its ETA passes,
 with no fresh approval. Enumerate outstanding queues, cancel every entry
 relevant to the affected endpoint id, and only then remove. A batched call
 counts as one entry covering every eid in it, so cancelling to protect one
@@ -360,7 +360,7 @@ does not, the route is gone regardless of what we deploy.
 - A destination needs `fixedUsd` and an explicit `minFeeWei` (zero is a
   valid, deliberate choice) before it can be quoted.
 - A source needs its FDC source id, the expected source `EndpointV2`, and
-  a confirmations floor — and `setSourceConfigs` is timelocked, because
+  a confirmations floor — and `setSrcConfigs` is timelocked, because
   admitting a new packet origin expands trust. It is an upsert, so
   correcting a live source's floor, source id or endpoint is one queued
   call rather than a remove-then-add that would leave the source verifying

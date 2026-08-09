@@ -140,7 +140,7 @@ also required, but equally an optional-only configuration
 with threshold 1, or one where this DVN appears in both sets and the
 remaining quorum is still satisfiable without anyone else. The failures:
 a dishonest voter quorum, a compromised or upgraded `Relay`, a
-compromised `setSourceConfigs`, or a malicious upgrade of the verifier.
+compromised `setSrcConfigs`, or a malicious upgrade of the verifier.
 
 Adding a second DVN removes that concentration only if the effective
 quorum actually requires the second vote. Whether the concentration is
@@ -221,7 +221,7 @@ function rather than the slogan:
 
 | Immediate | Timelocked |
 |---|---|
-| `removeSourceConfigs`, `removeDstConfigs`, `removeMessageLibs` | `setSourceConfigs`, `setDstConfigs`, `addMessageLibs` |
+| `removeSrcConfigs`, `removeDstConfigs`, `removeMessageLibs` | `setSrcConfigs`, `setDstConfigs`, `addMessageLibs` |
 | `pause` / `unpause`, role-gated | `setPriceFeed`, `setFeeLib`, `setReceiveUln302` |
 | `cancelTimelockedCall` | `setVerifyGas`, `setRootRelayGas` |
 | `transferOwnership` | `addPausers`, `removePausers`, `addUnpausers`, `removeUnpausers` |

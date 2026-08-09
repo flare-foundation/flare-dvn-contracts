@@ -22,15 +22,15 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Verification parameters for one supported source chain. A source
      *         is accepted while its config is present (`fdcSourceId` non-zero).
      * @param fdcSourceId FDC source id attested for that chain (e.g. `testETH`).
-     * @param sourceEndpointV2 LayerZero EndpointV2 address on the source chain
+     * @param srcEndpointV2 LayerZero EndpointV2 address on the source chain
      *        (the expected `PacketSent` emitter).
      * @param requiredConfirmations Minimum source-chain confirmations an FDC
      *        proof must request; stronger proofs are accepted and their proven
      *        value is forwarded to `ReceiveUln302`.
      */
-    struct SourceConfig {
+    struct SrcConfig {
         bytes32 fdcSourceId;
-        address sourceEndpointV2;
+        address srcEndpointV2;
         uint16 requiredConfirmations;
     }
 
@@ -63,9 +63,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param srcEid LayerZero endpoint id of the source chain.
      * @param config The configuration now in force.
      */
-    event SourceConfigSet(
+    event SrcConfigSet(
         uint32 indexed srcEid,
-        SourceConfig config
+        SrcConfig config
     );
 
     /**
@@ -73,7 +73,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         verification submissions are blocked.
      * @param srcEid LayerZero endpoint id of the source chain.
      */
-    event SourceConfigRemoved(
+    event SrcConfigRemoved(
         uint32 indexed srcEid
     );
 
@@ -223,7 +223,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when a source chain has no configuration.
      * @param srcEid The source endpoint id.
      */
-    error SourceNotConfigured(
+    error SrcNotConfigured(
         uint32 srcEid
     );
 
@@ -231,7 +231,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Reverts when the packet destination EID is not this chain's EID.
      * @param have The observed destination EID.
      */
-    error WrongPacketDestinationEid(
+    error WrongPacketDstEid(
         uint32 have
     );
 
@@ -271,7 +271,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     /**
      * @notice Reverts when a source config's FDC source id is zero.
      */
-    error InvalidSourceConfig();
+    error InvalidSrcConfig();
 
     /**
      * @notice Reverts when a batch setter's parallel arrays differ in length.
@@ -472,13 +472,13 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Returns the verification config for a source chain.
      * @param _srcEid LayerZero endpoint id of the source chain.
      */
-    function sourceConfigs(
+    function srcConfigs(
         uint32 _srcEid
     )
         external view
         returns (
             bytes32 fdcSourceId,
-            address sourceEndpointV2,
+            address srcEndpointV2,
             uint16 requiredConfirmations
         );
 

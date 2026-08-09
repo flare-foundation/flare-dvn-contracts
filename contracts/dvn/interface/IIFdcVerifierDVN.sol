@@ -53,9 +53,9 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      *      the queued call after the delay. Batching makes one queued call
      *      cover a whole mesh onboarding instead of one per source.
      */
-    function setSourceConfigs(
+    function setSrcConfigs(
         uint32[] calldata _srcEids,
-        SourceConfig[] calldata _configs
+        SrcConfig[] calldata _configs
     )
         external;
 
@@ -68,7 +68,7 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      *      remain committable, so this is not a complete kill switch
      *      (AGENTS.md).
      */
-    function removeSourceConfigs(
+    function removeSrcConfigs(
         uint32[] calldata _srcEids
     )
         external;

@@ -98,7 +98,7 @@ interface IFdcDVNFeeLib {
      * @notice Reverts when quoting a destination with no pricing config.
      * @param dstEid The unconfigured destination endpoint id.
      */
-    error UnknownDestination(
+    error UnknownDst(
         uint32 dstEid
     );
 

@@ -120,7 +120,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         for (uint256 i = 0; i < _dstEids.length; i++) {
             uint32 dstEid = _dstEids[i];
             // remove() returns false for an eid that was never priced.
-            require(configuredDstEids.remove(dstEid), UnknownDestination(dstEid));
+            require(configuredDstEids.remove(dstEid), UnknownDst(dstEid));
             delete dstConfigs[dstEid];
             emit DstConfigRemoved(dstEid);
         }
@@ -189,7 +189,7 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         require(_confirmations <= type(uint16).max, ConfirmationsExceedFdcMax(_confirmations));
 
         DstConfig memory config = dstConfigs[_dstEid];
-        require(config.fixedUsd != 0, UnknownDestination(_dstEid));
+        require(config.fixedUsd != 0, UnknownDst(_dstEid));
         address feed = priceFeed;
         require(feed != address(0), PriceFeedNotSet());
 

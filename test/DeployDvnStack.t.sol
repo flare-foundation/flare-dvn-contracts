@@ -256,7 +256,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -287,7 +287,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"sources\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -355,9 +355,9 @@ contract DeployDvnStackTest is Test {
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
         assertTrue(dvn.isMessageLib(SEND_LIB), "send lib not allowlisted");
-        (bytes32 fdcSourceId, address sourceEndpoint, uint16 confirmations) = dvn.sourceConfigs(40161);
+        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(40161);
         assertEq(fdcSourceId, bytes32("testETH"), "source id");
-        assertEq(sourceEndpoint, address(0xE1D), "source endpoint");
+        assertEq(srcEndpoint, address(0xE1D), "source endpoint");
         assertEq(confirmations, 2, "source confirmations");
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
@@ -387,7 +387,7 @@ contract DeployDvnStackTest is Test {
         (uint128 unpricedA, ) = feeLib.dstConfigs(40161);
         assertEq(unpricedA, 0, "no destination should be priced");
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(40161))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(40161))
         );
         feeLib.getFee(40161, 2, address(0), "");
     }
@@ -411,7 +411,7 @@ contract DeployDvnStackTest is Test {
 
     function testSendLibsWithoutDstConfigsReverts() public {
         // A send library allowlisted while nothing is priced: every getFee
-        // reverts UnknownDestination and no OApp can quote or send.
+        // reverts UnknownDst and no OApp can quote or send.
         // Contradictory, not merely incomplete.
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
@@ -883,12 +883,12 @@ contract DeployDvnStackTest is Test {
 
     function testDuplicateSrcEidReverts() public {
         MockRelay relay = _relayForStack();
-        // setSourceConfigs is an upsert, so nothing on-chain rejects a repeated
+        // setSrcConfigs is an upsert, so nothing on-chain rejects a repeated
         // srcEid; the script is the only place a duplicated source is caught.
         string memory source = string.concat(
             "{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"sourceEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}"
         );
         string memory json = vm.replace(

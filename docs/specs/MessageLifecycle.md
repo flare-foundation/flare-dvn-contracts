@@ -100,7 +100,7 @@ overlapping DVN is assigned and paid **twice** while a single stored vote
 satisfies both roles — so operators should keep the sets disjoint. Also note
 three distinct confirmation values that are not automatically equal: the
 send-side `confirmations` passed to `getFee`/`assignJob`, the floor this DVN
-enforces on its FDC proofs (`SourceConfig.requiredConfirmations`), and the
+enforces on its FDC proofs (`SrcConfig.requiredConfirmations`), and the
 destination `confirmations` each vote must meet at commit. **Our DVN
 participates only if the OApp's *effective* config includes it** in
 `requiredDVNs` or `optionalDVNs` — which may come from the chain's default
@@ -264,7 +264,7 @@ chain.*
    and returned event, successful transaction, non-removed `PacketSent` log
    with the right signature, minimum 113-byte packet, supported version, and
    destination EID == this chain.
-3. Check the **source config** (`fdcSourceId`, `sourceEndpointV2` == the
+3. Check the **source config** (`fdcSourceId`, `srcEndpointV2` == the
    `PacketSent` emitter, `requiredConfirmations` floor).
 4. **No-downgrade guard** on the live vote, then forward:
    `ReceiveUln302.verify(header, payloadHash, provenConfirmations)` and emit

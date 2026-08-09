@@ -49,7 +49,7 @@ so confirming `localEid` against the canonical Endpoint and
 preflight step.
 
 Governance-set configuration: `feeLib` (replaceable), the message-library
-allowlist, and one `SourceConfig` per source endpoint id — the FDC source
+allowlist, and one `SrcConfig` per source endpoint id — the FDC source
 id for that chain, the expected source `EndpointV2`, and a
 confirmations floor. The configured source ids are enumerable on-chain
 through `getConfiguredSrcEids()`, so the trusted origin set is a fact

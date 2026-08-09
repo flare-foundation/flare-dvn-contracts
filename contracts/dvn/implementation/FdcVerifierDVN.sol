@@ -52,11 +52,11 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     address public receiveUln302;
     uint32 public localEid;
 
-    mapping(uint32 srcEid => SourceConfig) public sourceConfigs;
+    mapping(uint32 srcEid => SrcConfig) public srcConfigs;
     EnumerableSet.AddressSet private messageLibs;
     IFdcDVNFeeLib public feeLib;
 
-    // Mirrors the configured `sourceConfigs` keys.
+    // Mirrors the configured `srcConfigs` keys.
     EnumerableSet.UintSet private configuredSrcEids;
 
     modifier onlyMessageLib() {
@@ -126,8 +126,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         _validatePacketHeader(packet);
 
         // Header fields are re-read at each use rather than hoisted: stack-too-deep.
-        SourceConfig memory config = sourceConfigs[packet.srcEid()];
-        require(config.fdcSourceId != bytes32(0), SourceNotConfigured(packet.srcEid()));
+        SrcConfig memory config = srcConfigs[packet.srcEid()];
+        require(config.fdcSourceId != bytes32(0), SrcNotConfigured(packet.srcEid()));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
         // FDC proves at least the requested confirmation count. Treat the
         // config as a floor and forward the proven value, serving OApps that
@@ -137,7 +137,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             provenConfirmations >= config.requiredConfirmations,
             WrongConfirmations(provenConfirmations, config.requiredConfirmations)
         );
-        require(packetSent.emitterAddress == config.sourceEndpointV2, WrongEmitter(packetSent.emitterAddress));
+        require(packetSent.emitterAddress == config.srcEndpointV2, WrongEmitter(packetSent.emitterAddress));
 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
         // a new or stronger vote. A commit clears it when the config it
@@ -187,9 +187,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function setSourceConfigs(
+    function setSrcConfigs(
         uint32[] calldata _srcEids,
-        SourceConfig[] calldata _configs
+        SrcConfig[] calldata _configs
     )
         external
         onlyOwnerWithTimelock
@@ -198,20 +198,20 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
         for (uint256 i = 0; i < _srcEids.length; i++) {
             uint32 srcEid = _srcEids[i];
-            SourceConfig calldata config = _configs[i];
+            SrcConfig calldata config = _configs[i];
             require(srcEid != 0, InvalidEid());
-            require(config.fdcSourceId != bytes32(0), InvalidSourceConfig());
-            require(config.sourceEndpointV2 != address(0), ZeroAddress());
+            require(config.fdcSourceId != bytes32(0), InvalidSrcConfig());
+            require(config.srcEndpointV2 != address(0), ZeroAddress());
             require(config.requiredConfirmations > 0, InvalidConfirmations());
-            sourceConfigs[srcEid] = config;
+            srcConfigs[srcEid] = config;
             // An upsert: false here just means already tracked.
             configuredSrcEids.add(srcEid);
-            emit SourceConfigSet(srcEid, config);
+            emit SrcConfigSet(srcEid, config);
         }
     }
 
     /// @inheritdoc IIFdcVerifierDVN
-    function removeSourceConfigs(
+    function removeSrcConfigs(
         uint32[] calldata _srcEids
     )
         external
@@ -220,9 +220,9 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         for (uint256 i = 0; i < _srcEids.length; i++) {
             uint32 srcEid = _srcEids[i];
             // remove() returns false for an eid that was never configured.
-            require(configuredSrcEids.remove(srcEid), SourceNotConfigured(srcEid));
-            delete sourceConfigs[srcEid];
-            emit SourceConfigRemoved(srcEid);
+            require(configuredSrcEids.remove(srcEid), SrcNotConfigured(srcEid));
+            delete srcConfigs[srcEid];
+            emit SrcConfigRemoved(srcEid);
         }
     }
 
@@ -310,7 +310,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint256[] memory values = configuredSrcEids.values();
         _srcEids = new uint32[](values.length);
         for (uint256 i = 0; i < values.length; i++) {
-            // Values only ever enter through setSourceConfigs's uint32 parameter.
+            // Values only ever enter through setSrcConfigs's uint32 parameter.
             _srcEids[i] = uint32(values[i]);
         }
     }
@@ -490,7 +490,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         internal view
     {
         require(_packet.version() == PACKET_VERSION, WrongPacketVersion(_packet.version()));
-        require(_packet.dstEid() == localEid, WrongPacketDestinationEid(_packet.dstEid()));
+        require(_packet.dstEid() == localEid, WrongPacketDstEid(_packet.dstEid()));
     }
 
     // Slices the packet out of the log's ABI tuple, keeping it in calldata for

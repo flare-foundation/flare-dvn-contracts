@@ -248,14 +248,14 @@ contract FdcDVNFeeLibTest is Test {
         assertEq(fixedUsdDeleted, 0, "config not deleted");
 
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, DST_EID)
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, DST_EID)
         );
         feeLib.getFee(DST_EID, 2, address(0), "");
     }
 
     function testRemoveDstConfigsRevertUnknown() public {
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(1))
         );
         feeLib.removeDstConfigs(_eids(1));
     }
@@ -338,7 +338,7 @@ contract FdcDVNFeeLibTest is Test {
         eids[1] = 40999;
 
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(40999))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(40999))
         );
         feeLib.removeDstConfigs(eids);
 
@@ -520,9 +520,9 @@ contract FdcDVNFeeLibTest is Test {
 
     // ── getFee: fail-closed guards ────────────────────────────────────────────
 
-    function testGetFeeRevertUnknownDestination() public {
+    function testGetFeeRevertUnknownDst() public {
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDestination.selector, uint32(1))
+            abi.encodeWithSelector(IFdcDVNFeeLib.UnknownDst.selector, uint32(1))
         );
         feeLib.getFee(1, 2, address(0), "");
     }

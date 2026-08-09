@@ -102,7 +102,7 @@ off-chain job.
 
 | Condition | Result |
 |---|---|
-| Destination has no `fixedUsd` | `UnknownDestination` |
+| Destination has no `fixedUsd` | `UnknownDst` |
 | No price feed configured | `PriceFeedNotSet` |
 | Zero fee, price ratio, or denominator returned by the feed | `InvalidGasQuote` |
 | Zero source-native USD price | `InvalidSrcUsdPrice` |
