@@ -51,6 +51,10 @@ explaining what changed and why. Agent-specific rules:
 - Do **not** run `forge fmt`; Solidity is hand-formatted in the house style.
 - Inline assembly must carry a `// solhint-disable-next-line
   no-inline-assembly` annotation.
+- Aim for **zero solhint ordering warnings**, but keep an order that reads
+  better where the two conflict — a lever next to the function it reverses, a
+  getter beside its setter. When leaving one, say which and why rather than
+  reordering into a worse layout.
 - Legitimate new words (identifiers, EVM opcodes, project terms) go in the
   `words` list of `.vscode/cspell.json`; the CI `spellcheck` job is advisory.
 - After changing any implementation, storage layout, or initializer, also run:

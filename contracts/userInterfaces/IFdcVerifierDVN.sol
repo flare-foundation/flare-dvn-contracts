@@ -367,6 +367,27 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         external payable;
 
     /**
+     * @notice Buys a verification job for one outbound packet. Callable only
+     *         by an allowlisted message library, which is what makes the quote
+     *         binding rather than advisory. Refused while paused: the pause is
+     *         a mesh-wide kill switch, so a paused instance stops taking on
+     *         obligations as well as stopping verification.
+     * @param _param The job, whose `dstEid` selects the destination priced.
+     * @param _options Must be empty; no option type is supported.
+     * @return Fee in source-chain native wei, from the fee lib.
+     * @dev Payable only to satisfy `ILayerZeroDVN`; any value reverts, since
+     *      the fee is what this returns and there is no native-recovery path.
+     *      Redeclared for the reason given on `getFee`.
+     */
+    function assignJob(
+        AssignJobParam calldata _param,
+        bytes calldata _options
+    )
+        external payable
+        override
+        returns (uint256);
+
+    /**
      * @notice Quotes a verification job without buying it. Permissionless, so
      *         it is also how an OApp discovers whether a route is served: an
      *         unpriced destination reverts rather than quoting zero, and a
@@ -395,27 +416,6 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         bytes calldata _options
     )
         external view
-        override
-        returns (uint256);
-
-    /**
-     * @notice Buys a verification job for one outbound packet. Callable only
-     *         by an allowlisted message library, which is what makes the quote
-     *         binding rather than advisory. Refused while paused: the pause is
-     *         a mesh-wide kill switch, so a paused instance stops taking on
-     *         obligations as well as stopping verification.
-     * @param _param The job, whose `dstEid` selects the destination priced.
-     * @param _options Must be empty; no option type is supported.
-     * @return Fee in source-chain native wei, from the fee lib.
-     * @dev Payable only to satisfy `ILayerZeroDVN`; any value reverts, since
-     *      the fee is what this returns and there is no native-recovery path.
-     *      Redeclared for the reason given on `getFee`.
-     */
-    function assignJob(
-        AssignJobParam calldata _param,
-        bytes calldata _options
-    )
-        external payable
         override
         returns (uint256);
 

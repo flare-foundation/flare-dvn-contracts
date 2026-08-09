@@ -126,19 +126,6 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         }
     }
 
-    /// @inheritdoc IFdcDVNFeeLib
-    function getConfiguredDstEids()
-        external view
-        returns (uint32[] memory _dstEids)
-    {
-        uint256[] memory values = configuredDstEids.values();
-        _dstEids = new uint32[](values.length);
-        for (uint256 i = 0; i < values.length; i++) {
-            // Values only ever enter through setDstConfig's uint32 parameter.
-            _dstEids[i] = uint32(values[i]);
-        }
-    }
-
     /// @inheritdoc IIFdcDVNFeeLib
     function setPriceFeed(
         address _priceFeed
@@ -169,6 +156,19 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         onlyOwnerWithTimelock
     {
         _setRootRelayGas(_gasUnits, _callDataSize);
+    }
+
+    /// @inheritdoc IFdcDVNFeeLib
+    function getConfiguredDstEids()
+        external view
+        returns (uint32[] memory _dstEids)
+    {
+        uint256[] memory values = configuredDstEids.values();
+        _dstEids = new uint32[](values.length);
+        for (uint256 i = 0; i < values.length; i++) {
+            // Values only ever enter through setDstConfig's uint32 parameter.
+            _dstEids[i] = uint32(values[i]);
+        }
     }
 
     /// @inheritdoc IFdcDVNFeeLib
@@ -220,19 +220,6 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
             USD_SCALE * uint256(srcNativeUsd),
             Math.Rounding.Ceil
         );
-    }
-
-    function _rootRelayFee(
-        address _feed,
-        uint32 _dstEid
-    )
-        private view
-        returns (uint256)
-    {
-        (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
-            ILayerZeroPriceFeed(_feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
-        require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
-        return rootRelayFee;
     }
 
     /**
@@ -294,5 +281,18 @@ contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
         rootRelayGasUnits = _gasUnits;
         rootRelayCallDataSize = _callDataSize;
         emit RootRelayGasSet(_gasUnits, _callDataSize);
+    }
+
+    function _rootRelayFee(
+        address _feed,
+        uint32 _dstEid
+    )
+        private view
+        returns (uint256)
+    {
+        (uint256 rootRelayFee, uint128 rootRelayRatio, , ) =
+            ILayerZeroPriceFeed(_feed).estimateFeeByEid(_dstEid, rootRelayCallDataSize, rootRelayGasUnits);
+        require(rootRelayFee != 0 && rootRelayRatio != 0, InvalidGasQuote(_dstEid));
+        return rootRelayFee;
     }
 }
