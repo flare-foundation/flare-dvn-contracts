@@ -7,6 +7,9 @@ workflow:
 
 default:
   tags: [ flarenetwork ]
+  # Org default; jobs whose artifacts are worth keeping set their own.
+  artifacts:
+    expire_in: 3 days
 
 stages:
 - build
