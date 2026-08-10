@@ -1,10 +1,10 @@
-const fs = require("fs");
+import fs from "node:fs";
 
 const priorities = { High: 1, Medium: 2, Low: 3, Informational: 4, Optimization: 5 };
 
 const colors = { High: "31;1", Medium: "33;1", Low: "32;1", Informational: "34;1", Optimization: "36;1" };
 
-resultInfo = {
+const resultInfo = {
   "abiencoderv2-array": [
     "Storage abiencoderv2 array",
     "https://github.com/crytic/slither/wiki/Detector-Documentation#storage-abiencoderv2-array",

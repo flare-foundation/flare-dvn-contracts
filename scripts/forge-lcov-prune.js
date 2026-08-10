@@ -4,11 +4,7 @@
 // the vendored OpenZeppelin v4 copy under test/vendor all land in lcov.info and
 // dilute the figure. What stays is what we ship: contracts/ and the deployment
 // scripts, both of which have tests of their own.
-//
-// Adapted from flare-smart-accounts' scripts/forge-lcov-prune.js, which filters
-// three specific mock directories; this repo keeps every mock under test/, so
-// one prefix covers it.
-const fs = require("node:fs");
+import fs from "node:fs";
 
 const source = "lcov.info";
 const target = "lcov.info.pruned";
