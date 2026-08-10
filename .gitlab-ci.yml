@@ -255,23 +255,24 @@ test:
 ## STATIC ANALYSIS
 ##
 
-# Slither runs against the same pinned Foundry image as everything else: it
-# compiles through forge, and only this nightly understands solc 0.8.35's
-# `erc7201` builtin. The image is Alpine and runs as a non-root user, hence
-# the apk/pip preamble rather than flare-smart-accounts' apt-get one.
+# The one job not on the pinned upstream image: slither compiles through
+# forge, and the org image carries a forge that understands solc 0.8.35's
+# `erc7201` builtin along with the Node the parser needs.
 #
 # Findings are printed by severity and the job fails only on High impact
 # (`scripts/slither-parse.js` exits with the High count), so Medium and below
 # are advisory rather than a merge gate.
 slither:
   stage: test
-  image: !reference [ .partials, foundry-image ]
+  image: flarefoundation/foundry-custom:latest
   tags: [ flarenetwork-md ]
   timeout: 15 minutes
   needs: []
   before_script:
-  - apk add --no-cache nodejs python3 py3-pip
-  - pip3 install --break-system-packages --quiet slither-analyzer
+  - apt-get update -qq && apt-get install -y -qq python3-pip
+  # The distro Python is externally managed (PEP 668); slither is a CI tool,
+  # not a dependency of anything in the image.
+  - pip3 install --quiet --break-system-packages slither-analyzer
   - forge soldeer install
   - forge build
   script:
