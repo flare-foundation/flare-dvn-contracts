@@ -303,9 +303,42 @@ coverage:
   # without via_ir; forge coverage disables via_ir, so skip that file to keep
   # accurate (non-IR) coverage instrumentation for the unit suites.
   - forge coverage --skip FdcVerifierDVNUlnIntegration --report summary --report lcov
-  # Captures the "% Lines" value from the forge summary "Total" row.
-  coverage: '/^\| Total\s+\| (\d+\.\d+)%/'
+  # The pipeline's coverage figure comes from coverage-reports, which measures
+  # the pruned report; two jobs reporting it would make GitLab average them.
   artifacts:
     expire_in: 30 days
     paths:
     - lcov.info
+
+# Turns the raw lcov into something a reviewer sees: a Cobertura report, which
+# is what makes GitLab annotate changed lines in a merge request with whether
+# they are covered, plus a browsable HTML report. The pruning step is what
+# makes the figure mean anything - forge instruments the mocks and the vendored
+# OpenZeppelin copy too, and they are 15 of the 20 records.
+coverage-reports:
+  stage: test
+  image: node:24-alpine
+  timeout: 5 minutes
+  needs:
+  - job: coverage
+    artifacts: true
+  before_script:
+  - apk add --no-cache python3 py3-pip lcov
+  - pip3 install --break-system-packages --quiet lcov_cobertura
+  script:
+  - node scripts/forge-lcov-prune.js
+  - genhtml lcov.info.pruned --branch-coverage --output-dir coverage --ignore-errors inconsistent
+  - lcov_cobertura lcov.info.pruned --output coverage-cobertura.xml
+  - lcov --summary lcov.info.pruned --rc branch_coverage=1 --ignore-errors inconsistent
+  # Captures the "lines" percentage from the lcov summary.
+  coverage: '/  lines[\ .:]+\d+\.\d+%/'
+  artifacts:
+    expire_in: 30 days
+    paths:
+    - lcov.info.pruned
+    - coverage
+    - coverage-cobertura.xml
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage-cobertura.xml
