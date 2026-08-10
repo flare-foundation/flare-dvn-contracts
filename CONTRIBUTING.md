@@ -108,7 +108,8 @@ slither . --filter-paths "dependencies|node_modules|test"
 ```
 
 `.venv/` is gitignored. The filter drops vendored code and the test tree,
-which are not ours to fix.
+which are not ours to fix. CI installs the latest release, so upgrade
+before comparing findings — they differ between versions.
 
 CI runs the same command and pipes the JSON through
 `scripts/slither-parse.js`, which prints findings by severity and **fails
