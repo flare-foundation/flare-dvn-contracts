@@ -59,6 +59,8 @@ and failing tests. To show more information change the verbosity level with the
 
 - **Solidity** is linted with `solhint` and hand-formatted in the house style
   (see below). Prettier is **not** used for Solidity.
+- **Static analysis** runs `slither` over `contracts/`, in CI on every
+  pipeline and locally as described below.
 - **TypeScript** (the deployment helpers under `deployment/`) is linted with
   ESLint and formatted with Prettier, and type-checked with `tsc`.
 - **Spelling** across contracts, tests, deployment scripts, and docs is
@@ -91,6 +93,27 @@ pnpm spellcheck           # cspell; add legit new words to .vscode/cspell.json
 pnpm build:upgrade-info   # emit build-info for the validator
 pnpm validate-upgrade     # OpenZeppelin upgrade-safety check
 ```
+
+### Static analysis (slither)
+
+Slither compiles through `forge`, so run it with this repo's pinned Foundry
+toolchain. Install it into a virtualenv rather than globally:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install slither-analyzer
+
+slither . --filter-paths "dependencies|node_modules|test"
+```
+
+`.venv/` is gitignored. The filter drops vendored code and the test tree,
+which are not ours to fix.
+
+CI runs the same command and pipes the JSON through
+`scripts/slither-parse.js`, which prints findings by severity and **fails
+the job only on High impact** — Medium and below are advisory, so read them
+rather than assuming a green pipeline means a clean report.
 
 Warnings are acceptable; lint **errors** must be resolved before a merge
 request is accepted. Spelling is advisory — the CI `spellcheck` job surfaces

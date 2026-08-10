@@ -125,7 +125,9 @@
     "unpayable",
     "userdoc",
     "UUPS",
+    "venv",
     "viem",
+    "virtualenv",
     "wei"
   ]
 }
