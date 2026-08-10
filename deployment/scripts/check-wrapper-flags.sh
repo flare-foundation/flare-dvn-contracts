@@ -26,6 +26,8 @@ check "deploy-dvn.sh passes --slow" '^[[:space:]]*--slow[[:space:]]*\\?[[:space:
 # --resume replays the signed queue without re-simulating run(): none of the
 # script's checks re-run and the address recorder gets nothing, after
 # transactions may already have landed.
+# Patterns are grepped against the wrapper's source, so $arg stays literal.
+# shellcheck disable=SC2016
 check "deploy-dvn.sh rejects --resume" '"\$arg"[[:space:]]*==[[:space:]]*--resume\*'
 check "the --resume rejection exits nonzero" 'exit 2'
 

@@ -109,6 +109,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // InvalidProof() only fires if a Relay returns false without
         // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(_proof.data));
+        // Destination is `relay`, set once at initialization with no setter.
+        // slither-disable-next-line arbitrary-send-eth
         require(
             relay.verify{value: relayFee}(
                 FDC_PROTOCOL_ID,

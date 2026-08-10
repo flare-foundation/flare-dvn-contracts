@@ -3,11 +3,11 @@
   "plugins": [],
   "rules": {
     "avoid-call-value": "error",
-    "avoid-low-level-calls": "warn",
+    "avoid-low-level-calls": "error",
     "avoid-sha3": "error",
     "avoid-suicide": "error",
     "avoid-throw": "error",
-    "avoid-tx-origin": "off",
+    "avoid-tx-origin": "warn",
     "check-send-result": "error",
     "compiler-version": ["off", "0.8.20"],
     "const-name-snakecase": "error",

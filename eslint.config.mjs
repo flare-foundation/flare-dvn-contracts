@@ -10,4 +10,12 @@ const gitignorePath = path.resolve(
   ".gitignore",
 );
 
-export default [includeIgnoreFile(gitignorePath), ...defaultConfig, prettier];
+export default [
+  includeIgnoreFile(gitignorePath),
+  ...defaultConfig,
+  // CI helpers, outside tsconfig's deployment-only project. The shared config
+  // type-checks whatever it lints, so an editor linting these reports a
+  // parsing error rather than any rule.
+  { ignores: ["scripts/*.js"] },
+  prettier,
+];

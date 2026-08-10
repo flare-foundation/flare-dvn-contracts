@@ -46,6 +46,7 @@ RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
 # Load env
 if [[ -f .env ]]; then
   set -a
+  # shellcheck disable=SC1091
   source .env
   set +a
 fi

@@ -23,6 +23,10 @@ pnpm-debug.log
 .env.*
 !.env.template
 
+# slither, installed into a local virtualenv (see CONTRIBUTING.md)
+.venv/
+slither.json
+
 # misc
 .DS_Store
 
