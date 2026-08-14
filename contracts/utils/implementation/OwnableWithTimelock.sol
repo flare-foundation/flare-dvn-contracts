@@ -8,16 +8,16 @@ import {IOwnableWithTimelock} from "../../userInterfaces/IOwnableWithTimelock.so
  * @title OwnableWithTimelock
  * @notice Ownable extension that timelocks selected owner calls using a dedicated storage slot.
  * @dev Upgradeable: built on `OwnableUpgradeable`; the concrete contract calls
- *      `__Ownable_init` from its `initialize`. Ownership transfer is one step - atomic and
- *      immediate, unrecoverable if the target is wrong - by decision; the deploy pre-flight's
- *      owner checks are the guard. Its own state lives at a fixed ERC-7201 slot, independent
+ *      `__Ownable_init` from its `initialize`. Ownership transfer is one-step, atomic, and
+ *      immediate; callers must validate the nonzero target because an incorrect target cannot be
+ *      recovered by this contract. Its own state lives at a fixed ERC-7201 slot, independent
  *      of the inherited namespaced storage.
  *
  *      Queued calls are keyed by calldata hash alone: they carry no proposer and are not
  *      cleared by `transferOwnership`, so a call queued by a previous owner stays executable
  *      under the new owner - anyone can execute that exact operation, carrying its original
- *      owner authorization. Cancel every outstanding queued call before transferring; the
- *      operator runbook carries the checklist.
+ *      owner authorization. Cancel every outstanding queued call before transferring
+ *      ownership.
  */
 abstract contract OwnableWithTimelock is OwnableUpgradeable, IOwnableWithTimelock {
 
