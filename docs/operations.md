@@ -105,7 +105,7 @@ these are off-chain obligations, not alerts the contracts can raise:
 
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
-| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
+| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, both send-side entry points (`getFee`, `assignJob`), and the `needsVerification` probe | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
 | `removeSrcConfigs` | owner | stops **new** votes from that source | none |

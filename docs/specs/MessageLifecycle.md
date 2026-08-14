@@ -362,11 +362,12 @@ config does not include — this one, if the OApp has reconfigured it out —
 survives the commit. That is why re-submission decisions read the **live vote**
 (`needsVerification`) rather than assuming a packet stays marked as done. Note
 `needsVerification` is *only* that live-vote probe: before buying a proof the
-worker must separately
-check pause state, source configuration, Relay/root availability, and whether
-the Endpoint lifecycle still makes a vote useful — it returns `true` after a
-commit that consumed this DVN's vote, and after execution, neither of which
-means the packet still needs anything.
+worker must separately check source configuration, Relay/root availability,
+and whether the Endpoint lifecycle still makes a vote useful — it returns
+`true` after a commit that consumed this DVN's vote, and after execution,
+neither of which means the packet still needs anything. Pause state is the
+one thing it does enforce: while paused it reverts, though a pause landing
+after a successful probe still reverts the later `verifyPacket`.
 
 `EndpointV2`/`MessagingChannel` recovery functions (all
 `_assertAuthorized(_oapp)` — **only the OApp or its delegate**, never the DVN):
