@@ -27,6 +27,7 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  *      immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
  *      rotate affected OApps' receive config (AGENTS.md).
+ * @custom:security-contact security@flare.network
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
