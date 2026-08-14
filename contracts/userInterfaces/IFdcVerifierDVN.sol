@@ -45,6 +45,11 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param sender Source OApp (packet sender).
      * @param nonce Per-pathway packet nonce.
      * @param payloadHash `keccak256(guid + message)` handed to `ReceiveUln302`.
+     * @param provenConfirmations The proven confirmation count forwarded to
+     *        `ReceiveUln302` — each verification's strength. On its own it
+     *        does not say whether the vote was initial or replaced a live
+     *        one: that depends on prior ULN state, which a commit may have
+     *        cleared in between.
      */
     event Verified(
         bytes32 indexed packetKey,
@@ -54,7 +59,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         uint32 dstEid,
         bytes32 sender,
         uint64 nonce,
-        bytes32 payloadHash
+        bytes32 payloadHash,
+        uint64 provenConfirmations
     );
 
     /**
@@ -110,7 +116,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param feeLib The new fee lib; never zero.
      */
     event FeeLibSet(
-        address feeLib
+        address indexed feeLib
     );
 
     /**
@@ -119,7 +125,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @param receiveUln302 The new receive library; never zero.
      */
     event ReceiveUln302Set(
-        address receiveUln302
+        address indexed receiveUln302
     );
 
     /**

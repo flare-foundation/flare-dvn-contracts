@@ -70,7 +70,8 @@ contract FdcVerifierDVNTest is Test {
         uint32 dstEid,
         bytes32 sender,
         uint64 nonce,
-        bytes32 payloadHash
+        bytes32 payloadHash,
+        uint64 provenConfirmations
     );
 
     function setUp() public {
@@ -1305,7 +1306,8 @@ contract FdcVerifierDVNTest is Test {
             LOCAL_EID,
             SENDER,
             NONCE,
-            _defaultPayloadHash()
+            _defaultPayloadHash(),
+            uint64(REQ_CONFS)
         );
 
         dvn.verifyPacket(proof);
@@ -1461,6 +1463,19 @@ contract FdcVerifierDVNTest is Test {
             REQ_CONFS + 10
         );
 
+        // The event carries the proven value, not merely the configured floor.
+        vm.expectEmit(true, true, true, true);
+        emit Verified(
+            _defaultKey(),
+            VOTING_ROUND,
+            RECEIVER,
+            SRC_EID,
+            LOCAL_EID,
+            SENDER,
+            NONCE,
+            _defaultPayloadHash(),
+            uint64(REQ_CONFS) + 10
+        );
         dvn.verifyPacket(proof);
 
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS) + 10, "proven confirmations not forwarded");
@@ -1474,6 +1489,20 @@ contract FdcVerifierDVNTest is Test {
             FDC_SOURCE_ID,
             SRC_ENDPOINT,
             REQ_CONFS + 3
+        );
+        // The strengthening re-verification emits the proven count too, so
+        // the two events differ only in that field.
+        vm.expectEmit(true, true, true, true);
+        emit Verified(
+            _defaultKey(),
+            VOTING_ROUND,
+            RECEIVER,
+            SRC_EID,
+            LOCAL_EID,
+            SENDER,
+            NONCE,
+            _defaultPayloadHash(),
+            uint64(REQ_CONFS) + 3
         );
         dvn.verifyPacket(stronger);
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS) + 3, "vote not upgraded");
@@ -1990,7 +2019,8 @@ contract FdcVerifierDVNTest is Test {
             LOCAL_EID,
             _sender,
             _nonce,
-            payloadHash
+            payloadHash,
+            uint64(REQ_CONFS)
         );
 
         dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
