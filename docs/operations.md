@@ -82,7 +82,9 @@ these are off-chain obligations, not alerts the contracts can raise:
   by design and never pass through the queue at all.
 - **Queued timelocked calls.** Keep an authoritative off-chain index
   reconstructed from `CallTimelocked`, `TimelockedCallCanceled` and
-  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer.
+  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer,
+  and `CallTimelocked` is an upsert: re-queuing identical calldata resets
+  the ETA, so the latest event per call hash determines its live state.
 - **`OwnershipTransferred`.** Governance transfer is one atomic step, so
   treat this as a P0 alert rather than something with a review window.
 - **Pause-role membership**, since grants and revocations are timelocked
@@ -209,6 +211,12 @@ source drops the whole batch — re-queue the rest.
 
 A failed execution attempt restores the deleted queue entry, so a stale
 entry stays live until explicitly cancelled.
+
+Re-queuing identical calldata does not error: the queue is an upsert keyed
+by calldata hash, so the pending ETA resets — a matured call's included.
+Only the owner queues, and no normal workflow queues the same call twice
+before the first executes, so treat an unexplained re-queue of a pending
+call as an incident rather than noise.
 
 The same hygiene applies outside incidents: cancel outstanding queued
 calls before governance is transferred, and cancel a superseded
