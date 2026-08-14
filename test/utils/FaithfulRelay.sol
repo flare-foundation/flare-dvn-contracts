@@ -6,15 +6,15 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
 /**
  * @title FaithfulRelay
  * @notice Stand-in for the Flare `Relay` that performs the work the production
- *         contract performs and nothing else: the exemption-aware fee check,
- *         the commutative Merkle walk against a stored root, forwarding the
- *         effective fee, and refunding any excess. Gas measurements use this
- *         rather than `MockRelay`, whose bookkeeping writes cost more than the
- *         whole real call and swamp the number being measured.
- * @dev The fee collector defaults to this contract, so the transfer hits a
- *      warm account where production hits a cold one — the only known gap, worth
- *      about 2,500 gas. Like `MockRelay` it does not inherit `IRelay`; consumers
- *      dispatch by selector.
+ *         contract performs and nothing else: the exemption-aware fee check
+ *         and the commutative Merkle walk against a stored root. Gas
+ *         measurements use this rather than `MockRelay`, whose bookkeeping
+ *         writes cost more than the whole real call and swamp the number
+ *         being measured.
+ * @dev The fee transfer and refund branches exist but are never taken here:
+ *      `verifyPacket` sends no value, so nothing is forwarded or returned.
+ *      Like `MockRelay` it does not inherit `IRelay`; consumers dispatch by
+ *      selector.
  */
 contract FaithfulRelay {
     using MerkleProof for bytes32[];

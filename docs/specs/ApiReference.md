@@ -17,7 +17,7 @@ in `contracts/userInterfaces/`:
 
 | Interface | Covers |
 |---|---|
-| [`IFdcVerifierDVN`](../../contracts/userInterfaces/IFdcVerifierDVN.sol) | the DVN: `getFee`, `assignJob`, `verifyPacket`, `needsVerification`, the source-config surface, `effectiveRelayFee`, and the errors those paths raise directly |
+| [`IFdcVerifierDVN`](../../contracts/userInterfaces/IFdcVerifierDVN.sol) | the DVN: `getFee`, `assignJob`, `verifyPacket`, `needsVerification`, the source-config surface, and the errors those paths raise directly |
 | [`IFdcDVNFeeLib`](../../contracts/userInterfaces/IFdcDVNFeeLib.sol) | pricing: `getFee`, `DstConfig`, the gas and calldata inputs, `getConfiguredDstEids`, and the fail-closed errors |
 | [`IOwnableWithTimelock`](../../contracts/userInterfaces/IOwnableWithTimelock.sol) | governance: queueing, executing and cancelling timelocked calls; the timelock getter |
 | [`IPausableWithRoles`](../../contracts/userInterfaces/IPausableWithRoles.sol) | the circuit breaker: pause and unpause, role membership and role administration |

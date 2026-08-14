@@ -11,8 +11,8 @@ data providers, checked against a threshold — not the network validator set); 
 non-Flare `Relay` mirror keeps that authenticity (permissionless relaying,
 signature-authenticated roots) but adds a liveness dependency, trust in its
 initialization, and trust in its per-chain UUPS upgrade owner (not a
-ProxyAdmin - the intended Relay authorizes upgrades with a plain owner check),
-and our own UUPS upgrades add governance
+ProxyAdmin - the intended Relay authorizes upgrades through its own owner
+timelock), and our own UUPS upgrades add governance
 to the trust model (see Trust model). Flare-family chains can themselves be
 LayerZero endpoints.
 
@@ -131,10 +131,12 @@ exemptions are two, not one: the canonical-signer check (nothing derived from a
 development key is ever published, so local runs take any signer) and the
 address pin, which `_effectiveDvnPin` forces inactive so local always
 rehearses. A local run is therefore not a full production rehearsal. It also
-rejects a Relay predating the `feeExemptAddress` getter, which every
-`verifyPacket` reads: without the check that stack deploys clean and then
-cannot verify anything while it keeps selling jobs. The pre-flight also warns
-on a zero timelock or empty pause-role sets, all before anything is deployed. A
+rejects a Relay predating the `feeExemptAddress` getter: a mirror has to be
+able to exempt this DVN, and without the getter the deployment cannot prove
+or enforce that invariant — the stack would rest on the legacy Relay's fee
+happening to be zero. The
+pre-flight also warns on a zero timelock or empty pause-role sets, all before
+anything is deployed. A
 rerun after an interrupted broadcast deploys a fresh fee lib and abandons the
 earlier attempt's, so recovery carries no adoption machinery at all; only the
 DVN's address is single-use. Rerun only after a confirmed pre-DVN failure:
@@ -378,12 +380,12 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
-1. Reads the Relay's fee exemption for this DVN and, when non-exempt, its
-   configured FDC fee; `effectiveRelayFee` returns zero for an exempt DVN and
-   `protocolFeeInWei` otherwise. `verifyPacket` requires `msg.value` to cover
-   that effective fee and forwards exactly it to `relay.verify`. This verifier
-   version requires the updated Relay's `feeExemptAddress` getter; it does not
-   support a legacy Relay without that getter.
+1. Calls `relay.verify` with **no value**. `verifyPacket` is non-payable and
+   computes no fee: every supported deployment charges this DVN nothing for
+   protocol 200 — a mirror because it exempts this DVN, a home Relay because
+   its fee is zero by construction and cannot be set. Where that does not
+   hold the Relay rejects the call, so verification fails closed rather than
+   paying. See [deployment](docs/deployment.md) for the check that enforces it.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Authenticity follows the configured Relay: native Flare
    consensus, or the mirror trust described in the trust model.
@@ -402,13 +404,12 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
    emitter.
 7. Requires the submission to create or **strengthen** this DVN's live ULN vote
    (no-downgrade guard; a redundant submission reverts with `AlreadyVerified`
-   atomically, rolling the Relay fee back with it — the gas is still spent),
-   then calls `ReceiveUln302.verify(packetHeader, payloadHash,
-   provenConfirmations)` — the proof's proven value, not the config floor.
-8. Refunds any `msg.value` above the effective Relay fee to the original caller
-   as the final external action. A failed refund reverts the Relay payment and
-   ULN vote atomically. Because the DVN forwards the exact fee, it needs no
-   payable `receive` or `fallback` for Relay refunds.
+   atomically — the gas is still spent), then calls
+   `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
+   the proof's proven value, not the config floor.
+
+The DVN moves no value at any point and needs no payable `receive` or
+`fallback`.
 
 ### Send side
 
@@ -670,7 +671,8 @@ namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 ### Incident response
 
 `pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
-before any Relay fee is spent, and new `assignJob` sales, without waiting for
+before any destination gas is spent, and new `assignJob` sales, without
+waiting for
 the timelock. It does not revoke votes already written to `ReceiveUln302`, and
 it does not cancel or refund jobs already sold - those stay paid obligations.
 **Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
@@ -761,14 +763,15 @@ window all correct; a wrong genesis policy is not self-correcting through
 ordinary relay) and **liveness** (roots and policy updates must keep arriving).
 A Flare-family chain that is not the mesh's FDC home also runs a mirror.
 
-Under the intended Relay, **both modes are UUPS proxies whose upgrade is
-authorized by a plain owner check with no Relay-enforced delay**, so each
-deployment's per-chain owner can replace `verify` and therefore forge or reject
-proofs — the strongest role in the model, and separate from the Relay's Safe
-governance, which reaches protocol fees and the collector on mirrors and fee
-exemptions in both modes, but cannot upgrade or install a root. Check that
-owner per chain before onboarding. `docs/specs/TrustModel.md` is the canonical
-treatment.
+Under the intended Relay, **both modes are UUPS proxies whose upgrade goes
+through the Relay's own owner timelock** — the same `OwnableWithTimelock`
+this repo uses — so each deployment's per-chain owner (a multisig) can
+replace `verify` and therefore forge or reject proofs, the strongest role
+in the model. The delay makes a queued upgrade visible rather than
+preventing it. That same owner also governs protocol fees, the collector
+and fee exemptions, on mirrors only — home mode rejects all three. Check
+that owner per chain before onboarding. `docs/specs/TrustModel.md` is the
+canonical treatment.
 
 An OApp whose *effective* receive config admits a valid quorum using this
 DVN's vote and no independent DVN's - as the only required DVN with no
@@ -840,7 +843,7 @@ Four facts govern duplicates:
 1. `verifyPacket` guards on the DVN's **live** `ReceiveUln302` vote
    (`hashLookup[headerHash][payloadHash][dvn]`): a submission must create or
    strengthen it. A redundant or weaker submission reverts (`AlreadyVerified`)
-   atomically — Relay fee included — so an active vote can never be downgraded.
+   atomically, so an active vote can never be downgraded.
 2. A successful `commitVerification` deletes votes for the DVNs in the
    effective receive-ULN config used for that commit. Normally that includes
    this DVN, clearing its live-vote guard so re-verification becomes possible
