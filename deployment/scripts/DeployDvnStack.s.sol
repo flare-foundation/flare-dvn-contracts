@@ -15,6 +15,7 @@ import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
 import {IRelayFeeExemption} from "../../contracts/dvn/interface/IRelayFeeExemption.sol";
+import {IRelayPredecessor} from "../../contracts/dvn/interface/IRelayPredecessor.sol";
 import {ICreate3Factory} from "./ICreate3Factory.sol";
 import {Create3FactoryCode} from "./Create3FactoryCode.sol";
 
@@ -86,6 +87,10 @@ contract DeployDvnStack is Script {
     // than only computed, so a change to the salt or the deployer is caught
     // too.
     address internal constant CREATE3_FACTORY = 0xFe40aB0937f12986532049d9B643c6E5be7A66F4;
+
+    // Independent copy of FdcVerifierDVN.FDC_PROTOCOL_ID, for the fee check
+    // against the configured Relay.
+    uint256 internal constant FDC_PROTOCOL_ID = 200;
 
     // The runtime the frozen creation code leaves behind, checked on reuse as
     // well as after deployment: the CREATE2 pin only proves where the factory
@@ -173,9 +178,10 @@ contract DeployDvnStack is Script {
     {
         _setDeploymentMode();
         _validateGovernanceConfig(_config, _deployer);
-        _checkRelayFeeExemption(vm.parseJsonAddress(_config, ".relay"));
         _resolveCreate3();
         _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(_configuredDvnPin()));
+        // After _resolveCreate3: the check needs the predicted DVN address.
+        _checkRelayChargesUsNothing(vm.parseJsonAddress(_config, ".relay"), _deployer);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -528,18 +534,65 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // Every verifyPacket reads the Relay's fee exemption for this DVN, so a
-    // Relay predating that getter leaves the stack unable to verify anything
-    // while it keeps selling jobs. Calling a function a contract does not have
-    // reverts on the empty response, which this turns into an abort before the
-    // stack exists.
-    function _checkRelayFeeExemption(
-        address _relay
+    // verifyPacket sends no value, so every Relay that can serve a round this
+    // DVN verifies must charge it zero. Which mechanism delivers that depends
+    // on the Relay's role: a mirror must exempt the DVN's own (predicted)
+    // address, a home Relay's fee is structurally zero but is asserted anyway,
+    // together with every predecessor's - the delegation branch honors no
+    // exemption. A mirror predating feeExemptAddress cannot prove the
+    // invariant and is rejected; a home Relay predating oldRelay is treated
+    // as the end of the chain (see _predecessorOf).
+    function _checkRelayChargesUsNothing(
+        address _relay,
+        address _deployer
     )
         internal view
     {
-        // The queried account is irrelevant: only that the getter answers.
-        IRelayFeeExemption(_relay).feeExemptAddress(address(0));
+        bool isHome = IRelay(_relay).signingPolicySetter() != address(0);
+        if (isHome) {
+            // Walk the predecessor chain: each hop serves some rounds and
+            // charges its posted fee with no exemption. Bounded far above any
+            // real chain so a cycle cannot hang the run.
+            address current = _relay;
+            for (uint256 depth = 0; depth < 10 && current != address(0); depth++) {
+                require(
+                    IRelay(current).protocolFeeInWei(FDC_PROTOCOL_ID) == 0,
+                    "Relay (or a predecessor) posts a nonzero FDC fee: verifyPacket sends no value"
+                );
+                current = _predecessorOf(current);
+            }
+            // The bound only limits the walk; the chain itself must end, or
+            // hops past it would go unchecked.
+            require(current == address(0), "Relay predecessor chain too deep or cyclic");
+        } else {
+            require(
+                _predecessorOf(_relay) == address(0),
+                "mirror Relay carries a predecessor: unsupported topology"
+            );
+            address predictedDvn = create3.computeAddress(_deployer, _dvnSalt());
+            require(
+                IRelayFeeExemption(_relay).feeExemptAddress(predictedDvn),
+                "mirror Relay does not fee-exempt this DVN's address: seed the exemption first"
+            );
+        }
+    }
+
+    // Old Relay versions lack the getter; treat that as no predecessor, since
+    // the getter and the delegation branch shipped together. This rests on
+    // provenance, not interface: a getter-less Relay is assumed to be an
+    // approved legacy deployment whose code has no delegation at all, which
+    // the onboarding checklist validates (docs/deployment.md).
+    function _predecessorOf(
+        address _relay
+    )
+        internal view
+        returns (address)
+    {
+        try IRelayPredecessor(_relay).oldRelay() returns (address predecessor) {
+            return predecessor;
+        } catch {
+            return address(0);
+        }
     }
 
     // Whether the fee lib can quote anything. The JSON is authoritative:

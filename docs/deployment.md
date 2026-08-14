@@ -91,10 +91,19 @@ All of these abort before anything is deployed:
   but must be *declared* with `"keepDeployerAsOwner": true`, which then
   warns instead — and itself rejects an `owner` naming anyone else, since
   the handover would happen regardless and the flag would be a lie.
-- **A Relay predating the `feeExemptAddress` getter.** A mirror has to be
-  able to exempt this DVN, and a Relay without the getter cannot express
-  that, so the deployment cannot prove or enforce the invariant it rests
-  on. A zero-fee legacy Relay would still verify — until its fee changed.
+- **A Relay that could charge this DVN.** `verifyPacket` sends no value,
+  so the pre-flight enforces the zero-charge invariant role-aware: on a
+  mirror, the DVN's **predicted** address must already be fee-exempt and
+  the Relay must carry no predecessor; on a home Relay, `protocolFeeInWei`
+  for the FDC protocol must be zero on the Relay **and on every
+  predecessor** reachable through `oldRelay`, since the delegation branch
+  honors no exemption. A mirror predating `feeExemptAddress` cannot prove
+  the invariant and is rejected; a home Relay without `oldRelay` is treated
+  as the end of the chain, which rests on approved legacy provenance — a
+  getter-less Relay is assumed to have no delegation at all. The same
+  checks run again in
+  `verify-deployment.ts` against the address that actually landed, before
+  the deployment is recorded.
 - **An `fdcHomeEid` contradicting the local Relay's role**, checked
   against `signingPolicySetter`: set on the chain whose voter set signs
   roots, zero on a mirror.

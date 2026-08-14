@@ -131,10 +131,14 @@ exemptions are two, not one: the canonical-signer check (nothing derived from a
 development key is ever published, so local runs take any signer) and the
 address pin, which `_effectiveDvnPin` forces inactive so local always
 rehearses. A local run is therefore not a full production rehearsal. It also
-rejects a Relay predating the `feeExemptAddress` getter: a mirror has to be
-able to exempt this DVN, and without the getter the deployment cannot prove
-or enforce that invariant — the stack would rest on the legacy Relay's fee
-happening to be zero. The
+enforces the zero-charge invariant role-aware, against the predicted DVN
+address: a mirror must already fee-exempt it and carry no predecessor, a
+home Relay (and every predecessor reachable through `oldRelay`) must post a
+zero FDC fee. A mirror predating `feeExemptAddress` is rejected as unable to
+prove the invariant; a home Relay without `oldRelay` is treated as the end
+of the chain on approved legacy provenance. Post-broadcast,
+`verify-deployment.ts` rechecks the
+same invariant against the address that landed. The
 pre-flight also warns on a zero timelock or empty pause-role sets, all before
 anything is deployed. A
 rerun after an interrupted broadcast deploys a fresh fee lib and abandons the

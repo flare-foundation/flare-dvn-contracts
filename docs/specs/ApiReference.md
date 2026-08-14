@@ -26,14 +26,16 @@ in `contracts/userInterfaces/`:
 ## Governance-only interfaces
 
 `contracts/dvn/interface/` holds the surfaces only the owner or the
-contracts themselves use — initialization, setters, and one supplemental
-ABI:
+contracts themselves use — initialization, setters, and two supplemental
+Relay ABIs (`IRelayFeeExemption`, `IRelayPredecessor`) for getters not yet
+in the pinned `flare-periphery` `IRelay`:
 
 | Interface | Covers |
 |---|---|
 | [`IIFdcVerifierDVN`](../../contracts/dvn/interface/IIFdcVerifierDVN.sol) | `initialize`, source-config and message-library administration, `setFeeLib`, `setReceiveUln302`, `withdrawFee` |
 | [`IIFdcDVNFeeLib`](../../contracts/dvn/interface/IIFdcDVNFeeLib.sol) | `initialize` and the pricing setters |
 | [`IRelayFeeExemption`](../../contracts/dvn/interface/IRelayFeeExemption.sol) | a foreign ABI: the Relay's fee-exemption getter, declared here only because the pinned `flare-periphery` `IRelay` predates it |
+| [`IRelayPredecessor`](../../contracts/dvn/interface/IRelayPredecessor.sol) | a foreign ABI: the Relay's `oldRelay` getter, used by the deploy pre-flight to walk the predecessor chain |
 
 ## Which functions wait out the timelock
 
