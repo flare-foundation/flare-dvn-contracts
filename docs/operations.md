@@ -62,10 +62,17 @@ these are off-chain obligations, not alerts the contracts can raise:
 - **This DVN's fee exemption on every mirror**. The `Relay`'s governance
   cannot forge a verification, but revoking the exemption breaks the
   invariant this DVN is deployed under, and stops verification outright on
-  any mirror whose protocol-200 fee is nonzero: `verifyPacket` sends no
-  value and cannot pay one. A zero-fee mirror survives the revocation, but
-  only until someone raises the fee. Alert on either change rather than
-  discovering it through a failing `verifyPacket`.
+  any mirror whose protocol-200 fee is nonzero. The exemption is evaluated
+  before either fee mode, and without it both fail closed: in native mode
+  `verifyPacket` sends no value and cannot pay; in `feeToken` mode the
+  Relay pulls the fee via `safeTransferFrom`, which fails on the DVN's
+  absent allowance. Recovery is restoring the exemption on the Relay;
+  paying the fee is not a supported workaround — the DVN cannot attach
+  value, and adding fee handling would require a separately audited
+  upgrade. A zero-fee mirror survives the revocation, but only
+  until someone raises the fee. Alert on the exemption, the fee, and
+  `feeToken` rather than discovering a change through a failing
+  `verifyPacket`.
 - **The `Relay`'s own timelock queue**: `CallTimelocked`,
   `TimelockedCallExecuted`, `TimelockedCallCanceled` and
   `TimelockDurationSet`, plus its owner. A queued `Relay` upgrade is
@@ -258,21 +265,34 @@ removing a library**, or temporarily re-add it — which also restores its
 
 A `Relay` cutover — a new deployment whose `oldRelay` points at the current
 one — moves `startingVotingRoundIdForInitialRewardEpochId` forward. Rounds
-below that boundary are served by the old Relay, which charges **its** fee
-schedule and honors no exemption on that path.
+below that boundary are served by the old Relay, with no native value
+forwarded by the successor. The upcoming replacement creates the only
+additional boundary currently planned — the first transition on the home
+chain; subsequent changes, on every chain, are planned as in-place
+upgrades, which create no new `oldRelay` link and move no boundary.
 
 `verifyPacket` sends no value, so there is nothing to misprice or refund.
-The requirement reduces to one line: **every Relay that can serve a round we
-verify must charge this DVN zero**, and the delegation branch means that
-includes predecessors, at every boundary rather than only the nearest.
+Payment safety rests on that zero-value call, and on the delegated path the
+updated Relay additionally forwards no value itself — no fee reads are
+needed or performed. The updated Relay's code enforces only its immediate
+link (a predecessor must be home mode, and a mirror cannot carry one); the
+chain's full shape — at most three Relays, every hop home mode — is the
+reviewed deployment history and rollout policy, validated once at Relay
+migration review, not re-derived on every DVN deployment. Authenticity
+still rests entirely on predecessor code provenance, as the trust model
+records.
 
-Two conditions do most of the work. A Relay **upgrade** does not move the
-boundary — only a fresh deployment with `oldRelay` set does, so an in-place
-UUPS upgrade is not a cutover. And a home Relay's fee is permanently zero by
-construction, so home chains satisfy this at every hop without an exemption.
+Two conditions do most of the work. A compatible planned Relay **upgrade**
+does not move the boundary — only a fresh deployment with `oldRelay` set
+does — though a UUPS upgrade could in principle change any of this
+behavior, which is the upgrade-owner trust the trust model already
+records. And a home Relay's fee is zero by construction under the
+supported implementation, so home chains satisfy this at every hop without
+an exemption.
 
 That leaves mirrors, where the fee may be nonzero and our exemption is what
-makes verification free. A mirror never delegates — the Relay forbids it
+makes verification free. A supported mirror never delegates — the updated
+Relay's code forbids it
 from carrying an `oldRelay` — so a mirror is only ever the local check.
 Before replacing one, confirm the replacement keeps that shape and seeds
 this DVN's exemption; a replacement without it is dark from block one the

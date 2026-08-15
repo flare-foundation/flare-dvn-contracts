@@ -11,21 +11,12 @@ import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
-import {ICreate3Factory} from "../deployment/scripts/ICreate3Factory.sol";
+import {ICreate3Factory} from "../deployment/interface/ICreate3Factory.sol";
 
-/// @dev A home Relay predating `oldRelay`: role and fee getters answer, the
-///      predecessor getter reverts on the empty response.
-contract LegacyHomeRelay {
+/// @dev A home Relay exposing only its role: the pre-flight must need
+///      nothing else from it.
+contract HomeRoleOnlyRelay {
     address public signingPolicySetter = address(0x5165);
-
-    function protocolFeeInWei(
-        uint256
-    )
-        external pure
-        returns (uint256)
-    {
-        return 0;
-    }
 }
 
 /// @dev A Relay predating the fee-exemption getter: everything the deploy
@@ -601,12 +592,24 @@ contract DeployDvnStackTest is Test {
         assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
     }
 
+    function testAHomeRelayNeedsOnlyItsRoleGetter() public {
+        // The pre-flight asks a home Relay for nothing but its role: a
+        // contract exposing only signingPolicySetter deploys, proving no
+        // fee or predecessor getter is queried.
+        _placeKeylessCreate2Deployer();
+        vm.warp(1_000_000);
+        HomeRoleOnlyRelay relay = new HomeRoleOnlyRelay();
+
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
+    }
+
     function testAMirrorWithoutTheFeeExemptionGetterAbortsTheRun() public {
         // A legacy mirror cannot express the exemption at all, so the
         // pre-flight cannot prove the zero-charge invariant: the exemption
         // read reverts on the empty response and the run must not reach a
-        // deployment. (Its missing oldRelay getter reads as "no predecessor"
-        // first, so the exemption check is what fires.)
+        // deployment.
         _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         LegacyRelay relay = new LegacyRelay();
@@ -619,19 +622,6 @@ contract DeployDvnStackTest is Test {
         vm.expectRevert();
         harness.runWith(json, address(harness));
         assertEq(address(harness.getDeployedDvn()), address(0), "the DVN was deployed anyway");
-    }
-
-    function testALegacyHomeRelayWithoutTheOldRelayGetterDeploys() public {
-        // The approved legacy shape: a zero-fee home Relay predating the
-        // predecessor getter. Its revert reads as the end of the chain, so
-        // the walk terminates and the run completes.
-        _placeKeylessCreate2Deployer();
-        vm.warp(1_000_000);
-        LegacyHomeRelay relay = new LegacyHomeRelay();
-
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-
-        assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
     }
 
     function testAnExemptMirrorWithANonzeroPostedFeeDeploys() public {
@@ -650,19 +640,6 @@ contract DeployDvnStackTest is Test {
         harness.runWith(json, address(harness));
 
         assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
-    }
-
-    function testACyclicPredecessorChainAbortsTheRun() public {
-        // Two Relays naming each other never reach address(0), so the walk's
-        // bound triggers the termination check instead of passing hops it
-        // never visited.
-        MockRelay relay = _relayForStack();
-        MockRelay other = new MockRelay();
-        other.setPredecessor(relay, 1);
-        relay.setPredecessor(other, 1);
-
-        vm.expectRevert(bytes("Relay predecessor chain too deep or cyclic"));
-        harness.runWith(_fullConfig(address(relay)), address(harness));
     }
 
     function testWithoutTheKeylessDeployerTheRunAborts() public {
@@ -1057,61 +1034,6 @@ contract DeployDvnStackTest is Test {
         harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
-    }
-
-    function testMirrorWithPredecessorReverts() public {
-        // Only a home Relay may carry an oldRelay; a mirror with one is an
-        // unsupported topology whatever the fees say, because the delegation
-        // branch honors no exemption.
-        MockRelay relay = _relayForStack();
-        relay.setSigningPolicySetter(address(0));
-        relay.setFeeExempt(harness.predictedDvn(address(harness)), true);
-        relay.setPredecessor(new MockRelay(), 1);
-        string memory json = vm.replace(
-            _fullConfig(address(relay)),
-            "\"localEid\":40294",
-            "\"localEid\":40161"
-        );
-
-        vm.expectRevert(bytes("mirror Relay carries a predecessor: unsupported topology"));
-        harness.runWith(json, address(harness));
-    }
-
-    function testHomeRelayWithNonzeroFeeReverts() public {
-        // Cannot happen on a real home Relay, which rejects fee configs; the
-        // pre-flight still asserts it rather than assuming provenance.
-        MockRelay relay = _relayForStack();
-        relay.setFee(200, 1 ether);
-
-        vm.expectRevert(
-            bytes("Relay (or a predecessor) posts a nonzero FDC fee: verifyPacket sends no value")
-        );
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-    }
-
-    function testHomeRelayWithFeeChargingPredecessorReverts() public {
-        // Every predecessor serves some rounds at its own posted fee with no
-        // exemption, so each hop of the chain must also charge zero.
-        MockRelay relay = _relayForStack();
-        MockRelay predecessor = new MockRelay();
-        predecessor.setFee(200, 1 ether);
-        relay.setPredecessor(predecessor, 1);
-
-        vm.expectRevert(
-            bytes("Relay (or a predecessor) posts a nonzero FDC fee: verifyPacket sends no value")
-        );
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-    }
-
-    function testHomeRelayWithZeroFeePredecessorDeploys() public {
-        // The real Flare shape: a home Relay delegating to a zero-fee home
-        // predecessor. The walk visits every hop and passes.
-        MockRelay relay = _relayForStack();
-        relay.setPredecessor(new MockRelay(), 1);
-
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-
-        assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
     }
 
     function testFdcHomeEidPointingElsewhereOnTheHomeChainReverts() public {

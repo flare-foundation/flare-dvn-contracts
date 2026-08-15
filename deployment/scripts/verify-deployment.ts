@@ -1,15 +1,6 @@
 import fs from "node:fs";
 import type { Abi } from "viem";
-import {
-  BaseError,
-  ContractFunctionRevertedError,
-  ContractFunctionZeroDataError,
-  ExecutionRevertedError,
-  createPublicClient,
-  getAddress,
-  http,
-  keccak256,
-} from "viem";
+import { createPublicClient, getAddress, http, keccak256 } from "viem";
 
 // Post-broadcast verification: reads the target chain and compares what
 // actually landed against the chain config and the pinned constants, before
@@ -52,7 +43,7 @@ const dvnAbi = loadAbi("FdcVerifierDVN");
 const feeLibAbi = loadAbi("FdcDVNFeeLib");
 
 // Foreign Relay surface, pasted rather than loaded: the Relay is not built
-// here. oldRelay() is absent on older versions, which reads as a revert.
+// here.
 const relayAbi = [
   {
     type: "function",
@@ -63,22 +54,13 @@ const relayAbi = [
   },
   {
     type: "function",
-    name: "protocolFeeInWei",
-    stateMutability: "view",
-    inputs: [{ type: "uint256" }],
-    outputs: [{ type: "uint256" }],
-  },
-  {
-    type: "function",
     name: "feeExemptAddress",
     stateMutability: "view",
     inputs: [{ type: "address" }],
     outputs: [{ type: "bool" }],
   },
-  { type: "function", name: "oldRelay", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
 ] as const;
 
-const FDC_PROTOCOL_ID = 200n;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 type Check = { name: string; ok: boolean; detail?: string };
@@ -242,8 +224,11 @@ async function main(): Promise<void> {
   );
 
   // The invariant verifyPacket rests on: whichever Relay serves a round this
-  // DVN verifies charges it zero. Role-aware, same as the deploy pre-flight -
-  // rechecked here against the address that actually landed.
+  // DVN verifies charges it zero. The Relay's code delivers payment safety
+  // and its immediate predecessor link; the chain beyond that is reviewed
+  // deployment history, validated at Relay migration review. The one
+  // mutable deployment state to recheck here is the mirror exemption,
+  // against the address that actually landed.
   const relayAddr = config.relay as `0x${string}`;
   const setter = (await client.readContract({
     address: relayAddr,
@@ -251,28 +236,6 @@ async function main(): Promise<void> {
     functionName: "signingPolicySetter",
     ...at,
   })) as string;
-  const predecessorOf = async (addr: `0x${string}`): Promise<string> => {
-    try {
-      return await client.readContract({ address: addr, abi: relayAbi, functionName: "oldRelay", ...at });
-    } catch (err) {
-      // Only an on-chain failure means "no such getter" (approved legacy
-      // provenance, no delegation). Viem wraps every failed read in the same
-      // outer error, so the cause chain is what distinguishes a revert from
-      // an RPC failure or timeout, which must not pass as "no predecessor".
-      const isOnChainFailure =
-        err instanceof BaseError &&
-        err.walk(
-          (e) =>
-            e instanceof ContractFunctionRevertedError ||
-            e instanceof ContractFunctionZeroDataError ||
-            e instanceof ExecutionRevertedError
-        ) !== null;
-      if (isOnChainFailure) {
-        return ZERO_ADDRESS;
-      }
-      throw err;
-    }
-  };
   if (setter === ZERO_ADDRESS) {
     check(
       "mirror Relay fee-exempts the deployed DVN",
@@ -284,22 +247,6 @@ async function main(): Promise<void> {
         ...at,
       })
     );
-    checkEq("mirror Relay has no predecessor", ZERO_ADDRESS, await predecessorOf(relayAddr));
-  } else {
-    let current: string = relayAddr;
-    for (let depth = 0; depth < 10 && current !== ZERO_ADDRESS; depth++) {
-      const fee = await client.readContract({
-        address: current as `0x${string}`,
-        abi: relayAbi,
-        functionName: "protocolFeeInWei",
-        args: [FDC_PROTOCOL_ID],
-        ...at,
-      });
-      checkEq(`home Relay chain hop ${depth} FDC fee`, 0n, fee);
-      current = await predecessorOf(current as `0x${string}`);
-    }
-    // The bound only limits the walk; the chain itself must end.
-    checkEq("home Relay predecessor chain terminates", ZERO_ADDRESS, current);
   }
 
   const srcConfigs = config.srcConfigs ?? [];

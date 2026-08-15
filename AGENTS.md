@@ -131,12 +131,12 @@ exemptions are two, not one: the canonical-signer check (nothing derived from a
 development key is ever published, so local runs take any signer) and the
 address pin, which `_effectiveDvnPin` forces inactive so local always
 rehearses. A local run is therefore not a full production rehearsal. It also
-enforces the zero-charge invariant role-aware, against the predicted DVN
-address: a mirror must already fee-exempt it and carry no predecessor, a
-home Relay (and every predecessor reachable through `oldRelay`) must post a
-zero FDC fee. A mirror predating `feeExemptAddress` is rejected as unable to
-prove the invariant; a home Relay without `oldRelay` is treated as the end
-of the chain on approved legacy provenance. Post-broadcast,
+requires a mirror Relay to already fee-exempt the predicted DVN address —
+the one mutable deployment state in the zero-charge invariant. Payment
+safety needs no fee reads (home mode cannot hold a fee, the delegated call
+forwards zero) and the predecessor topology is validated at Relay
+migration review, not per deploy. A mirror predating `feeExemptAddress` is
+rejected as unable to prove the exemption. Post-broadcast,
 `verify-deployment.ts` rechecks the
 same invariant against the address that landed. The
 pre-flight also warns on a zero timelock or empty pause-role sets, all before
@@ -387,9 +387,12 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 1. Calls `relay.verify` with **no value**. `verifyPacket` is non-payable and
    computes no fee: every supported deployment charges this DVN nothing for
    protocol 200 — a mirror because it exempts this DVN, a home Relay because
-   its fee is zero by construction and cannot be set. Where that does not
-   hold the Relay rejects the call, so verification fails closed rather than
-   paying. See [deployment](docs/deployment.md) for the check that enforces it.
+   its fee is zero by construction and cannot be set. The fail-closed case
+   is a mirror whose exemption lapses while its fee is nonzero: the Relay
+   rejects the zero-value call rather than being paid. Paying Relay fees
+   would first require a separately audited DVN upgrade. See
+   [deployment](docs/deployment.md) for the check that enforces the
+   exemption.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Authenticity follows the configured Relay: native Flare
    consensus, or the mirror trust described in the trust model.
@@ -772,8 +775,9 @@ through the Relay's own owner timelock** — the same `OwnableWithTimelock`
 this repo uses — so each deployment's per-chain owner (a multisig) can
 replace `verify` and therefore forge or reject proofs, the strongest role
 in the model. The delay makes a queued upgrade visible rather than
-preventing it. That same owner also governs protocol fees, the collector
-and fee exemptions, on mirrors only — home mode rejects all three. Check
+preventing it. That same owner also governs protocol fees, the collector,
+the optional ERC-20 `feeToken` and fee exemptions, on mirrors only — home
+mode rejects them all. Check
 that owner per chain before onboarding. `docs/specs/TrustModel.md` is the
 canonical treatment.
 

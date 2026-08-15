@@ -253,9 +253,9 @@ chain.*
    **no value** — proves the attestation against the FDC root. The DVN
    computes no fee and carries none: every supported deployment charges it
    nothing for protocol 200, so verification costs the caller only gas.
-   Where a Relay would charge, it rejects the zero-value call and the whole
-   verification fails closed. If anything later reverts, so does this call
-   (the gas is still spent).
+   If a mirror loses its exemption while requiring a nonzero fee, it
+   rejects the zero-value call and the whole verification fails closed. If
+   anything later reverts, so does this call (the gas is still spent).
 2. Validate the attestation shape and decode the packet: exactly one requested
    and returned event, successful transaction, non-removed `PacketSent` log
    with the right signature, minimum 113-byte packet, supported version, and

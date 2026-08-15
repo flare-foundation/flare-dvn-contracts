@@ -1393,7 +1393,9 @@ contract FdcVerifierDVNTest is Test {
         // by the predecessor, which grants no exemption. Both hops carry zero
         // because every Relay reachable by delegation is a home deployment,
         // and home mode charges nothing.
+        relay.setSigningPolicySetter(address(0x5165));
         MockRelay predecessor = new MockRelay();
+        predecessor.setSigningPolicySetter(address(0x5165));
         relay.setPredecessor(predecessor, VOTING_ROUND + 1);
 
         dvn.verifyPacket(_validProof());
@@ -1409,7 +1411,9 @@ contract FdcVerifierDVNTest is Test {
         // the supported canonical topology only a home Relay may carry a
         // predecessor and home mode cannot post a fee. Nothing here enforces
         // the predecessor's fee, so if one ever charged, we fail closed.
+        relay.setSigningPolicySetter(address(0x5165));
         MockRelay predecessor = new MockRelay();
+        predecessor.setSigningPolicySetter(address(0x5165));
         predecessor.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         relay.setPredecessor(predecessor, VOTING_ROUND + 1);
 

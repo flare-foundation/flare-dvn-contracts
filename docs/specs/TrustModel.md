@@ -60,14 +60,16 @@ lands. Treat that as a detection window, not a veto: nothing on the Relay
 requires the delay to be nonzero, and an hour is short.
 
 The same owner and the same timelock govern the `Relay`'s fee state — the
-protocol fee, the fee collector and this DVN's exemption — **on mirrors
-only**. Home mode rejects each of them, at initialization and in the setters
-alike. Short of an upgrade, that authority cannot forge a verification; what
+protocol fee, the fee collector, the optional ERC-20 `feeToken` and this
+DVN's exemption — **on mirrors only**. Home mode rejects each of them, at
+initialization and in the setters alike. Short of an upgrade, that
+authority cannot forge a verification; what
 it can do on a mirror is revoke this DVN's exemption — a breach of the
 deployment invariant either way, and an immediate stop to our verification
-wherever the protocol-200 fee is nonzero, since `verifyPacket` sends no
-value and cannot pay one. Liveness pressure, in other words, not an
-authenticity risk.
+wherever the protocol-200 fee is nonzero: in native mode `verifyPacket`
+sends no value and cannot pay, and in `feeToken` mode the Relay's
+`safeTransferFrom` fails on the DVN's absent allowance. Liveness pressure,
+in other words, not an authenticity risk.
 
 ### Predecessor Relays
 
@@ -108,12 +110,17 @@ Predecessors chain: a predecessor may itself delegate to an older Relay, so
 these checks apply at every boundary, not just the nearest one. Flare is
 already two deep today.
 
-**An FDC-home Relay charges nothing, permanently.** Setter mode rejects
+**An FDC-home Relay charges nothing — under the supported implementation,
+for its whole life.** Setter mode rejects
 `feeConfigs` at initialization, and `setProtocolFees` rejects later updates
 because it is mirror-only, so no fee can ever be posted. Exemptions are
 rejected there for the same reason, and would be pointless: there is no fee
 to be exempt from. And a home Relay may still carry an `oldRelay`: what home
-mode rules out is the fee, not the delegation branch itself.
+mode rules out is the fee, not the delegation branch itself. The branch
+exists for the first transition from the currently deployed home Relay to
+the new one — the only additional boundary currently planned; subsequent
+Relay changes, on every chain, are planned as in-place upgrades, which
+create no new `oldRelay` link and move no boundary.
 
 **`verifyPacket` is non-payable and calls `relay.verify` with no value.** It
 computes no fee and can carry none, so it cannot misprice a round and there
@@ -122,10 +129,13 @@ deployment invariant: **whichever Relay serves the round must charge this
 DVN zero.** Two independent mechanisms deliver that, and which one applies
 depends on the Relay's role:
 
-- **home** — the fee is permanently zero by construction, above and below any
-  cutover boundary, so no exemption is needed or even accepted;
-- **mirror** — the fee may be nonzero, so the exemption is what makes the
-  call free.
+- **home** — the fee is zero by construction under the supported
+  implementation, above and below any cutover boundary, so no exemption is
+  needed or even accepted;
+- **mirror** — the fee may be nonzero, and on chains without a spendable
+  native token it may be charged in an owner-configured ERC-20 instead; in
+  both modes the exemption is evaluated first, so it is what makes the call
+  free.
 
 **On every chain where a mirror Relay serves this DVN, we undertake to place
 the DVN on that Relay's fee-exemption allowlist before it verifies there,
@@ -136,16 +146,21 @@ than a nicety: it is asserted against the DVN's own address before a
 deployment is recorded, and it stays set from then on.
 [Deployment](../deployment.md) covers that check; [the operator
 runbook](../operations.md) covers the one case that needs it set again, a
-replacement mirror Relay.
+replacement mirror Relay. Paid Relay verification is not planned: the
+contract cannot attach value, so if that policy ever changed, fee handling
+would first have to be added through a separately audited DVN upgrade.
 
-The two mechanisms are not interchangeable, because the delegation branch
-honors no exemption. That never has to be reconciled: only a home Relay may
-carry an `oldRelay`, and its predecessor must be home mode as well, so every
-Relay reachable through delegation is one that charges nothing anyway.
-
-If a Relay ever does charge this DVN, the call reverts inside `relay.verify`
-and verification stops. That is the intended direction: a fee we did not
-expect blocks verification rather than being paid silently.
+The mechanisms never overlap, and on the delegated path the zero charge is
+encoded in the Relay itself: the successor forwards no native value,
+unconditionally — it reads no fee at all — so **payment** safety rests on
+nothing about legacy deployments. The updated Relay's code guarantees its
+immediate link — only a home Relay may carry an `oldRelay`, itself
+home-mode, and neither generation can hold a fee in home mode; the chain
+beyond that link is reviewed deployment history. The one fail-closed case
+in the supported topology is therefore a mirror whose exemption lapses
+while its fee is nonzero, where `relay.verify` reverts. Authenticity is a
+separate matter: it rests entirely on predecessor code provenance, as the
+predecessor section above records.
 
 ## A DVN-satisfiable receive quorum concentrates all trust here
 
@@ -272,7 +287,7 @@ sales together on the instance it is called on.
 | LayerZero `PriceFeed` — approved updaters | pushed prices are sane | `setPriceFeed`, timelocked |
 | LayerZero `PriceFeed` — owner and upgrade authority | denominator, fee model, compression and updater membership are honest — and the prices too, since the owner always passes the updater check, whether or not the mapping lists it | `setPriceFeed`, timelocked |
 | Predecessor `Relay` chain, where one exists | each link's code is the reviewed one, and any upgrade authority is honest | none on-chain; verify at onboarding |
-| `Relay` owner, on mirrors | fee, exemption and collector not set to block us | only that owner can correct it, after its timelock; `removeMessageLibs` halts new exposure meanwhile, but restores nothing already sent |
+| `Relay` owner, on mirrors | fee, `feeToken`, exemption and collector not set to block us | only that owner can correct it, after its timelock; `removeMessageLibs` halts new exposure meanwhile, but restores nothing already sent |
 | Governance keys | not compromised | none |
 
 Pricing is the one place where a wrong value is bounded rather than

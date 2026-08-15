@@ -26,16 +26,17 @@ in `contracts/userInterfaces/`:
 ## Governance-only interfaces
 
 `contracts/dvn/interface/` holds the surfaces only the owner or the
-contracts themselves use — initialization, setters, and two supplemental
-Relay ABIs (`IRelayFeeExemption`, `IRelayPredecessor`) for getters not yet
-in the pinned `flare-periphery` `IRelay`:
+contracts themselves use — initialization and setters:
 
 | Interface | Covers |
 |---|---|
 | [`IIFdcVerifierDVN`](../../contracts/dvn/interface/IIFdcVerifierDVN.sol) | `initialize`, source-config and message-library administration, `setFeeLib`, `setReceiveUln302`, `withdrawFee` |
 | [`IIFdcDVNFeeLib`](../../contracts/dvn/interface/IIFdcDVNFeeLib.sol) | `initialize` and the pricing setters |
-| [`IRelayFeeExemption`](../../contracts/dvn/interface/IRelayFeeExemption.sol) | a foreign ABI: the Relay's fee-exemption getter, declared here only because the pinned `flare-periphery` `IRelay` predates it |
-| [`IRelayPredecessor`](../../contracts/dvn/interface/IRelayPredecessor.sol) | a foreign ABI: the Relay's `oldRelay` getter, used by the deploy pre-flight to walk the predecessor chain |
+
+One supplemental foreign Relay ABI — `IRelayFeeExemption`, a getter not yet
+in the pinned `flare-periphery` `IRelay` — lives in `deployment/interface/`
+(with `ICreate3Factory`), since only the deploy pre-flight reads it.
+
 
 ## Which functions wait out the timelock
 

@@ -79,7 +79,9 @@ warns rather than aborting.
 
 ## What the pre-flight refuses
 
-All of these abort before anything is deployed:
+All of these abort before the fee lib or DVN is deployed (the mirror
+exemption check runs after CREATE3 resolution, which may place the shared
+factory first):
 
 - **A signer other than the mesh's canonical account.** The DVN address
   derives from that account, so any other key would deploy a parallel
@@ -91,19 +93,18 @@ All of these abort before anything is deployed:
   but must be *declared* with `"keepDeployerAsOwner": true`, which then
   warns instead — and itself rejects an `owner` naming anyone else, since
   the handover would happen regardless and the flag would be a lie.
-- **A Relay that could charge this DVN.** `verifyPacket` sends no value,
-  so the pre-flight enforces the zero-charge invariant role-aware: on a
-  mirror, the DVN's **predicted** address must already be fee-exempt and
-  the Relay must carry no predecessor; on a home Relay, `protocolFeeInWei`
-  for the FDC protocol must be zero on the Relay **and on every
-  predecessor** reachable through `oldRelay`, since the delegation branch
-  honors no exemption. A mirror predating `feeExemptAddress` cannot prove
-  the invariant and is rejected; a home Relay without `oldRelay` is treated
-  as the end of the chain, which rests on approved legacy provenance — a
-  getter-less Relay is assumed to have no delegation at all. The same
-  checks run again in
-  `verify-deployment.ts` against the address that actually landed, before
-  the deployment is recorded.
+- **A mirror Relay that has not fee-exempted this DVN.** `verifyPacket`
+  sends no value, and payment safety needs no fee reads: home mode cannot
+  hold a fee in either Relay generation, the delegated call forwards zero,
+  and the updated Relay's code enforces its immediate predecessor link
+  (home-only; none on mirrors). The chain beyond that link is reviewed
+  deployment history, validated once at Relay migration review — a getter
+  could not prove any of it anyway. The one mutable
+  deployment state is the mirror exemption, so the pre-flight requires it
+  for the DVN's **predicted** address (it applies before both native- and
+  token-fee handling); a mirror predating `feeExemptAddress` cannot prove
+  it and is rejected. `verify-deployment.ts` repeats the check against the
+  address that actually landed, before the deployment is recorded.
 - **An `fdcHomeEid` contradicting the local Relay's role**, checked
   against `signingPolicySetter`: set on the chain whose voter set signs
   roots, zero on a mirror.
@@ -227,23 +228,19 @@ and role probes establish neither provenance nor governance state:
   timelock duration, which is what delays an upgrade of `verify`;
 - `sourceChainId`, and the home-or-mirror role via `signingPolicySetter`;
 - any calls already queued on that owner timelock, since they execute
-  once their delay passes — that same owner governs the protocol fee and
-  fee collector **on
-  mirrors**, and our fee exemption — all three **on mirrors only**, since
-  home mode rejects them at initialization and in the setters alike;
-- `oldRelay` and `startingVotingRoundIdForInitialRewardEpochId` — and then
-  the same checks again for *its* predecessor, since the chain can be
-  several deep. At each boundary record the deployment form (an immutable
-  direct deployment has no upgrade owner to check, a UUPS one does), the
-  code provenance, and the **posted** `protocolFeeInWei`, which must be
-  zero. In the supported topology it structurally is: only a home Relay may
-  carry an `oldRelay` at all, its predecessor must be home mode too, and
-  home mode charges nothing. Record it anyway — an older predecessor
-  predates those guards, so its zero rests on provenance rather than on the
-  interface. See Relay migrations in the [operator
+  once their delay passes — that same owner governs the protocol fee, the
+  fee collector, the optional ERC-20 `feeToken` and our fee exemption, all
+  **on mirrors only**, since home mode rejects them at initialization and
+  in the setters alike;
+- `oldRelay` and `startingVotingRoundIdForInitialRewardEpochId`. The
+  chain behind them — each boundary's deployment form, code provenance,
+  and fee state — is validated once, at Relay migration review, where that
+  invariant belongs; DVN onboarding only records which reviewed Relay this
+  chain points at. See Relay migrations in the [operator
   runbook](./operations.md);
-- the protocol fee, this DVN's exemption, and the fee-collection address —
-  all three on **mirrors only**. Home mode rejects each at initialization
+- the protocol fee, this DVN's exemption, the fee-collection address, and
+  `feeToken` (with its token-denominated fee schedule) — all on **mirrors
+  only**. Home mode rejects each at initialization
   and in the setters alike, and needs none of them: its fee is structurally
   zero. **On a mirror the DVN's own address must already be fee-exempt
   before it verifies there**, and stays exempt for as long as it does:

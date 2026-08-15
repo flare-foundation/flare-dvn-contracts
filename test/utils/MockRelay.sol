@@ -27,9 +27,10 @@ contract MockRelay {
     // script reads this to tell the FDC home chain from a mirror.
     address public signingPolicySetter;
 
-    // Predecessor delegation, mirroring the canonical Relay: rounds below the
-    // cutover are served by `oldRelay`, which is paid its own posted fee and
-    // grants no exemption on that path.
+    // Predecessor delegation: models the canonical Relay's zero-value
+    // forwarding (rounds below the cutover go to `oldRelay` with no value; a
+    // charging predecessor rejects the call itself), not its full refund and
+    // false-return handling.
     MockRelay public oldRelay;
     uint256 public startingVotingRoundIdForInitialRewardEpochId;
 
@@ -135,12 +136,10 @@ contract MockRelay {
             revert MockRelayRevert();
         }
         if (address(oldRelay) != address(0) && _votingRound < startingVotingRoundIdForInitialRewardEpochId) {
-            // The predecessor's posted fee, with no exemption applied.
-            uint256 oldFee = oldRelay.protocolFeeInWei(_protocolId);
-            require(msg.value >= oldFee, "too low fee");
             lastValue = msg.value;
             verifyCallCount++;
-            return oldRelay.verify{value: oldFee}(_protocolId, _votingRound, _leaf, _proof);
+            // No value forwarded; the predecessor's own fee gate decides.
+            return oldRelay.verify(_protocolId, _votingRound, _leaf, _proof);
         }
         uint256 fee = feeExemptAddress[msg.sender] ? 0 : feeByProtocol[_protocolId];
         require(msg.value >= fee, "too low fee");
