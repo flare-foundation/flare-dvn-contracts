@@ -2253,15 +2253,21 @@ contract FdcVerifierDVNTest is Test {
         dvn.addUnpausers(_one(address(0)));
     }
 
-    function testNeedsVerificationTrueWhilePausedOrRemoved() public {
-        // The probe reads only live ULN state: it reports true while paused
-        // or after source removal, although verifyPacket would revert.
+    function testNeedsVerificationRevertsWhilePaused() public {
+        // The receive-side worker probe fails closed during a pause: a true
+        // here would send the worker to buy an attestation that verifyPacket
+        // then rejects.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
-        assertTrue(
-            dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)
-        );
 
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS);
+    }
+
+    function testNeedsVerificationTrueAfterSourceRemoval() public {
+        // Source removal does not touch pause state or the ULN vote table, so
+        // the probe still answers from live ULN state although verifyPacket
+        // would revert on the missing config.
         dvn.removeSrcConfigs(_eids(SRC_EID));
         assertTrue(
             dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)

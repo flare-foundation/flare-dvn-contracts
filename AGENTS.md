@@ -587,7 +587,8 @@ that applies destination configs still executes them immediately.
 - `pause`/`unpause` are immediate and role-gated, and guard **both**
   `verifyPacket` and `assignJob`: the pause is a mesh-wide kill switch, so a
   paused instance stops taking on obligations as well as verifying. `getFee`
-  is guarded too, so a quote requested while paused fails instead of
+  and the `needsVerification` probe are guarded too, so a quote or probe
+  while paused fails instead of
   advertising a paused route - it is not a promise the later send will
   succeed, since the allowlist, pricing and pause state can all change in
   between. For a price while paused, read the fee lib directly. Production
@@ -669,9 +670,11 @@ namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 
 ### Incident response
 
-`pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
-before any Relay fee is spent, and new `assignJob` sales, without waiting for
-the timelock. It does not revoke votes already written to `ReceiveUln302`, and
+`pause()` (any pauser) is the fastest halt: on the receive side it stops new
+`verifyPacket` calls before any Relay fee is spent and reverts the
+`needsVerification` probe; on the send side it stops `getFee` quotes and new
+`assignJob` sales. All without waiting for the timelock. It does not revoke
+votes already written to `ReceiveUln302`, and
 it does not cancel or refund jobs already sold - those stay paid obligations.
 **Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
 chain and verifies packets arriving at it - different packets - so pausing one
@@ -850,14 +853,16 @@ Four facts govern duplicates:
 3. The DVN keeps no separate verification record; `Verified` events (keyed by
    `keccak256(abi.encode(headerHash, payloadHash))`) are the historical trace.
 4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
-   `eth_call`) reads only the live vote. It does not check pause state, source
-   configuration, proof/header validity, or Endpoint lifecycle — an
+   `eth_call`) reads only the live vote, and reverts while the DVN is
+   paused — treat that revert as a hard stop, not an error to retry. It does
+   not check source configuration, proof/header validity, or Endpoint
+   lifecycle — an
    already-committed, not-yet-nilified packet reads `true` whenever that
    commit consumed this DVN's vote, which is the normal case but not the only
-   one (point 2). Before buying
-   a proof the worker must additionally confirm that verification is not
-   paused, the source is still configured, and the packet is still verifiable
-   in the Endpoint lifecycle.
+   one (point 2). Before buying a proof the worker must additionally confirm
+   the source is still configured and the packet is still verifiable in the
+   Endpoint lifecycle; a pause can also land between a successful probe and
+   the submission, where `verifyPacket` still reverts.
 
 ## External Dependencies
 
