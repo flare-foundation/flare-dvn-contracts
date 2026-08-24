@@ -72,7 +72,7 @@ interface IFdcDVNFeeLib {
      * @param priceFeed The PriceFeed address; zero disables quoting.
      */
     event PriceFeedSet(
-        address priceFeed
+        address indexed priceFeed
     );
 
     /**

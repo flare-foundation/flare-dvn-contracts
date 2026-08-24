@@ -153,7 +153,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             uint64(provenConfirmations)
         );
 
-        _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
+        _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash, provenConfirmations);
     }
 
     /// @inheritdoc IFdcVerifierDVN
@@ -417,7 +417,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         bytes calldata _packet,
         uint64 _votingRound,
         bytes32 _headerHash,
-        bytes32 _payloadHash
+        bytes32 _payloadHash,
+        uint16 _provenConfirmations
     )
         internal
     {
@@ -429,7 +430,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             _packet.dstEid(),
             _packet.sender(),
             _packet.nonce(),
-            _payloadHash
+            _payloadHash,
+            uint64(_provenConfirmations)
         );
     }
 

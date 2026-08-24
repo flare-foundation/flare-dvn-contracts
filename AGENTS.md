@@ -868,7 +868,10 @@ Four facts govern duplicates:
    an OApp reconfigures and commits without this DVN, the old vote survives and
    an equal-or-weaker resubmission stays blocked.
 3. The DVN keeps no separate verification record; `Verified` events (keyed by
-   `keccak256(abi.encode(headerHash, payloadHash))`) are the historical trace.
+   `keccak256(abi.encode(headerHash, payloadHash))`, carrying the proven
+   confirmation count — each vote's strength) are the historical trace.
+   Whether a vote was initial or replaced a live one is not decidable from
+   one event alone: a commit may have cleared the prior vote in between.
 4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
    `eth_call`) reads only the live vote, and reverts while the DVN is
    paused — treat that revert as a hard stop, not an error to retry. It does
