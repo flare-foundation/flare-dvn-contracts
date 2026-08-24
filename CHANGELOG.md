@@ -21,9 +21,11 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   `addMessageLibs`, `setFeeLib`, `setReceiveUln302`, `setDstConfigs`,
   `setVerifyGas`, `setRootRelayGas`, `setPriceFeed`, `withdrawFee`,
   `upgradeToAndCall`, `setTimelockDuration`, and pause-role changes are
-  timelocked; the removals (`removeSrcConfigs`, `removeMessageLibs`,
-  `removeDstConfigs`) and pause/unpause are immediate; `renounceOwnership`
-  reverts. The config setters take arrays, so onboarding a mesh is one
+  timelocked, except `removeUnpausers` — immediate, as the remedy against a
+  compromised unpauser; the removals (`removeSrcConfigs`,
+  `removeMessageLibs`, `removeDstConfigs`) and pause/unpause are immediate;
+  `renounceOwnership` reverts. The config setters take arrays, so
+  onboarding a mesh is one
   queued call per contract, and `setSrcConfigs` is an upsert - a live
   source is corrected in place rather than removed first. The fee lib cannot
   be cleared and cannot quote zero. Governance could still install a

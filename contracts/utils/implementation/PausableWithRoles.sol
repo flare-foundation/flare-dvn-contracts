@@ -10,7 +10,9 @@ import {IIPausableWithRoles} from "../interface/IIPausableWithRoles.sol";
  * @title PausableWithRoles
  * @notice Adds a role-gated pause switch on top of `OwnableWithTimelock`:
  *         pausers pause and unpausers unpause immediately, while the owner
- *         manages both role sets through the timelock.
+ *         manages the role sets through the timelock — except unpauser
+ *         removal, which is immediate: it can only keep the system paused,
+ *         and is the remedy against a compromised unpauser.
  * @dev Adapted from flare-smart-accounts. Uses its own ERC-7201 storage and does
  *      not inherit OpenZeppelin's `Pausable`.
  */
@@ -99,12 +101,16 @@ abstract contract PausableWithRoles is OwnableWithTimelock, IIPausableWithRoles 
     }
 
     /// @inheritdoc IIPausableWithRoles
+    /// @dev Immediate, unlike the other role changes: abusing it can only
+    ///      keep the system paused, while delaying it would leave a
+    ///      compromised unpauser able to undo every pause for the whole
+    ///      timelock window.
     function removeUnpausers(
         address[] calldata _unpausers
     )
         external
         virtual
-        onlyOwnerWithTimelock
+        onlyOwner
     {
         PauseState storage state = _pauseState();
         for (uint256 i = 0; i < _unpausers.length; i++) {
