@@ -419,7 +419,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *        target it computes (the receive-ULN `confirmations`, this DVN's
      *        source floor, and the confirmations assigned with the job).
      * @dev Reflects only live ULN state; it does not check proof validity,
-     *      pause state, source config, or Endpoint lifecycle. Reverts with
+     *      source config, or Endpoint lifecycle. Reverts while paused, so the
+     *      worker probe fails closed instead of green-lighting a proof
+     *      purchase `verifyPacket` would reject — though a pause can still
+     *      land between a successful probe and the submission. Reverts with
      *      `ConfirmationsExceedFdcMax` above 65,535, which no FDC proof can
      *      satisfy — a silent `true` would loop the worker.
      */

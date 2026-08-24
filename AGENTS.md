@@ -25,10 +25,12 @@ non-empty per-DVN options) with a replaceable but never-clearable fee lib,
 which also may not quote zero. Sources are configured per LayerZero endpoint id
 and enumerable on-chain (`getConfiguredSrcEids`) - sources are the trust
 surface, so what the DVN accepts is a readable fact, not an event replay.
-Source additions, pause-role changes, timelock-duration changes, and upgrades
+Source additions, pause-role changes (except unpauser removal),
+timelock-duration changes, and upgrades
 use the owner timelock, as do the send-side wiring, the pricing setters
 (including `setPriceFeed`), the receive-library pointer and fee withdrawal;
-the removals that stop a route are the immediate owner operations. The
+the removals that stop a route, and `removeUnpausers`, are the immediate
+owner operations. The
 off-chain worker lives in another repository; the deployment tooling is in
 this one (`deployment/`).
 
@@ -568,9 +570,11 @@ The split is by direction, not by contract, as a *tendency*: anything that
 expands capability, extends trust or can mis-price a route tends to wait, while
 incident levers stay immediate — so governance can always stop a route at once,
 it just cannot adjust one at once. Read the exact lists below rather than the
-slogan, because there are deliberate exceptions in both directions: pause-role
+slogan, because there are deliberate exceptions in both directions: pauser
 removal and `withdrawFee` are timelocked though they withdraw capability,
-while `transferOwnership` is immediate though it moves the trusted role.
+while `transferOwnership` and `removeUnpausers` are immediate — the former
+though it moves the trusted role, the latter because delaying it would
+shield a compromised unpauser.
 
 - `onlyOwnerWithTimelock`: `setSrcConfigs` (adding a source can weaken
   verification), `addMessageLibs` (an allowed library assigns jobs and is a
@@ -578,15 +582,16 @@ while `transferOwnership` is immediate though it moves the trusted role.
   `setDstConfigs`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
   mistyped value mis-prices or bricks a route while every gate still
   passes), `setReceiveUln302` (it moves where every future vote lands),
-  pause-role
-  management, `withdrawFee` (value extraction), `setTimelockDuration` (max 7
+  `addPausers`, `removePausers` and `addUnpausers`,
+  `withdrawFee` (value extraction), `setTimelockDuration` (max 7
   days), and `upgradeToAndCall` on both contracts. With a nonzero duration the
   owner's call only queues (`CallTimelocked`), anyone executes it after its ETA
   (`executeTimelockedCall`), and the owner can cancel; with duration zero it
   executes immediately. Lowering a nonzero duration itself traverses the
   current timelock.
 - Immediate `onlyOwner`: `removeSrcConfigs`, `removeMessageLibs` and
-  `removeDstConfigs` (the incident levers), `cancelTimelockedCall`, and
+  `removeDstConfigs` (the incident levers), `removeUnpausers` (the remedy
+  against a compromised unpauser), `cancelTimelockedCall`, and
   `transferOwnership` — one step and immediate, so the pre-flight's owner
   checks are the only guard against a wrong address.
 
@@ -595,7 +600,8 @@ that applies destination configs still executes them immediately.
 - `pause`/`unpause` are immediate and role-gated, and guard **both**
   `verifyPacket` and `assignJob`: the pause is a mesh-wide kill switch, so a
   paused instance stops taking on obligations as well as verifying. `getFee`
-  is guarded too, so a quote requested while paused fails instead of
+  and the `needsVerification` probe are guarded too, so a quote or probe
+  while paused fails instead of
   advertising a paused route - it is not a promise the later send will
   succeed, since the allowlist, pricing and pause state can all change in
   between. For a price while paused, read the fee lib directly. Production
@@ -604,11 +610,13 @@ that applies destination configs still executes them immediately.
   fast pause valve. A compromised pauser now controls both directions'
   liveness on its chain, including every outbound OApp that lists this DVN
   (LayerZero's fee loop has no `try`/`catch`), and a
-  compromised unpauser can defeat an emergency pause; **both remedies are
-  equally timelocked**, so the duration chosen for `setTimelockDuration` (max 7
-  days) is also the worst-case window for either. The timelock on removal is
-  deliberate: it is what keeps the pause valve alive when the owner key itself
-  is compromised.
+  compromised unpauser can defeat an emergency pause. The remedies differ
+  on purpose: **pauser removal is timelocked** — under an owner-key
+  compromise the delay keeps the pause valve alive — so the
+  `setTimelockDuration` choice (max 7 days) is the worst-case window for a
+  hostile pauser; **unpauser removal is immediate**, since abusing it only
+  keeps the system paused, while delaying it would shield a compromised
+  unpauser for the whole window.
 - Every proxy initializes with timelock duration zero; production configuration
   must set a nonzero duration explicitly. The tracked testnet configs use zero,
   so upgrades there execute immediately.
@@ -677,10 +685,11 @@ namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 
 ### Incident response
 
-`pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
-before any destination gas is spent, and new `assignJob` sales, without
-waiting for
-the timelock. It does not revoke votes already written to `ReceiveUln302`, and
+`pause()` (any pauser) is the fastest halt: on the receive side it stops new
+`verifyPacket` calls before any destination gas is spent and reverts the
+`needsVerification` probe; on the send side it stops `getFee` quotes and new
+`assignJob` sales. All without waiting for the timelock. It does not revoke
+votes already written to `ReceiveUln302`, and
 it does not cancel or refund jobs already sold - those stay paid obligations.
 **Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
 chain and verifies packets arriving at it - different packets - so pausing one
@@ -861,14 +870,16 @@ Four facts govern duplicates:
 3. The DVN keeps no separate verification record; `Verified` events (keyed by
    `keccak256(abi.encode(headerHash, payloadHash))`) are the historical trace.
 4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
-   `eth_call`) reads only the live vote. It does not check pause state, source
-   configuration, proof/header validity, or Endpoint lifecycle — an
+   `eth_call`) reads only the live vote, and reverts while the DVN is
+   paused — treat that revert as a hard stop, not an error to retry. It does
+   not check source configuration, proof/header validity, or Endpoint
+   lifecycle — an
    already-committed, not-yet-nilified packet reads `true` whenever that
    commit consumed this DVN's vote, which is the normal case but not the only
-   one (point 2). Before buying
-   a proof the worker must additionally confirm that verification is not
-   paused, the source is still configured, and the packet is still verifiable
-   in the Endpoint lifecycle.
+   one (point 2). Before buying a proof the worker must additionally confirm
+   the source is still configured and the packet is still verifiable in the
+   Endpoint lifecycle; a pause can also land between a successful probe and
+   the submission, where `verifyPacket` still reverts.
 
 ## External Dependencies
 

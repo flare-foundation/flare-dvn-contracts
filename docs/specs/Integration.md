@@ -101,11 +101,12 @@ each proof. Two consequences:
 
 ## What happens when things go wrong
 
-- **Paused.** A pauser halts all three service entry points on an
-  instance: `verifyPacket`, `getFee` and `assignJob`. So your `quote()` and
-  `send()` through that chain revert while it is paused, as does inbound
-  verification on it. The intended procedure applies the pause to every
-  instance in the mesh, so treat it as the whole DVN being unavailable
+- **Paused.** A pauser halts every service entry point on an instance:
+  `verifyPacket`, `getFee`, `assignJob` and the `needsVerification` probe.
+  So your `quote()` and `send()` through that chain revert while it is
+  paused, as does inbound verification on it. The intended procedure
+  applies the pause to every instance in the mesh, so treat it as the
+  whole DVN being unavailable
   rather than one direction of one chain.
 - **A route is unpriced or a price input breaks.** Your `quote()` and
   `send()` revert. This is deliberate: a send that cannot be verified
@@ -129,9 +130,11 @@ whether **this DVN's own vote** is absent or below that depth. It is the
 probe the worker gates on, but it is not a job-status oracle: it reads
 only this DVN's cell in `ReceiveUln302`. A commit clears that cell only if
 the configuration it resolved includes this DVN, so after a commit the
-probe may read either way, and it says nothing about pause state,
-source configuration, root availability, or where the packet stands in
-the Endpoint's lifecycle.
+probe may read either way, and it says nothing about source
+configuration, root availability, or where the packet stands in the
+Endpoint's lifecycle. While the DVN is paused the probe reverts rather
+than answering, so a paused chain reads as a hard stop, not as a packet
+needing work.
 
 ## Route-readiness checklist
 

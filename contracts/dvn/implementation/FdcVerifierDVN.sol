@@ -332,6 +332,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint64 _minConfirmations
     )
         external view
+        whenNotPaused
         returns (bool)
     {
         // A requirement above the FDC ceiling can never be met, so answering

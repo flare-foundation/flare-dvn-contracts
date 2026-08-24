@@ -257,13 +257,17 @@ function rather than the slogan:
 | `removeSrcConfigs`, `removeDstConfigs`, `removeMessageLibs` | `setSrcConfigs`, `setDstConfigs`, `addMessageLibs` |
 | `pause` / `unpause`, role-gated | `setPriceFeed`, `setFeeLib`, `setReceiveUln302` |
 | `cancelTimelockedCall` | `setVerifyGas`, `setRootRelayGas` |
-| `transferOwnership` | `addPausers`, `removePausers`, `addUnpausers`, `removeUnpausers` |
+| `transferOwnership`, `removeUnpausers` | `addPausers`, `removePausers`, `addUnpausers` |
 | | `withdrawFee`, `upgradeToAndCall`, `setTimelockDuration` |
 
-One exception worth understanding: **pause-role removal is timelocked**
-even though it withdraws capability, because under an owner-key compromise
-that delay is what keeps the circuit breaker alive long enough for a pauser
-to use it.
+Two asymmetries worth understanding. **Pauser removal is timelocked** even
+though it withdraws capability, because under an owner-key compromise that
+delay is what keeps the circuit breaker alive long enough for a pauser to
+use it. **Unpauser removal is immediate** for the mirror-image reason:
+abusing it can only keep the system paused — an outcome the owner can
+already force through the immediate removal levers — while delaying it
+would leave a compromised unpauser able to undo every pause for the whole
+timelock window, exactly when halting the system matters most.
 
 **`setPriceFeed` waits in both directions**, including its zero. Installing
 a feed points every quote at a contract nobody here can verify, which is the

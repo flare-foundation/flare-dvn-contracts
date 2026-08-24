@@ -1199,8 +1199,9 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testPauseUnpauseImmediateEvenWithTimelock() public {
-        // Role management is timelocked, but pause/unpause themselves are not:
-        // an incident responder must act without waiting for the delay.
+        // Role management is timelocked (unpauser removal aside), but
+        // pause/unpause themselves are not: an incident responder must act
+        // without waiting for the delay.
         dvn.addPausers(_one(address(this)));
         dvn.addUnpausers(_one(address(this)));
         dvn.setTimelockDuration(TIMELOCK);
@@ -2047,7 +2048,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.removeUnpausers(_one(u1));
     }
 
-    function testPauseRoleManagementIsTimelocked() public {
+    function testPauserRoleManagementIsTimelocked() public {
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
         address pauser = address(0xAB);
@@ -2065,6 +2066,27 @@ contract FdcVerifierDVNTest is Test {
         vm.warp(start + 2 * TIMELOCK);
         dvn.executeTimelockedCall(abi.encodeCall(dvn.removePausers, (_one(pauser))));
         assertFalse(dvn.isPauser(pauser));
+    }
+
+    function testRemoveUnpausersIsImmediateWithActiveTimelock() public {
+        // The one immediate pause-role change: abusing removal only keeps the
+        // system paused, while a delay would shield a compromised unpauser
+        // for the whole window. Addition still queues like the other roles.
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+        address unpauser = address(0xAC);
+
+        dvn.addUnpausers(_one(unpauser));
+        assertFalse(dvn.isUnpauser(unpauser), "role granted before delay");
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(abi.encodeCall(dvn.addUnpausers, (_one(unpauser))));
+        assertTrue(dvn.isUnpauser(unpauser));
+
+        dvn.removeUnpausers(_one(unpauser));
+        assertFalse(dvn.isUnpauser(unpauser), "removal waited for the timelock");
+        // No queue entry was created: the ETA getter reverts on unknown calls.
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.getExecuteTimelockedCallTimestamp(abi.encodeCall(dvn.removeUnpausers, (_one(unpauser))));
     }
 
     function testPauseRoleManagementRevertNonOwner() public {
@@ -2202,15 +2224,21 @@ contract FdcVerifierDVNTest is Test {
         dvn.addUnpausers(_one(address(0)));
     }
 
-    function testNeedsVerificationTrueWhilePausedOrRemoved() public {
-        // The probe reads only live ULN state: it reports true while paused
-        // or after source removal, although verifyPacket would revert.
+    function testNeedsVerificationRevertsWhilePaused() public {
+        // The receive-side worker probe fails closed during a pause: a true
+        // here would send the worker to buy an attestation that verifyPacket
+        // then rejects.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
-        assertTrue(
-            dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)
-        );
 
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS);
+    }
+
+    function testNeedsVerificationTrueAfterSourceRemoval() public {
+        // Source removal does not touch pause state or the ULN vote table, so
+        // the probe still answers from live ULN state although verifyPacket
+        // would revert on the missing config.
         dvn.removeSrcConfigs(_eids(SRC_EID));
         assertTrue(
             dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)

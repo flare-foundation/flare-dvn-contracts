@@ -85,15 +85,19 @@ these are off-chain obligations, not alerts the contracts can raise:
   `FeeWithdrawn`, `ReceiveUln302Set`, the message-library and pause-role
   events, and `Upgraded`.
   Any of these you did not authorize is an incident. Only the timelocked
-  ones should also match a queue entry — removals and pause are immediate
-  by design and never pass through the queue at all.
+  ones should also match a queue entry — the route-stopping removals,
+  `removeUnpausers` and pause are immediate by design and never pass
+  through the queue at all; pauser removal does queue.
 - **Queued timelocked calls.** Keep an authoritative off-chain index
   reconstructed from `CallTimelocked`, `TimelockedCallCanceled` and
-  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer.
+  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer,
+  and `CallTimelocked` is an upsert: re-queuing identical calldata resets
+  the ETA, so the latest event per call hash determines its live state.
 - **`OwnershipTransferred`.** Governance transfer is one atomic step, so
   treat this as a P0 alert rather than something with a review window.
-- **Pause-role membership**, since grants and revocations are timelocked
-  and therefore visible in advance.
+- **Pause-role membership**: grants and pauser revocations are timelocked
+  and therefore visible in advance; unpauser removal is immediate, the
+  remedy against a compromised unpauser.
 - **Our own contract state**, read back directly rather than inferred from
   those events: the implementation behind each proxy, the owner, and the
   timelock duration.
@@ -109,8 +113,9 @@ these are off-chain obligations, not alerts the contracts can raise:
 
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
-| `pause()` | any pauser | stops new `verifyPacket` before any destination gas is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
+| `pause()` | any pauser | stops new `verifyPacket` before any destination gas is spent, both send-side entry points (`getFee`, `assignJob`), and the `needsVerification` probe | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
+| `removeUnpausers` | owner | a compromised unpauser can no longer undo a pause; restoring one (`addUnpausers`) is timelocked | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
 | `removeSrcConfigs` | owner | stops **new** votes from that source | none |
 | `cancelTimelockedCall` | owner | drops a queued call | none |
@@ -213,6 +218,12 @@ source drops the whole batch — re-queue the rest.
 
 A failed execution attempt restores the deleted queue entry, so a stale
 entry stays live until explicitly cancelled.
+
+Re-queuing identical calldata does not error: the queue is an upsert keyed
+by calldata hash, so the pending ETA resets — a matured call's included.
+Only the owner queues, and no normal workflow queues the same call twice
+before the first executes, so treat an unexplained re-queue of a pending
+call as an incident rather than noise.
 
 The same hygiene applies outside incidents: cancel outstanding queued
 calls before governance is transferred, and cancel a superseded

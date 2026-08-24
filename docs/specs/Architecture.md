@@ -31,9 +31,10 @@ Implements LayerZero's `ILayerZeroDVN`:
   a vote to `ReceiveUln302`.
 - **`needsVerification`** — a live vote-strength probe: it reads only this
   DVN's cell in `ReceiveUln302` and answers whether a vote is absent or
-  below the requested depth. It is not a job-status oracle. A commit clears
-  this DVN's cell only when the config it resolved includes this DVN, so
-  after a commit the probe may read either way.
+  below the requested depth, and reverts while the DVN is paused. It is not
+  a job-status oracle. A commit clears this DVN's cell only when the config
+  it resolved includes this DVN, so after a commit the probe may read
+  either way.
 
 Immutable-in-practice configuration, set at initialization with no
 setter: `relay` and `localEid`. Getting one wrong costs an upgrade or a
@@ -118,8 +119,8 @@ checking code hashes per chain.
   optional delay on the functions that expand capability. Adapted from
   flare-smart-accounts.
 - [`PausableWithRoles`](../../contracts/utils/implementation/PausableWithRoles.sol)
-  — a role-gated circuit breaker guarding `verifyPacket` and both send-side
-  entry points.
+  — a role-gated circuit breaker guarding `verifyPacket`, both send-side
+  entry points, and the `needsVerification` probe.
   It is a mesh-wide kill switch rather than a chain-local lever: an
   instance sells jobs leaving its chain and verifies packets arriving at
   it, so pausing one chain says nothing about the jobs another is selling
