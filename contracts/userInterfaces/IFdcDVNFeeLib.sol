@@ -32,8 +32,9 @@ interface IFdcDVNFeeLib {
     /**
      * @notice Pricing parameters for one destination chain.
      * @param fixedUsd Fixed fee component in USD, 1e18-scaled; covers the FDC
-     *        attestation fee, the destination `Relay`'s protocol fee, the
-     *        per-epoch signing-policy relay, and margin. Converted to source
+     *        attestation fee, the per-epoch signing-policy relay, and margin.
+     *        Not the destination `Relay`'s protocol fee: this DVN is charged
+     *        nothing for verification. Converted to source
      *        native at quote time. Must be nonzero: it is the only margin over
      *        modelled gas cost, and marks the destination as configured.
      * @param minFeeWei Floor on the summed gas legs, in source-native wei;

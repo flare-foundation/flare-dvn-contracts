@@ -11,7 +11,13 @@ import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
-import {ICreate3Factory} from "../deployment/scripts/ICreate3Factory.sol";
+import {ICreate3Factory} from "../deployment/interface/ICreate3Factory.sol";
+
+/// @dev A home Relay exposing only its role: the pre-flight must need
+///      nothing else from it.
+contract HomeRoleOnlyRelay {
+    address public signingPolicySetter = address(0x5165);
+}
 
 /// @dev A Relay predating the fee-exemption getter: everything the deploy
 ///      pre-flight needs except `feeExemptAddress`.
@@ -40,6 +46,12 @@ contract DeployHarness is DeployDvnStack {
 
     function dstConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
         return _dstConfigExists(_config, _index);
+    }
+
+    function predictedDvn(address _deployer) external returns (address) {
+        _setDeploymentMode();
+        _resolveCreate3();
+        return create3.computeAddress(_deployer, _dvnSalt());
     }
 
     function getDeployedFeeLib() external view returns (FdcDVNFeeLib) {
@@ -580,19 +592,54 @@ contract DeployDvnStackTest is Test {
         assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
     }
 
-    function testARelayWithoutTheFeeExemptionGetterAbortsTheRun() public {
-        // Every verifyPacket reads the exemption, so a Relay without the getter
-        // leaves a stack that cannot verify while it keeps selling jobs. The
-        // call reverts on the empty response; the run must not reach a
+    function testAHomeRelayNeedsOnlyItsRoleGetter() public {
+        // The pre-flight asks a home Relay for nothing but its role: a
+        // contract exposing only signingPolicySetter deploys, proving no
+        // fee or predecessor getter is queried.
+        _placeKeylessCreate2Deployer();
+        vm.warp(1_000_000);
+        HomeRoleOnlyRelay relay = new HomeRoleOnlyRelay();
+
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
+    }
+
+    function testAMirrorWithoutTheFeeExemptionGetterAbortsTheRun() public {
+        // A legacy mirror cannot express the exemption at all, so the
+        // pre-flight cannot prove the zero-charge invariant: the exemption
+        // read reverts on the empty response and the run must not reach a
         // deployment.
         _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         LegacyRelay relay = new LegacyRelay();
-        relay.setSigningPolicySetter(address(0x5165));
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"localEid\":40294",
+            "\"localEid\":40161"
+        );
 
         vm.expectRevert();
-        harness.runWith(_fullConfig(address(relay)), address(harness));
+        harness.runWith(json, address(harness));
         assertEq(address(harness.getDeployedDvn()), address(0), "the DVN was deployed anyway");
+    }
+
+    function testAnExemptMirrorWithANonzeroPostedFeeDeploys() public {
+        // The exemption is the mirror mechanism: the posted fee may be
+        // nonzero for other callers while the DVN's effective charge is zero.
+        MockRelay relay = _relayForStack();
+        relay.setSigningPolicySetter(address(0));
+        relay.setFee(200, 1 ether);
+        relay.setFeeExempt(harness.predictedDvn(address(harness)), true);
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"localEid\":40294",
+            "\"localEid\":40161"
+        );
+
+        harness.runWith(json, address(harness));
+
+        assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
     }
 
     function testWithoutTheKeylessDeployerTheRunAborts() public {
@@ -940,6 +987,9 @@ contract DeployDvnStackTest is Test {
         // config and the suite would stay green.
         MockRelay relay = _relayForStack();
         relay.setSigningPolicySetter(address(0));
+        // A mirror must fee-exempt the DVN's address before it verifies, and
+        // the pre-flight enforces that against the predicted address.
+        relay.setFeeExempt(harness.predictedDvn(address(harness)), true);
         string memory json = vm.replace(
             _fullConfig(address(relay)),
             "\"localEid\":40294",
@@ -958,9 +1008,30 @@ contract DeployDvnStackTest is Test {
         // so every quote for it silently drops that cost.
         MockRelay relay = _relayForStack();
         relay.setSigningPolicySetter(address(0));
+        // Exempt the predicted DVN so the earlier fee pre-flight passes and
+        // the check under test is the one that fires.
+        relay.setFeeExempt(harness.predictedDvn(address(harness)), true);
 
         vm.expectRevert(bytes("fdcHomeEid must not be this chain's eid: its Relay is a mirror"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
+    }
+
+    function testMirrorWithoutDvnExemptionReverts() public {
+        // verifyPacket sends no value, so a mirror that has not exempted the
+        // DVN's (predicted) address cannot serve it; the run must stop before
+        // anything deploys.
+        MockRelay relay = _relayForStack();
+        relay.setSigningPolicySetter(address(0));
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            "\"localEid\":40294",
+            "\"localEid\":40161"
+        );
+
+        vm.expectRevert(bytes("mirror Relay does not fee-exempt this DVN's address: seed the exemption first"));
+        harness.runWith(json, address(harness));
 
         assertEq(address(harness.getDeployedDvn()), address(0), "nothing should deploy");
     }

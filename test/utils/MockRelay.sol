@@ -27,6 +27,13 @@ contract MockRelay {
     // script reads this to tell the FDC home chain from a mirror.
     address public signingPolicySetter;
 
+    // Predecessor delegation: models the canonical Relay's zero-value
+    // forwarding (rounds below the cutover go to `oldRelay` with no value; a
+    // charging predecessor rejects the call itself), not its full refund and
+    // false-return handling.
+    MockRelay public oldRelay;
+    uint256 public startingVotingRoundIdForInitialRewardEpochId;
+
     // When set, `verify` reenters `reenterTarget` with `reenterData` once, for
     // the tests that drive the live-vote guard through a reentrant submission.
     address public reenterTarget;
@@ -78,6 +85,16 @@ contract MockRelay {
         feeExemptAddress[_account] = _exempt;
     }
 
+    function setPredecessor(
+        MockRelay _oldRelay,
+        uint256 _startingVotingRound
+    )
+        external
+    {
+        oldRelay = _oldRelay;
+        startingVotingRoundIdForInitialRewardEpochId = _startingVotingRound;
+    }
+
     function setFinalized(
         uint256 _protocolId,
         uint256 _votingRound,
@@ -117,6 +134,12 @@ contract MockRelay {
     {
         if (verifyShouldRevert) {
             revert MockRelayRevert();
+        }
+        if (address(oldRelay) != address(0) && _votingRound < startingVotingRoundIdForInitialRewardEpochId) {
+            lastValue = msg.value;
+            verifyCallCount++;
+            // No value forwarded; the predecessor's own fee gate decides.
+            return oldRelay.verify(_protocolId, _votingRound, _leaf, _proof);
         }
         uint256 fee = feeExemptAddress[msg.sender] ? 0 : feeByProtocol[_protocolId];
         require(msg.value >= fee, "too low fee");

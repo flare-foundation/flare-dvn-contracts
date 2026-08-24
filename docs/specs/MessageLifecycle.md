@@ -247,19 +247,15 @@ chain.*
 
 ### 3a. `verifyPacket` — cast this DVN's vote
 
-`FdcVerifierDVN.verifyPacket{value: relayFee}(proof)` — **permissionless**
+`FdcVerifierDVN.verifyPacket(proof)` — **permissionless** and **non-payable**
 (anyone with a valid proof may call; `whenNotPaused` is the only gate):
-1. `require(msg.value >= effectiveRelayFee())`, then `relay.verify{value:
-   effectiveRelayFee()}(FDC_PROTOCOL_ID=200, votingRound, leaf, merkleProof)`
-   — proves the attestation against the FDC root. `effectiveRelayFee()` is
-   zero while this DVN is fee-exempt in the Relay and
-   `protocolFeeInWei(200)` otherwise. **Exactly** that amount is forwarded,
-   and any excess is refunded to the caller after the vote is cast; a failed
-   refund reverts the whole call, Relay payment and vote included. Exact
-   forwarding is load-bearing rather than tidy: the DVN proxy cannot receive
-   a plain value transfer, so letting the Relay refund it would revert every
-   overpaying call. If anything later reverts, the payment rolls back with it
-   (the gas is still spent).
+1. `relay.verify(FDC_PROTOCOL_ID=200, votingRound, leaf, merkleProof)` with
+   **no value** — proves the attestation against the FDC root. The DVN
+   computes no fee and carries none: every supported deployment charges it
+   nothing for protocol 200, so verification costs the caller only gas.
+   If a mirror loses its exemption while requiring a nonzero fee, it
+   rejects the zero-value call and the whole verification fails closed. If
+   anything later reverts, so does this call (the gas is still spent).
 2. Validate the attestation shape and decode the packet: exactly one requested
    and returned event, successful transaction, non-removed `PacketSent` log
    with the right signature, minimum 113-byte packet, supported version, and
@@ -349,8 +345,9 @@ option that the OApp must also enforce. Then it calls
 (e.g. an OFT mints to the recipient). If the OApp callback reverts, the
 clearing rolls back and delivery can be retried. **Delivered.**
 
-*DVN cost: step 3a is at the operator's expense — destination gas + the FDC
-relay fee, from the operator's destination-chain treasury.*
+*DVN cost: step 3a is at the operator's expense — destination gas only,
+from the operator's destination-chain treasury. The `Relay` charges this
+DVN nothing.*
 
 ---
 
@@ -407,7 +404,7 @@ nilify alone is not enough: the OApp must also rotate its receive-ULN config.
 SOURCE chain (native S)                    DESTINATION chain (native D)
 ──────────────────────                     ───────────────────────────
 send: OApp pays fee (S)                     verifyPacket: operator spends gas (D)
-  → EndpointV2 → SendUln302.fees[dvn]         + FDC relay fee  (D)
+  → EndpointV2 → SendUln302.fees[dvn]        (Relay charges us nothing)
         (accrued)
         │
 withdrawFee (pull, any time):

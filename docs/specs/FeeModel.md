@@ -84,8 +84,11 @@ must not itself be silently absent.
 
 A per-destination fixed margin, denominated in USD at `1e18` scale and
 converted to source-native wei at quote time using the PriceFeed's own
-`nativeTokenPriceUSD`. It covers the FDC attestation fee, the Relay
-protocol fee, and the operator's margin. It must be nonzero: it is the
+`nativeTokenPriceUSD`. It covers the FDC attestation fee and the
+operator's margin. It does **not** cover a destination `Relay` protocol
+fee: this DVN is charged nothing to verify, and a Relay that did charge it
+would block verification rather than raise a cost to recover. It must be
+nonzero: it is the
 only margin over modelled cost, so an unpriced destination should revert
 rather than quote bare gas.
 
@@ -144,9 +147,9 @@ wei via its price ratio.
 ## What the fee does and does not cover
 
 `fixedUsd` budgets the per-packet costs that are not modelled gas: the FDC
-attestation request, the Relay protocol fee where one applies, the
-amortized cost of relaying each epoch's signing-policy update to a mirror,
-and the operator's margin.
+attestation request, the amortized cost of relaying each epoch's
+signing-policy update to a mirror, and the operator's margin. Not the
+destination `Relay`'s protocol fee — this DVN is charged none.
 
 It has **no semantic upper bound** beyond `uint128`. That is deliberate:
 `setDstConfigs` is timelocked, so a mistyped value sits in a queued,
@@ -154,10 +157,11 @@ reviewable call rather than landing instantly, and review is the control
 instead of a hardcoded ceiling.
 
 Note also what the fee lib does *not* read. The Relay's own protocol fee
-and this DVN's exemption from it are governed separately, on the Relay,
-and the fee lib has no visibility into either — so `fixedUsd` has to be
-monitored against the *effective* Relay cost rather than assumed to track
-it. A Relay fee change is not a fee-lib event.
+and this DVN's exemption from it are governed separately, on the Relay, and
+the fee lib has no visibility into either — but it needs none: this DVN is
+charged nothing to verify, so no part of the quote stands in for a Relay
+fee. A Relay that did charge us would block verification outright rather
+than raise a cost `fixedUsd` should have covered.
 
 The PriceFeed is its own governance domain too: it is upgradeable, and its
 owner sets the price-ratio denominator, the per-destination fee model, the
