@@ -463,7 +463,7 @@ contract DeployDvnStackTest is Test {
     // Restated activation constants, per mesh.
     address private constant MAINNET_CANONICAL_DEPLOYER = address(0);
     address private constant MAINNET_EXPECTED_DVN_PROXY = address(0);
-    address private constant TESTNET_CANONICAL_DEPLOYER = address(0);
+    address private constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
     address private constant TESTNET_EXPECTED_DVN_PROXY = address(0);
 
     function testTheDvnLandsWhereThePredictionSays() public {

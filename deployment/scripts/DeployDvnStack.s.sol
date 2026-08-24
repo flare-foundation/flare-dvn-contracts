@@ -103,7 +103,7 @@ contract DeployDvnStack is Script {
     // agrees with. Zero until the account is chosen, which blocks every
     // non-local run on that mesh.
     address internal constant MAINNET_CANONICAL_DEPLOYER = address(0);
-    address internal constant TESTNET_CANONICAL_DEPLOYER = address(0);
+    address internal constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
 
     // The mesh's DVN address, and its whole production activation: while
     // zero, its runs rehearse - deploying at the rehearsal-salt address,
