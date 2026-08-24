@@ -152,7 +152,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts atomically, including the Relay fee, when the active
+     * @notice Reverts atomically when the active
      *         vote is at least as strong as the submitted proof.
      * @param storedConfirmations The active vote's confirmations.
      */
@@ -300,27 +300,6 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when `msg.value` does not cover the Relay verification fee.
-     * @param required The Relay fee in wei.
-     * @param provided The value supplied by the caller.
-     */
-    error InsufficientRelayFee(
-        uint256 required,
-        uint256 provided
-    );
-
-    /**
-     * @notice Reverts when excess `msg.value` cannot be returned to the
-     *         `verifyPacket` caller.
-     * @param recipient The caller receiving the refund.
-     * @param amount The attempted refund in wei.
-     */
-    error ExcessFeeRefundFailed(
-        address recipient,
-        uint256 amount
-    );
-
-    /**
      * @notice Reverts when `assignJob` receives non-zero `msg.value`. The job
      *         fee is the value `assignJob` returns, which the send library
      *         accrues; nothing should be sent with the call, and the DVN has
@@ -352,9 +331,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Verifies an FDC proof of a source `PacketSent` log and forwards
      *         its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.
-     * @dev Forwards exactly `effectiveRelayFee()` to the Relay and refunds any
-     *      excess to the caller after verification. The caller must accept the
-     *      refund when it overpays; an exact payment requires no receive hook.
+     * @dev Non-payable: the Relay is called with no value. Every supported
+     *      deployment charges this DVN nothing for `FDC_PROTOCOL_ID`, so
+     *      verification is free by design and the caller pays only gas.
      *      The proof must meet the source confirmation floor; the proven
      *      count is forwarded. A submission that does not strengthen the
      *      active vote reverts atomically (`AlreadyVerified`). Probe
@@ -364,7 +343,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     function verifyPacket(
         IEVMTransaction.Proof calldata _proof
     )
-        external payable;
+        external;
 
     /**
      * @notice Buys a verification job for one outbound packet. Callable only
@@ -420,22 +399,6 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         returns (uint256);
 
     /**
-     * @notice Returns the fee this DVN currently forwards for one FDC proof.
-     * @dev Returns zero while the DVN is exempt in the Relay; otherwise
-     *      returns `protocolFeeInWei(FDC_PROTOCOL_ID)`. The configured Relay
-     *      must expose `feeExemptAddress`; legacy Relays without that getter
-     *      are not supported.
-     *      Reads the currently configured Relay only, so it is not
-     *      round-sensitive: for a voting round below that Relay's cutover
-     *      boundary the call is served by a predecessor with its own fee
-     *      schedule, which this value does not reflect.
-     * @return The effective Relay verification fee in wei.
-     */
-    function effectiveRelayFee()
-        external view
-        returns (uint256);
-
-    /**
      * @notice Returns whether the FDC root for a voting round is finalized.
      * @param _votingRound The FDC voting round id.
      * @return True if the root is finalized on the Relay.
@@ -456,7 +419,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *        target it computes (the receive-ULN `confirmations`, this DVN's
      *        source floor, and the confirmations assigned with the job).
      * @dev Reflects only live ULN state; it does not check proof validity,
-     *      pause state, source config, or Endpoint lifecycle. Reverts with
+     *      source config, or Endpoint lifecycle. Reverts while paused, so the
+     *      worker probe fails closed instead of green-lighting a proof
+     *      purchase `verifyPacket` would reject — though a pause can still
+     *      land between a successful probe and the submission. Reverts with
      *      `ConfirmationsExceedFdcMax` above 65,535, which no FDC proof can
      *      satisfy — a silent `true` would loop the worker.
      */

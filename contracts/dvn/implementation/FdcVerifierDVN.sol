@@ -12,7 +12,6 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
 import {PausableWithRoles} from "../../utils/implementation/PausableWithRoles.sol";
 import {IFdcVerifierDVN} from "../../userInterfaces/IFdcVerifierDVN.sol";
 import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
-import {IRelayFeeExemption} from "../interface/IRelayFeeExemption.sol";
 import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 
 /**
@@ -27,6 +26,7 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  *      immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
  *      rotate affected OApps' receive config (AGENTS.md).
+ * @custom:security-contact security@flare.network
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.AddressSet;
@@ -98,21 +98,15 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     function verifyPacket(
         IEVMTransaction.Proof calldata _proof
     )
-        external payable
+        external
         whenNotPaused
     {
-        uint256 relayFee = effectiveRelayFee();
-        require(msg.value >= relayFee, InsufficientRelayFee(relayFee, msg.value));
-        uint256 excessFee = msg.value - relayFee;
-
         // The canonical Relay reverts internally on an invalid Merkle proof;
         // InvalidProof() only fires if a Relay returns false without
         // reverting. A bad proof reverts this call either way.
         bytes32 leaf = keccak256(abi.encode(_proof.data));
-        // Destination is `relay`, set once at initialization with no setter.
-        // slither-disable-next-line arbitrary-send-eth
         require(
-            relay.verify{value: relayFee}(
+            relay.verify(
                 FDC_PROTOCOL_ID,
                 _proof.data.votingRound,
                 leaf,
@@ -144,8 +138,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
         // a new or stronger vote. A commit clears it when the config it
         // resolved includes this DVN, allowing legitimate re-verification
-        // (e.g. nilify recovery). Redundant submissions revert atomically,
-        // including the Relay fee.
+        // (e.g. nilify recovery). Redundant submissions revert atomically.
         bytes32 headerHash = keccak256(packet.header());
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
@@ -161,14 +154,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         );
 
         _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash);
-
-        // Refund only after verification and the ULN vote. A failed refund
-        // reverts the entire transaction, including the Relay payment and vote.
-        if (excessFee != 0) {
-            // solhint-disable-next-line avoid-low-level-calls
-            (bool success, ) = payable(msg.sender).call{value: excessFee}("");
-            require(success, ExcessFeeRefundFailed(msg.sender, excessFee));
-        }
     }
 
     /// @inheritdoc IFdcVerifierDVN
@@ -348,6 +333,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         uint64 _minConfirmations
     )
         external view
+        whenNotPaused
         returns (bool)
     {
         // A requirement above the FDC ceiling can never be met, so answering
@@ -381,17 +367,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         onlyOwnerWithTimelock
     {
         super.upgradeToAndCall(_newImplementation, _data);
-    }
-
-    /// @inheritdoc IFdcVerifierDVN
-    function effectiveRelayFee()
-        public view
-        returns (uint256)
-    {
-        if (IRelayFeeExemption(address(relay)).feeExemptAddress(address(this))) {
-            return 0;
-        }
-        return relay.protocolFeeInWei(FDC_PROTOCOL_ID);
     }
 
     /// @dev Empty: authorization is `onlyOwnerWithTimelock` on the

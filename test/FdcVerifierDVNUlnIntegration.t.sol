@@ -112,10 +112,10 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     // taken inside a call.
     uint256 private constant INTRINSIC_GAS = 21_000;
 
-    // Regression ceiling on the stable fixture, a few percent above the 116,240
+    // Regression ceiling on the stable fixture, a few percent above the 101,983
     // it reports today. The budget alone leaves enough slack that execution
     // could triple and still pass.
-    uint256 private constant STABLE_GAS_CEILING = 125_000;
+    uint256 private constant STABLE_GAS_CEILING = 108_000;
 
     // The capacity the configured budgets imply, which the worker must not
     // exceed: a proof deep enough for 65,536 attestations in one round - FDC
@@ -132,14 +132,11 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     // Independent copy of the production protocol id.
     uint256 private constant FDC_PROTOCOL_ID_T = 200;
 
-    // A relay fee, so the fee-forwarding branch is measured rather than skipped.
-    uint256 private constant RELAY_FEE = 1 gwei;
-
     function testStableFixtureVerifyGasAgainstAFaithfulRelay() public {
         IEVMTransaction.Proof memory proof = _validProof();
         FdcVerifierDVN measured = _faithfulStack(proof);
 
-        measured.verifyPacket{value: RELAY_FEE}(proof);
+        measured.verifyPacket(proof);
         uint256 used = _lastCallGas();
 
         // solhint-disable-next-line no-console
@@ -163,7 +160,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         IEVMTransaction.Proof memory proof = _sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH);
         FdcVerifierDVN measured = _faithfulStack(proof);
 
-        measured.verifyPacket{value: RELAY_FEE}(proof);
+        measured.verifyPacket(proof);
         uint256 billed = _lastCallGas() + INTRINSIC_GAS;
 
         // solhint-disable-next-line no-console
@@ -193,7 +190,6 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         returns (FdcVerifierDVN measured)
     {
         FaithfulRelay faithful = new FaithfulRelay();
-        faithful.setFee(FDC_PROTOCOL_ID_T, RELAY_FEE);
         faithful.setMerkleRoot(
             FDC_PROTOCOL_ID_T,
             _proof.data.votingRound,
@@ -225,7 +221,6 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         );
         // ReceiveUln302.verify has no caller gate and keys votes by msg.sender, so
         // this DVN needs no ULN config of its own to record one.
-        vm.deal(address(this), RELAY_FEE);
     }
 
     /// @dev Folds a leaf with its siblings the way the Relay's Merkle check does.

@@ -9,6 +9,7 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
  * @notice ERC1967 UUPS proxy that initializes `FdcDVNFeeLib` and provides
  *         the stable address configured on the DVN; upgrades use the fee
  *         lib's owner-timelock path.
+ * @custom:security-contact security@flare.network
  */
 contract FdcDVNFeeLibProxy is ERC1967Proxy {
     /**

@@ -33,8 +33,8 @@ these are off-chain obligations, not alerts the contracts can raise:
   watch for the equivalence diverging. An immutable one has neither: confirm
   once that the deployed runtime is the reviewed one, then watch its
   configuration and any embedded authority. Either way its **posted**
-  `protocolFeeInWei` belongs on the list, because our forwarded fee has to
-  keep matching it — see Relay migrations below.
+  `protocolFeeInWei` belongs on the list, because it has to be zero — we
+  forward none — see Relay migrations below.
 - **The LayerZero receive library each route resolves to.** Our votes go
   into the one `ReceiveUln302` the DVN is configured with — one pointer for
   every source and every OApp — while LayerZero resolves libraries per
@@ -59,42 +59,50 @@ these are off-chain obligations, not alerts the contracts can raise:
   not enumerable, so this means polling the getters and inspecting owner and
   updater calldata. Subscribing to its events shows only ownership transfer
   and proxy upgrades - never a setter.
-- **The `Relay`'s Safe-governed fee state on every mirror**: the protocol
-  fee, this DVN's exemption, and the fee-collection address. A Safe quorum
-  cannot forge a verification. Raising the fee or revoking our exemption
-  makes verification cost more and breaks any caller still sending the old
-  amount; a reverting fee collector blocks paid verification outright.
-  Alert on changes rather than discovering them through a failing
+- **This DVN's fee exemption on every mirror**. The `Relay`'s governance
+  cannot forge a verification, but revoking the exemption breaks the
+  invariant this DVN is deployed under, and stops verification outright on
+  any mirror whose protocol-200 fee is nonzero. The exemption is evaluated
+  before either fee mode, and without it both fail closed: in native mode
+  `verifyPacket` sends no value and cannot pay; in `feeToken` mode the
+  Relay pulls the fee via `safeTransferFrom`, which fails on the DVN's
+  absent allowance. Recovery is restoring the exemption on the Relay;
+  paying the fee is not a supported workaround — the DVN cannot attach
+  value, and adding fee handling would require a separately audited
+  upgrade. A zero-fee mirror survives the revocation, but only
+  until someone raises the fee. Alert on the exemption, the fee, and
+  `feeToken` rather than discovering a change through a failing
   `verifyPacket`.
-- **The Safe plane behind that state**: `GovernanceSettingsApplied` and
-  `GovernanceOwnerConfigUpdated`, plus the admitted owners, threshold,
-  active config hash and nonce state, and whether they still match the live
-  source Safe. After any fee or exemption change, re-check predecessor fee
-  compatibility on every chain that can still serve pre-boundary rounds — an
-  edit that is correct for new rounds can break historical ones.
+- **The `Relay`'s own timelock queue**: `CallTimelocked`,
+  `TimelockedCallExecuted`, `TimelockedCallCanceled` and
+  `TimelockDurationSet`, plus its owner. A queued `Relay` upgrade is
+  visible for the length of its delay, and that window is the only warning
+  before `verify` can be replaced — pausing here is immediate and does not
+  wait for any timelock.
 - **Config-change events on our own contracts**: `SrcConfigSet` /
   `SrcConfigRemoved`, `DstConfigSet` / `DstConfigRemoved`, `FeeLibSet`,
   `PriceFeedSet`, `VerifyGasSet`, `RootRelayGasSet`, `TimelockDurationSet`,
   `FeeWithdrawn`, `ReceiveUln302Set`, the message-library and pause-role
   events, and `Upgraded`.
   Any of these you did not authorize is an incident. Only the timelocked
-  ones should also match a queue entry — removals and pause are immediate
-  by design and never pass through the queue at all.
+  ones should also match a queue entry — the route-stopping removals,
+  `removeUnpausers` and pause are immediate by design and never pass
+  through the queue at all; pauser removal does queue.
 - **Queued timelocked calls.** Keep an authoritative off-chain index
   reconstructed from `CallTimelocked`, `TimelockedCallCanceled` and
-  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer.
+  `TimelockedCallExecuted`. Queued calls have no expiry and no proposer,
+  and `CallTimelocked` is an upsert: re-queuing identical calldata resets
+  the ETA, so the latest event per call hash determines its live state.
 - **`OwnershipTransferred`.** Governance transfer is one atomic step, so
   treat this as a P0 alert rather than something with a review window.
-- **Pause-role membership**, since grants and revocations are timelocked
-  and therefore visible in advance.
+- **Pause-role membership**: grants and pauser revocations are timelocked
+  and therefore visible in advance; unpauser removal is immediate, the
+  remedy against a compromised unpauser.
 - **Our own contract state**, read back directly rather than inferred from
   those events: the implementation behind each proxy, the owner, and the
   timelock duration.
 - **Paused state per chain**, so a pause is never discovered by noticing
   that verification stopped.
-- **`effectiveRelayFee()` per chain**, plus whether the Relay's fee
-  collector still accepts payment — a reverting collector blocks paid
-  verification as effectively as a fee rise.
 - **Worker health**: backlog, proof-purchase failures, and proof retention.
   A silent worker looks identical to a quiet mesh.
 - **Money on both sides**: accrued fees in each source chain's send
@@ -105,8 +113,9 @@ these are off-chain obligations, not alerts the contracts can raise:
 
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
-| `pause()` | any pauser | stops new `verifyPacket` before any Relay fee is spent, and both send-side entry points (`getFee`, `assignJob`) | none |
+| `pause()` | any pauser | stops new `verifyPacket` before any destination gas is spent, both send-side entry points (`getFee`, `assignJob`), and the `needsVerification` probe | none |
 | `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
+| `removeUnpausers` | owner | a compromised unpauser can no longer undo a pause; restoring one (`addUnpausers`) is timelocked | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
 | `removeSrcConfigs` | owner | stops **new** votes from that source | none |
 | `cancelTimelockedCall` | owner | drops a queued call | none |
@@ -210,6 +219,12 @@ source drops the whole batch — re-queue the rest.
 A failed execution attempt restores the deleted queue entry, so a stale
 entry stays live until explicitly cancelled.
 
+Re-queuing identical calldata does not error: the queue is an upsert keyed
+by calldata hash, so the pending ETA resets — a matured call's included.
+Only the owner queues, and no normal workflow queues the same call twice
+before the first executes, so treat an unexplained re-queue of a pending
+call as an incident rather than noise.
+
 The same hygiene applies outside incidents: cancel a superseded
 `setTimelockDuration` as soon as its replacement is queued.
 
@@ -278,48 +293,46 @@ removing a library**, or temporarily re-add it — which also restores its
 
 A `Relay` cutover — a new deployment whose `oldRelay` points at the current
 one — moves `startingVotingRoundIdForInitialRewardEpochId` forward. Rounds
-below that boundary are served by the old Relay, which charges **its** fee
-schedule and does not honor this DVN's exemption on the new Relay.
+below that boundary are served by the old Relay, with no native value
+forwarded by the successor. The upcoming replacement creates the only
+additional boundary currently planned — the first transition on the home
+chain; subsequent changes, on every chain, are planned as in-place
+upgrades, which create no new `oldRelay` link and move no boundary.
 
-Our quote is round-agnostic: `effectiveRelayFee()` reads the new Relay only
-and forwards exactly that. The delegation branch, meanwhile, forwards the
-predecessor's **posted** `protocolFeeInWei` — not what that predecessor
-would charge us, since no exemption applies on this path — and refunds the
-difference to its caller. So a below-boundary round reverts unless the two
-amounts are equal: `TooLowFee` if ours is lower, which includes being exempt
-against a nonzero posted fee, and `RefundFailed` if ours is higher, since
-the refund lands on the DVN proxy, which cannot receive a plain transfer.
+`verifyPacket` sends no value, so there is nothing to misprice or refund.
+Payment safety rests on that zero-value call, and on the delegated path the
+updated Relay additionally forwards no value itself — no fee reads are
+needed or performed. The updated Relay's code enforces only its immediate
+link (a predecessor must be home mode, and a mirror cannot carry one); the
+chain's full shape — at most three Relays, every hop home mode — is the
+reviewed deployment history and rollout policy, validated once at Relay
+migration review, not re-derived on every DVN deployment. Authenticity
+still rests entirely on predecessor code provenance, as the trust model
+records.
 
-This does not arise in normal operation: attestations are bought as packets
-are sent, so their rounds are always above the boundary. It arises only for
-packets attested *before* a cutover and verified *after* it.
+Two conditions do most of the work. A compatible planned Relay **upgrade**
+does not move the boundary — only a fresh deployment with `oldRelay` set
+does — though a UUPS upgrade could in principle change any of this
+behavior, which is the upgrade-owner trust the trust model already
+records. And a home Relay's fee is zero by construction under the
+supported implementation, so home chains satisfy this at every hop without
+an exemption.
 
-Two conditions narrow it further. A Relay **upgrade** does not move the
-boundary — only a fresh deployment with `oldRelay` set does, so an
-in-place UUPS upgrade is not a cutover. And on an FDC-home Relay the
-protocol fee is permanently zero by construction, so the mismatch is
-impossible there; it can only affect a replaced mirror.
+That leaves mirrors, where the fee may be nonzero and our exemption is what
+makes verification free. A supported mirror never delegates — the updated
+Relay's code forbids it
+from carrying an `oldRelay` — so a mirror is only ever the local check.
+Before replacing one, confirm the replacement keeps that shape and seeds
+this DVN's exemption; a replacement without it is dark from block one the
+moment a nonzero protocol-200 fee is posted, and in breach of the
+deployment invariant either way.
 
-Before replacing a mirror Relay, therefore: let in-flight packets verify
-first, or audit fee compatibility across the **whole** predecessor chain —
-a predecessor may delegate to an older Relay in turn, so every boundary
-counts. Three rules, each a consequence of how the forwarding is written:
+The failure is loud and fails closed: `relay.verify` reverts and no packet
+is verified on that chain. In-flight sales on other chains do not stop by
+themselves, so treat it as an incident and pause the affected routes.
 
-- Our effective fee at the configured Relay must **equal** the immediate
-  predecessor's posted fee. Not "cover" it: the surplus is refunded to us,
-  and the refund is what reverts.
-- Every further hop that forwards-and-refunds needs the same equality
-  against *its* predecessor's posted fee. A hop that keeps overpayment
-  instead — the pre-Safe implementation forwards `msg.value` untouched and
-  sweeps it to its collector — only needs its posted fee not to exceed what
-  arrives.
-- A predecessor must **not exempt its successor** while posting a nonzero
-  fee. It would charge zero against the forwarded amount and refund all of
-  it to the successor Relay, which has no payable receive path either. An
-  exemption meant as a courtesy is a route outage.
-
-Chains whose Relay has no predecessor (`oldRelay == address(0)`) cannot hit
-any of this.
+Chains whose Relay has no predecessor (`oldRelay == address(0)`) reduce to
+the local check alone.
 
 ## Receive-library migrations
 
@@ -332,7 +345,7 @@ the move set none at all, the same votes go somewhere that route's commit
 never looks.
 
 Nothing reverts in either case: `ReceiveUln302.verify` has no caller gate,
-so we pay the Relay fee, write the vote, and `needsVerification` reports
+so we spend the gas, write the vote, and `needsVerification` reports
 the packet as done whether or not anyone can still use it. Only an
 `isValidReceiveLibrary(receiver, srcEid, ourUln)` pre-check tells the two
 apart.

@@ -5,9 +5,9 @@ import {IPausableWithRoles} from "../../userInterfaces/IPausableWithRoles.sol";
 
 /**
  * @title IIPausableWithRoles
- * @notice Internal interface for `PausableWithRoles`: the owner-only,
- *         timelocked role-management surface, on top of the user-facing
- *         `IPausableWithRoles`.
+ * @notice Internal interface for `PausableWithRoles`: the owner-only
+ *         role-management surface — timelocked except `removeUnpausers` —
+ *         on top of the user-facing `IPausableWithRoles`.
  */
 interface IIPausableWithRoles is IPausableWithRoles {
 
@@ -39,7 +39,9 @@ interface IIPausableWithRoles is IPausableWithRoles {
         external;
 
     /**
-     * @notice Removes unpauser addresses. Owner-only and timelocked.
+     * @notice Removes unpauser addresses. Owner-only and immediate: removal
+     *         can only keep the system paused, so delaying it would protect
+     *         a compromised unpauser instead of the system.
      * @param _unpausers The addresses to revoke the unpauser role from.
      */
     function removeUnpausers(

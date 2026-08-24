@@ -142,6 +142,15 @@ abstract contract OwnableWithTimelock is OwnableUpgradeable, IOwnableWithTimeloc
         }
     }
 
+    /// @dev An upsert keyed solely by `keccak256(_encodedCall)`: queuing
+    ///      calldata that is already pending replaces its ETA — including
+    ///      pushing a matured call's ETA forward — and emits a regular
+    ///      `CallTimelocked`, indistinguishable from a fresh queueing. The
+    ///      latest emitted (and stored) ETA is the authoritative one, and two
+    ///      identical calls can never be pending concurrently. Only the owner
+    ///      queues, so an overwrite is always governance's own act — a double
+    ///      submission or a deliberate re-schedule — never a third party's,
+    ///      and no normal workflow queues identical calldata twice.
     function _recordTimelockedCall(
         bytes calldata _encodedCall
     )
