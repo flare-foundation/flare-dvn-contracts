@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { Abi } from "viem";
-import { createPublicClient, http, keccak256, getAddress } from "viem";
+import { createPublicClient, getAddress, http, keccak256 } from "viem";
 
 // Post-broadcast verification: reads the target chain and compares what
 // actually landed against the chain config and the pinned constants, before
@@ -41,6 +41,27 @@ function loadAbi(name: string): Abi {
 
 const dvnAbi = loadAbi("FdcVerifierDVN");
 const feeLibAbi = loadAbi("FdcDVNFeeLib");
+
+// Foreign Relay surface, pasted rather than loaded: the Relay is not built
+// here.
+const relayAbi = [
+  {
+    type: "function",
+    name: "signingPolicySetter",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
+  {
+    type: "function",
+    name: "feeExemptAddress",
+    stateMutability: "view",
+    inputs: [{ type: "address" }],
+    outputs: [{ type: "bool" }],
+  },
+] as const;
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 type Check = { name: string; ok: boolean; detail?: string };
 const checks: Check[] = [];
@@ -201,6 +222,32 @@ async function main(): Promise<void> {
     `[${wantLibs.join(",")}]`,
     `[${gotLibs.join(",")}]`
   );
+
+  // The invariant verifyPacket rests on: whichever Relay serves a round this
+  // DVN verifies charges it zero. The Relay's code delivers payment safety
+  // and its immediate predecessor link; the chain beyond that is reviewed
+  // deployment history, validated at Relay migration review. The one
+  // mutable deployment state to recheck here is the mirror exemption,
+  // against the address that actually landed.
+  const relayAddr = config.relay as `0x${string}`;
+  const setter = (await client.readContract({
+    address: relayAddr,
+    abi: relayAbi,
+    functionName: "signingPolicySetter",
+    ...at,
+  })) as string;
+  if (setter === ZERO_ADDRESS) {
+    check(
+      "mirror Relay fee-exempts the deployed DVN",
+      await client.readContract({
+        address: relayAddr,
+        abi: relayAbi,
+        functionName: "feeExemptAddress",
+        args: [dvn],
+        ...at,
+      })
+    );
+  }
 
   const srcConfigs = config.srcConfigs ?? [];
   const srcEids = (await client.readContract({

@@ -11,8 +11,8 @@ data providers, checked against a threshold — not the network validator set); 
 non-Flare `Relay` mirror keeps that authenticity (permissionless relaying,
 signature-authenticated roots) but adds a liveness dependency, trust in its
 initialization, and trust in its per-chain UUPS upgrade owner (not a
-ProxyAdmin - the intended Relay authorizes upgrades with a plain owner check),
-and our own UUPS upgrades add governance
+ProxyAdmin - the intended Relay authorizes upgrades through its own owner
+timelock), and our own UUPS upgrades add governance
 to the trust model (see Trust model). Flare-family chains can themselves be
 LayerZero endpoints.
 
@@ -25,10 +25,12 @@ non-empty per-DVN options) with a replaceable but never-clearable fee lib,
 which also may not quote zero. Sources are configured per LayerZero endpoint id
 and enumerable on-chain (`getConfiguredSrcEids`) - sources are the trust
 surface, so what the DVN accepts is a readable fact, not an event replay.
-Source additions, pause-role changes, timelock-duration changes, and upgrades
+Source additions, pause-role changes (except unpauser removal),
+timelock-duration changes, and upgrades
 use the owner timelock, as do the send-side wiring, the pricing setters
 (including `setPriceFeed`), the receive-library pointer and fee withdrawal;
-the removals that stop a route are the immediate owner operations. The
+the removals that stop a route, and `removeUnpausers`, are the immediate
+owner operations. The
 off-chain worker lives in another repository; the deployment tooling is in
 this one (`deployment/`).
 
@@ -131,10 +133,16 @@ exemptions are two, not one: the canonical-signer check (nothing derived from a
 development key is ever published, so local runs take any signer) and the
 address pin, which `_effectiveDvnPin` forces inactive so local always
 rehearses. A local run is therefore not a full production rehearsal. It also
-rejects a Relay predating the `feeExemptAddress` getter, which every
-`verifyPacket` reads: without the check that stack deploys clean and then
-cannot verify anything while it keeps selling jobs. The pre-flight also warns
-on a zero timelock or empty pause-role sets, all before anything is deployed. A
+requires a mirror Relay to already fee-exempt the predicted DVN address —
+the one mutable deployment state in the zero-charge invariant. Payment
+safety needs no fee reads (home mode cannot hold a fee, the delegated call
+forwards zero) and the predecessor topology is validated at Relay
+migration review, not per deploy. A mirror predating `feeExemptAddress` is
+rejected as unable to prove the exemption. Post-broadcast,
+`verify-deployment.ts` rechecks the
+same invariant against the address that landed. The
+pre-flight also warns on a zero timelock or empty pause-role sets, all before
+anything is deployed. A
 rerun after an interrupted broadcast deploys a fresh fee lib and abandons the
 earlier attempt's, so recovery carries no adoption machinery at all; only the
 DVN's address is single-use. Rerun only after a confirmed pre-DVN failure:
@@ -378,12 +386,15 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
-1. Reads the Relay's fee exemption for this DVN and, when non-exempt, its
-   configured FDC fee; `effectiveRelayFee` returns zero for an exempt DVN and
-   `protocolFeeInWei` otherwise. `verifyPacket` requires `msg.value` to cover
-   that effective fee and forwards exactly it to `relay.verify`. This verifier
-   version requires the updated Relay's `feeExemptAddress` getter; it does not
-   support a legacy Relay without that getter.
+1. Calls `relay.verify` with **no value**. `verifyPacket` is non-payable and
+   computes no fee: every supported deployment charges this DVN nothing for
+   protocol 200 — a mirror because it exempts this DVN, a home Relay because
+   its fee is zero by construction and cannot be set. The fail-closed case
+   is a mirror whose exemption lapses while its fee is nonzero: the Relay
+   rejects the zero-value call rather than being paid. Paying Relay fees
+   would first require a separately audited DVN upgrade. See
+   [deployment](docs/deployment.md) for the check that enforces the
+   exemption.
 2. Verifies the FDC attestation leaf against the `Relay` Merkle root
    (`relay.verify`). Authenticity follows the configured Relay: native Flare
    consensus, or the mirror trust described in the trust model.
@@ -402,13 +413,12 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
    emitter.
 7. Requires the submission to create or **strengthen** this DVN's live ULN vote
    (no-downgrade guard; a redundant submission reverts with `AlreadyVerified`
-   atomically, rolling the Relay fee back with it — the gas is still spent),
-   then calls `ReceiveUln302.verify(packetHeader, payloadHash,
-   provenConfirmations)` — the proof's proven value, not the config floor.
-8. Refunds any `msg.value` above the effective Relay fee to the original caller
-   as the final external action. A failed refund reverts the Relay payment and
-   ULN vote atomically. Because the DVN forwards the exact fee, it needs no
-   payable `receive` or `fallback` for Relay refunds.
+   atomically — the gas is still spent), then calls
+   `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
+   the proof's proven value, not the config floor.
+
+The DVN moves no value at any point and needs no payable `receive` or
+`fallback`.
 
 ### Send side
 
@@ -560,9 +570,11 @@ The split is by direction, not by contract, as a *tendency*: anything that
 expands capability, extends trust or can mis-price a route tends to wait, while
 incident levers stay immediate — so governance can always stop a route at once,
 it just cannot adjust one at once. Read the exact lists below rather than the
-slogan, because there are deliberate exceptions in both directions: pause-role
+slogan, because there are deliberate exceptions in both directions: pauser
 removal and `withdrawFee` are timelocked though they withdraw capability,
-while `transferOwnership` is immediate though it moves the trusted role.
+while `transferOwnership` and `removeUnpausers` are immediate — the former
+though it moves the trusted role, the latter because delaying it would
+shield a compromised unpauser.
 
 - `onlyOwnerWithTimelock`: `setSrcConfigs` (adding a source can weaken
   verification), `addMessageLibs` (an allowed library assigns jobs and is a
@@ -570,15 +582,16 @@ while `transferOwnership` is immediate though it moves the trusted role.
   `setDstConfigs`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
   mistyped value mis-prices or bricks a route while every gate still
   passes), `setReceiveUln302` (it moves where every future vote lands),
-  pause-role
-  management, `withdrawFee` (value extraction), `setTimelockDuration` (max 7
+  `addPausers`, `removePausers` and `addUnpausers`,
+  `withdrawFee` (value extraction), `setTimelockDuration` (max 7
   days), and `upgradeToAndCall` on both contracts. With a nonzero duration the
   owner's call only queues (`CallTimelocked`), anyone executes it after its ETA
   (`executeTimelockedCall`), and the owner can cancel; with duration zero it
   executes immediately. Lowering a nonzero duration itself traverses the
   current timelock.
 - Immediate `onlyOwner`: `removeSrcConfigs`, `removeMessageLibs` and
-  `removeDstConfigs` (the incident levers), `cancelTimelockedCall`, and
+  `removeDstConfigs` (the incident levers), `removeUnpausers` (the remedy
+  against a compromised unpauser), `cancelTimelockedCall`, and
   `transferOwnership` — one step and immediate, so the pre-flight's owner
   checks are the only guard against a wrong address.
 
@@ -587,7 +600,8 @@ that applies destination configs still executes them immediately.
 - `pause`/`unpause` are immediate and role-gated, and guard **both**
   `verifyPacket` and `assignJob`: the pause is a mesh-wide kill switch, so a
   paused instance stops taking on obligations as well as verifying. `getFee`
-  is guarded too, so a quote requested while paused fails instead of
+  and the `needsVerification` probe are guarded too, so a quote or probe
+  while paused fails instead of
   advertising a paused route - it is not a promise the later send will
   succeed, since the allowlist, pricing and pause state can all change in
   between. For a price while paused, read the fee lib directly. Production
@@ -596,11 +610,13 @@ that applies destination configs still executes them immediately.
   fast pause valve. A compromised pauser now controls both directions'
   liveness on its chain, including every outbound OApp that lists this DVN
   (LayerZero's fee loop has no `try`/`catch`), and a
-  compromised unpauser can defeat an emergency pause; **both remedies are
-  equally timelocked**, so the duration chosen for `setTimelockDuration` (max 7
-  days) is also the worst-case window for either. The timelock on removal is
-  deliberate: it is what keeps the pause valve alive when the owner key itself
-  is compromised.
+  compromised unpauser can defeat an emergency pause. The remedies differ
+  on purpose: **pauser removal is timelocked** — under an owner-key
+  compromise the delay keeps the pause valve alive — so the
+  `setTimelockDuration` choice (max 7 days) is the worst-case window for a
+  hostile pauser; **unpauser removal is immediate**, since abusing it only
+  keeps the system paused, while delaying it would shield a compromised
+  unpauser for the whole window.
 - Every proxy initializes with timelock duration zero; production configuration
   must set a nonzero duration explicitly. The tracked testnet configs use zero,
   so upgrades there execute immediately.
@@ -669,9 +685,11 @@ namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
 
 ### Incident response
 
-`pause()` (any pauser) is the fastest halt: it stops new `verifyPacket` calls
-before any Relay fee is spent, and new `assignJob` sales, without waiting for
-the timelock. It does not revoke votes already written to `ReceiveUln302`, and
+`pause()` (any pauser) is the fastest halt: on the receive side it stops new
+`verifyPacket` calls before any destination gas is spent and reverts the
+`needsVerification` probe; on the send side it stops `getFee` quotes and new
+`assignJob` sales. All without waiting for the timelock. It does not revoke
+votes already written to `ReceiveUln302`, and
 it does not cancel or refund jobs already sold - those stay paid obligations.
 **Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
 chain and verifies packets arriving at it - different packets - so pausing one
@@ -761,14 +779,16 @@ window all correct; a wrong genesis policy is not self-correcting through
 ordinary relay) and **liveness** (roots and policy updates must keep arriving).
 A Flare-family chain that is not the mesh's FDC home also runs a mirror.
 
-Under the intended Relay, **both modes are UUPS proxies whose upgrade is
-authorized by a plain owner check with no Relay-enforced delay**, so each
-deployment's per-chain owner can replace `verify` and therefore forge or reject
-proofs — the strongest role in the model, and separate from the Relay's Safe
-governance, which reaches protocol fees and the collector on mirrors and fee
-exemptions in both modes, but cannot upgrade or install a root. Check that
-owner per chain before onboarding. `docs/specs/TrustModel.md` is the canonical
-treatment.
+Under the intended Relay, **both modes are UUPS proxies whose upgrade goes
+through the Relay's own owner timelock** — the same `OwnableWithTimelock`
+this repo uses — so each deployment's per-chain owner (a multisig) can
+replace `verify` and therefore forge or reject proofs, the strongest role
+in the model. The delay makes a queued upgrade visible rather than
+preventing it. That same owner also governs protocol fees, the collector,
+the optional ERC-20 `feeToken` and fee exemptions, on mirrors only — home
+mode rejects them all. Check
+that owner per chain before onboarding. `docs/specs/TrustModel.md` is the
+canonical treatment.
 
 An OApp whose *effective* receive config admits a valid quorum using this
 DVN's vote and no independent DVN's - as the only required DVN with no
@@ -840,7 +860,7 @@ Four facts govern duplicates:
 1. `verifyPacket` guards on the DVN's **live** `ReceiveUln302` vote
    (`hashLookup[headerHash][payloadHash][dvn]`): a submission must create or
    strengthen it. A redundant or weaker submission reverts (`AlreadyVerified`)
-   atomically — Relay fee included — so an active vote can never be downgraded.
+   atomically, so an active vote can never be downgraded.
 2. A successful `commitVerification` deletes votes for the DVNs in the
    effective receive-ULN config used for that commit. Normally that includes
    this DVN, clearing its live-vote guard so re-verification becomes possible
@@ -853,14 +873,16 @@ Four facts govern duplicates:
    Whether a vote was initial or replaced a live one is not decidable from
    one event alone: a commit may have cleared the prior vote in between.
 4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
-   `eth_call`) reads only the live vote. It does not check pause state, source
-   configuration, proof/header validity, or Endpoint lifecycle — an
+   `eth_call`) reads only the live vote, and reverts while the DVN is
+   paused — treat that revert as a hard stop, not an error to retry. It does
+   not check source configuration, proof/header validity, or Endpoint
+   lifecycle — an
    already-committed, not-yet-nilified packet reads `true` whenever that
    commit consumed this DVN's vote, which is the normal case but not the only
-   one (point 2). Before buying
-   a proof the worker must additionally confirm that verification is not
-   paused, the source is still configured, and the packet is still verifiable
-   in the Endpoint lifecycle.
+   one (point 2). Before buying a proof the worker must additionally confirm
+   the source is still configured and the packet is still verifiable in the
+   Endpoint lifecycle; a pause can also land between a successful probe and
+   the submission, where `verifyPacket` still reverts.
 
 ## External Dependencies
 

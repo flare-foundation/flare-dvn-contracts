@@ -1200,8 +1200,9 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testPauseUnpauseImmediateEvenWithTimelock() public {
-        // Role management is timelocked, but pause/unpause themselves are not:
-        // an incident responder must act without waiting for the delay.
+        // Role management is timelocked (unpauser removal aside), but
+        // pause/unpause themselves are not: an incident responder must act
+        // without waiting for the delay.
         dvn.addPausers(_one(address(this)));
         dvn.addUnpausers(_one(address(this)));
         dvn.setTimelockDuration(TIMELOCK);
@@ -1349,64 +1350,93 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastConfirmations(), uint64(REQ_CONFS_B), "per-source confirmations");
     }
 
-    function testVerifyPacketForwardsExactRelayFee() public {
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        vm.deal(address(this), 1 ether);
+    function testVerifyPacketSendsNoValueToRelay() public {
+        dvn.verifyPacket(_validProof());
 
-        dvn.verifyPacket{value: 1 ether}(_validProof());
-
-        assertEq(address(relay).balance, 1 ether, "fee not forwarded");
-        assertEq(relay.lastValue(), 1 ether, "wrong fee forwarded");
+        assertEq(relay.lastValue(), 0, "value forwarded to Relay");
+        assertEq(address(relay).balance, 0, "Relay holds value");
+        assertEq(address(dvn).balance, 0, "value stuck in verifier");
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
     }
 
-    function testEffectiveRelayFeeUsesFeeForNonExemptDvn() public {
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+    function testVerifyPacketRejectsAttachedValue() public {
+        // Non-payable: attaching value reverts at the dispatcher, before the
+        // Relay or the ULN is reached. The caller is a funded EOA rather than
+        // this contract on purpose — a payable implementation would have
+        // accepted the value and refunded it successfully here, so a
+        // refund-failure revert would not distinguish the two.
+        address worker = address(0xBEEF);
+        vm.deal(worker, 1 ether);
+        bytes memory call_ = abi.encodeCall(IFdcVerifierDVN.verifyPacket, (_validProof()));
 
-        assertEq(dvn.effectiveRelayFee(), 1 ether);
+        vm.prank(worker);
+        // solhint-disable-next-line avoid-low-level-calls
+        (bool ok, ) = address(dvn).call{value: 1 ether}(call_);
+
+        assertFalse(ok, "value accepted by a non-payable entry point");
+        assertEq(relay.verifyCallCount(), 0, "Relay reached despite attached value");
+        assertEq(uln.callCount(), 0, "ULN reached despite attached value");
+        assertEq(worker.balance, 1 ether, "caller lost value");
     }
 
-    function testEffectiveRelayFeeIsZeroForExemptDvn() public {
+    function testVerifyPacketSucceedsWhileExemptAgainstPostedFee() public {
+        // A mirror Relay posts a fee and exempts this DVN; the exemption is
+        // what makes the zero-value call payable there.
         relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         relay.setFeeExempt(address(dvn), true);
 
-        assertEq(dvn.effectiveRelayFee(), 0);
-    }
+        dvn.verifyPacket(_validProof());
 
-    function testVerifyPacketRefundsOverpayment() public {
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        address worker = address(0xBEEF);
-        vm.deal(worker, 3 ether);
-
-        vm.prank(worker);
-        dvn.verifyPacket{value: 3 ether}(_validProof());
-
-        assertEq(address(relay).balance, 1 ether, "wrong fee retained by Relay");
-        assertEq(relay.lastValue(), 1 ether, "overpayment forwarded to Relay");
-        assertEq(worker.balance, 2 ether, "overpayment not refunded");
-        assertEq(address(dvn).balance, 0, "value stuck in verifier");
-    }
-
-    function testVerifyPacketRefundsAllValueForExemptDvn() public {
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        relay.setFeeExempt(address(dvn), true);
-        address worker = address(0xBEEF);
-        vm.deal(worker, 3 ether);
-
-        vm.prank(worker);
-        dvn.verifyPacket{value: 3 ether}(_validProof());
-
-        assertEq(address(relay).balance, 0, "exempt Relay fee charged");
-        assertEq(relay.lastValue(), 0, "value forwarded for exempt DVN");
-        assertEq(worker.balance, 3 ether, "full value not refunded");
-        assertEq(address(dvn).balance, 0, "value stuck in verifier");
+        assertEq(relay.lastValue(), 0, "value forwarded to Relay");
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
+    }
+
+    function testVerifyPacketThroughZeroFeePredecessor() public {
+        // The path this change is about: a round below the cutover is served
+        // by the predecessor, which grants no exemption. Both hops carry zero
+        // because every Relay reachable by delegation is a home deployment,
+        // and home mode charges nothing.
+        relay.setSigningPolicySetter(address(0x5165));
+        MockRelay predecessor = new MockRelay();
+        predecessor.setSigningPolicySetter(address(0x5165));
+        relay.setPredecessor(predecessor, VOTING_ROUND + 1);
+
+        dvn.verifyPacket(_validProof());
+
+        assertEq(relay.lastValue(), 0, "value sent to the configured Relay");
+        assertEq(predecessor.lastValue(), 0, "value forwarded to the predecessor");
+        assertEq(predecessor.verifyCallCount(), 1, "predecessor not reached");
+        assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
+    }
+
+    function testVerifyPacketRejectedByFeeChargingPredecessor() public {
+        // Documents the unsupported topology rather than a live risk: in
+        // the supported canonical topology only a home Relay may carry a
+        // predecessor and home mode cannot post a fee. Nothing here enforces
+        // the predecessor's fee, so if one ever charged, we fail closed.
+        relay.setSigningPolicySetter(address(0x5165));
+        MockRelay predecessor = new MockRelay();
+        predecessor.setSigningPolicySetter(address(0x5165));
+        predecessor.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+        relay.setPredecessor(predecessor, VOTING_ROUND + 1);
+
+        vm.expectRevert(bytes("too low fee"));
+        dvn.verifyPacket(_validProof());
+    }
+
+    function testVerifyPacketRevertsWhenRelayChargesThisDvn() public {
+        // The deployment invariant is that every supported Relay charges this
+        // DVN nothing. Where that does not hold, verification fails closed
+        // instead of quietly paying.
+        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
+
+        vm.expectRevert(bytes("too low fee"));
+        dvn.verifyPacket(_validProof());
     }
 
     function testVerifyPacketRedundantSubmissionReverts() public {
         // A submission that neither creates nor strengthens the active vote
-        // reverts as a whole, refunding the Relay fee instead of paying for a
-        // no-op ULN overwrite.
+        // reverts as a whole rather than paying for a no-op ULN overwrite.
         IEVMTransaction.Proof memory proof = _validProof();
         dvn.verifyPacket(proof);
 
@@ -1415,29 +1445,6 @@ contract FdcVerifierDVNTest is Test {
         );
         dvn.verifyPacket(proof);
         assertEq(uln.callCount(), 1, "redundant submission reached ULN");
-    }
-
-    function testRedundantSubmissionRefundsRelayFee() public {
-        // The AlreadyVerified revert rolls the whole tx back, so a non-zero
-        // Relay fee attached to a redundant submission is refunded, not spent.
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        vm.deal(address(this), 2 ether);
-
-        // Build the proof before expectRevert: _validProof makes view calls
-        // that would otherwise be caught as the "expected" revert.
-        IEVMTransaction.Proof memory proof = _validProof();
-        dvn.verifyPacket{value: 1 ether}(proof);
-        assertEq(address(relay).balance, 1 ether, "first fee not forwarded");
-        assertEq(address(this).balance, 1 ether, "first fee not spent");
-
-        vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.AlreadyVerified.selector, uint64(REQ_CONFS))
-        );
-        dvn.verifyPacket{value: 1 ether}(proof);
-
-        // The redundant attempt's value came back; the Relay got no second fee.
-        assertEq(address(this).balance, 1 ether, "redundant fee not refunded");
-        assertEq(address(relay).balance, 1 ether, "Relay charged twice");
     }
 
     function testVerifyPacketReverifyAfterVoteConsumed() public {
@@ -1683,43 +1690,7 @@ contract FdcVerifierDVNTest is Test {
         assertTrue(_hasVote(header, _defaultPayloadHash()));
     }
 
-    // ── verifyPacket: fee and proof reverts ───────────────────────────────────
-
-    function testVerifyPacketRevertInsufficientRelayFee() public {
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        IEVMTransaction.Proof memory proof = _validProof();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IFdcVerifierDVN.InsufficientRelayFee.selector,
-                1 ether,
-                0
-            )
-        );
-        dvn.verifyPacket(proof);
-    }
-
-    function testVerifyPacketRevertExcessFeeRefundFailed() public {
-        // This test contract has no receive/fallback. Exact payment works in
-        // testVerifyPacketForwardsExactRelayFee, but its overpayment cannot be
-        // returned and must roll the whole verification back.
-        relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
-        vm.deal(address(this), 3 ether);
-        IEVMTransaction.Proof memory proof = _validProof();
-
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IFdcVerifierDVN.ExcessFeeRefundFailed.selector,
-                address(this),
-                2 ether
-            )
-        );
-        dvn.verifyPacket{value: 3 ether}(proof);
-
-        assertEq(address(this).balance, 3 ether, "failed refund lost caller value");
-        assertEq(address(relay).balance, 0, "failed refund left Relay payment");
-        assertEq(relay.verifyCallCount(), 0, "failed refund left Relay state");
-        assertFalse(_hasVote(_defaultHeader(), _defaultPayloadHash()), "failed refund left ULN vote");
-    }
+    // ── verifyPacket: proof and Relay reverts ─────────────────────────────────
 
     function testVerifyPacketRevertInvalidProof() public {
         relay.setVerifyReturn(false);
@@ -2029,26 +2000,6 @@ contract FdcVerifierDVNTest is Test {
         assertEq(uln.lastPayloadHash(), payloadHash);
     }
 
-    function testFuzzVerifyPacketForwardsFeeAndRefundsExcess(
-        uint96 _fee,
-        uint96 _extra
-    )
-        public
-    {
-        relay.setFee(FDC_PROTOCOL_ID_T, _fee);
-        uint256 value = uint256(_fee) + uint256(_extra);
-        address worker = address(0xBEEF);
-        vm.deal(worker, value);
-
-        vm.prank(worker);
-        dvn.verifyPacket{value: value}(_validProof());
-
-        assertEq(address(relay).balance, uint256(_fee));
-        assertEq(relay.lastValue(), uint256(_fee));
-        assertEq(worker.balance, uint256(_extra));
-        assertEq(address(dvn).balance, 0);
-    }
-
     // ── Review round: boundary, permissionless, reentrancy, roles ────────────
 
     function testProductionConstantsMatchIndependentCopies() public view {
@@ -2058,17 +2009,16 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testVerifyPacketPermissionlessCaller() public {
-        // verifyPacket is permissionless: the worker is never the owner.
-        relay.setFee(FDC_PROTOCOL_ID_T, 0.1 ether);
+        // verifyPacket is permissionless: the worker is never the owner, and
+        // a stranger needs no funds because verification carries no value.
         address stranger = address(0x517A);
-        vm.deal(stranger, 1 ether);
         IEVMTransaction.Proof memory proof = _validProof();
 
         vm.prank(stranger);
-        dvn.verifyPacket{value: 0.1 ether}(proof);
+        dvn.verifyPacket(proof);
 
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()), "stranger's vote not stored");
-        assertEq(relay.lastValue(), 0.1 ether, "fee not forwarded");
+        assertEq(relay.lastValue(), 0, "value forwarded to Relay");
     }
 
     function testVerifyPacketReentrantWeakThenStrong() public {
@@ -2089,8 +2039,8 @@ contract FdcVerifierDVNTest is Test {
 
     function testVerifyPacketReentrantStrongThenWeak() public {
         // Inner STRONG, outer WEAK: the outer submission fails the
-        // no-downgrade guard and the whole transaction — the inner vote and
-        // both Relay payments included — rolls back atomically.
+        // no-downgrade guard and the whole transaction — the inner vote
+        // included — rolls back atomically.
         IEVMTransaction.Proof memory weak = _validProof();
         IEVMTransaction.Proof memory strong =
             _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS + 3);
@@ -2128,7 +2078,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.removeUnpausers(_one(u1));
     }
 
-    function testPauseRoleManagementIsTimelocked() public {
+    function testPauserRoleManagementIsTimelocked() public {
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
         address pauser = address(0xAB);
@@ -2148,6 +2098,27 @@ contract FdcVerifierDVNTest is Test {
         assertFalse(dvn.isPauser(pauser));
     }
 
+    function testRemoveUnpausersIsImmediateWithActiveTimelock() public {
+        // The one immediate pause-role change: abusing removal only keeps the
+        // system paused, while a delay would shield a compromised unpauser
+        // for the whole window. Addition still queues like the other roles.
+        uint256 start = vm.getBlockTimestamp();
+        dvn.setTimelockDuration(TIMELOCK);
+        address unpauser = address(0xAC);
+
+        dvn.addUnpausers(_one(unpauser));
+        assertFalse(dvn.isUnpauser(unpauser), "role granted before delay");
+        vm.warp(start + TIMELOCK);
+        dvn.executeTimelockedCall(abi.encodeCall(dvn.addUnpausers, (_one(unpauser))));
+        assertTrue(dvn.isUnpauser(unpauser));
+
+        dvn.removeUnpausers(_one(unpauser));
+        assertFalse(dvn.isUnpauser(unpauser), "removal waited for the timelock");
+        // No queue entry was created: the ETA getter reverts on unknown calls.
+        vm.expectRevert(IOwnableWithTimelock.TimelockInvalidSelector.selector);
+        dvn.getExecuteTimelockedCallTimestamp(abi.encodeCall(dvn.removeUnpausers, (_one(unpauser))));
+    }
+
     function testPauseRoleManagementRevertNonOwner() public {
         vm.startPrank(address(0xBEEF));
         bytes memory unauthorized =
@@ -2164,9 +2135,9 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testPauseWinsBeforeRelayInteraction() public {
-        // With an unpayable fee configured, an unpaused call would revert
-        // with InsufficientRelayFee; paused, the pause guard wins and the
-        // Relay is never consulted.
+        // With a fee configured against this DVN, an unpaused call would
+        // revert inside the Relay; paused, the pause guard wins and the Relay
+        // is never consulted.
         relay.setFee(FDC_PROTOCOL_ID_T, 1 ether);
         dvn.addPausers(_one(address(this)));
         dvn.pause();
@@ -2283,15 +2254,21 @@ contract FdcVerifierDVNTest is Test {
         dvn.addUnpausers(_one(address(0)));
     }
 
-    function testNeedsVerificationTrueWhilePausedOrRemoved() public {
-        // The probe reads only live ULN state: it reports true while paused
-        // or after source removal, although verifyPacket would revert.
+    function testNeedsVerificationRevertsWhilePaused() public {
+        // The receive-side worker probe fails closed during a pause: a true
+        // here would send the worker to buy an attestation that verifyPacket
+        // then rejects.
         dvn.addPausers(_one(address(this)));
         dvn.pause();
-        assertTrue(
-            dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)
-        );
 
+        vm.expectRevert(IPausableWithRoles.IsPaused.selector);
+        dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS);
+    }
+
+    function testNeedsVerificationTrueAfterSourceRemoval() public {
+        // Source removal does not touch pause state or the ULN vote table, so
+        // the probe still answers from live ULN state although verifyPacket
+        // would revert on the missing config.
         dvn.removeSrcConfigs(_eids(SRC_EID));
         assertTrue(
             dvn.needsVerification(keccak256(_defaultHeader()), _defaultPayloadHash(), REQ_CONFS)

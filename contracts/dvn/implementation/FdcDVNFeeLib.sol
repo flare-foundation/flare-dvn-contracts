@@ -20,6 +20,7 @@ import {IIFdcDVNFeeLib} from "../interface/IIFdcDVNFeeLib.sol";
  * @dev UUPS implementation behind an ERC-1967 proxy, whose address is the
  *      stable one; upgrades use its owner-timelock path (immediate while the
  *      duration is zero).
+ * @custom:security-contact security@flare.network
  */
 contract FdcDVNFeeLib is IIFdcDVNFeeLib, OwnableWithTimelock, UUPSUpgradeable {
     using EnumerableSet for EnumerableSet.UintSet;

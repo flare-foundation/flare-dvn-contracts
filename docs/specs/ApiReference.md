@@ -17,7 +17,7 @@ in `contracts/userInterfaces/`:
 
 | Interface | Covers |
 |---|---|
-| [`IFdcVerifierDVN`](../../contracts/userInterfaces/IFdcVerifierDVN.sol) | the DVN: `getFee`, `assignJob`, `verifyPacket`, `needsVerification`, the source-config surface, `effectiveRelayFee`, and the errors those paths raise directly |
+| [`IFdcVerifierDVN`](../../contracts/userInterfaces/IFdcVerifierDVN.sol) | the DVN: `getFee`, `assignJob`, `verifyPacket`, `needsVerification`, the source-config surface, and the errors those paths raise directly |
 | [`IFdcDVNFeeLib`](../../contracts/userInterfaces/IFdcDVNFeeLib.sol) | pricing: `getFee`, `DstConfig`, the gas and calldata inputs, `getConfiguredDstEids`, and the fail-closed errors |
 | [`IOwnableWithTimelock`](../../contracts/userInterfaces/IOwnableWithTimelock.sol) | governance: queueing, executing and cancelling timelocked calls; the timelock getter |
 | [`IPausableWithRoles`](../../contracts/userInterfaces/IPausableWithRoles.sol) | the circuit breaker: pause and unpause, role membership and role administration |
@@ -26,14 +26,17 @@ in `contracts/userInterfaces/`:
 ## Governance-only interfaces
 
 `contracts/dvn/interface/` holds the surfaces only the owner or the
-contracts themselves use — initialization, setters, and one supplemental
-ABI:
+contracts themselves use — initialization and setters:
 
 | Interface | Covers |
 |---|---|
 | [`IIFdcVerifierDVN`](../../contracts/dvn/interface/IIFdcVerifierDVN.sol) | `initialize`, source-config and message-library administration, `setFeeLib`, `setReceiveUln302`, `withdrawFee` |
 | [`IIFdcDVNFeeLib`](../../contracts/dvn/interface/IIFdcDVNFeeLib.sol) | `initialize` and the pricing setters |
-| [`IRelayFeeExemption`](../../contracts/dvn/interface/IRelayFeeExemption.sol) | a foreign ABI: the Relay's fee-exemption getter, declared here only because the pinned `flare-periphery` `IRelay` predates it |
+
+One supplemental foreign Relay ABI — `IRelayFeeExemption`, a getter not yet
+in the pinned `flare-periphery` `IRelay` — lives in `deployment/interface/`
+(with `ICreate3Factory`), since only the deploy pre-flight reads it.
+
 
 ## Which functions wait out the timelock
 

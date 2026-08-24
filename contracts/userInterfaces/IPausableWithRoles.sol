@@ -4,8 +4,9 @@ pragma solidity >=0.8.4 <0.9;
 /**
  * @title IPausableWithRoles
  * @notice Role-gated pause switch: pausers can pause and unpausers can unpause
- *         immediately (incident response), while the owner manages both role
- *         sets through the timelock.
+ *         immediately (incident response), while the owner manages the role
+ *         sets through the timelock — except unpauser removal, which is
+ *         immediate as the remedy against a compromised unpauser.
  * @dev Only entry points the implementation guards with the pause modifier are
  *      disabled while paused; other functions keep working.
  */

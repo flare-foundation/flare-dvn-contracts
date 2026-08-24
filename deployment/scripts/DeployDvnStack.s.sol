@@ -14,8 +14,8 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
-import {IRelayFeeExemption} from "../../contracts/dvn/interface/IRelayFeeExemption.sol";
-import {ICreate3Factory} from "./ICreate3Factory.sol";
+import {IRelayFeeExemption} from "../interface/IRelayFeeExemption.sol";
+import {ICreate3Factory} from "../interface/ICreate3Factory.sol";
 import {Create3FactoryCode} from "./Create3FactoryCode.sol";
 
 // solhint-disable no-console
@@ -173,9 +173,10 @@ contract DeployDvnStack is Script {
     {
         _setDeploymentMode();
         _validateGovernanceConfig(_config, _deployer);
-        _checkRelayFeeExemption(vm.parseJsonAddress(_config, ".relay"));
         _resolveCreate3();
         _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(_configuredDvnPin()));
+        // After _resolveCreate3: the check needs the predicted DVN address.
+        _checkMirrorFeeExemption(vm.parseJsonAddress(_config, ".relay"), _deployer);
         _deployFeeLib(_config, _deployer);
         _setDstConfigs(_config);
         _deployDvn(_config, _deployer);
@@ -528,18 +529,30 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // Every verifyPacket reads the Relay's fee exemption for this DVN, so a
-    // Relay predating that getter leaves the stack unable to verify anything
-    // while it keeps selling jobs. Calling a function a contract does not have
-    // reverts on the empty response, which this turns into an abort before the
-    // stack exists.
-    function _checkRelayFeeExemption(
-        address _relay
+    // verifyPacket sends no value, so every Relay that can serve a round this
+    // DVN verifies must charge it zero. Payment safety delivers itself: the
+    // DVN sends zero, the supported Relay forwards zero on delegation, home
+    // mode cannot hold a fee in either generation, and the Relay's code
+    // enforces its immediate predecessor link (home-only; none on mirrors).
+    // The chain beyond that link is reviewed deployment history, validated
+    // at Relay migration review, not per DVN deploy - and a getter could
+    // not prove any of it anyway. The one mutable
+    // deployment state left to check is the mirror exemption, which applies
+    // before both native- and token-fee handling. A mirror predating
+    // feeExemptAddress cannot prove it and is rejected.
+    function _checkMirrorFeeExemption(
+        address _relay,
+        address _deployer
     )
         internal view
     {
-        // The queried account is irrelevant: only that the getter answers.
-        IRelayFeeExemption(_relay).feeExemptAddress(address(0));
+        if (IRelay(_relay).signingPolicySetter() == address(0)) {
+            address predictedDvn = create3.computeAddress(_deployer, _dvnSalt());
+            require(
+                IRelayFeeExemption(_relay).feeExemptAddress(predictedDvn),
+                "mirror Relay does not fee-exempt this DVN's address: seed the exemption first"
+            );
+        }
     }
 
     // Whether the fee lib can quote anything. The JSON is authoritative:

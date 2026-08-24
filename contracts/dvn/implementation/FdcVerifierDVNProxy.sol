@@ -9,6 +9,7 @@ import {IIFdcVerifierDVN} from "../interface/IIFdcVerifierDVN.sol";
  * @notice ERC1967 (UUPS) proxy that initializes `FdcVerifierDVN` on deployment.
  *         This is the stable address OApps configure; the implementation behind
  *         it is upgradeable through the verifier's owner-timelock `upgradeToAndCall` path.
+ * @custom:security-contact security@flare.network
  */
 contract FdcVerifierDVNProxy is ERC1967Proxy {
     /**
