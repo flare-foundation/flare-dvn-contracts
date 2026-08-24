@@ -225,9 +225,26 @@ Only the owner queues, and no normal workflow queues the same call twice
 before the first executes, so treat an unexplained re-queue of a pending
 call as an incident rather than noise.
 
-The same hygiene applies outside incidents: cancel outstanding queued
-calls before governance is transferred, and cancel a superseded
+The same hygiene applies outside incidents: cancel a superseded
 `setTimelockDuration` as soon as its replacement is queued.
+
+**Before transferring ownership**, drain the queue — entries carry no
+proposer and are not cleared by the transfer, so whatever survives stays
+executable under the new owner: anyone can execute the exact queued
+operation, carrying its original owner authorization.
+
+1. Reconstruct the outstanding queue by processing `CallTimelocked`,
+   `TimelockedCallExecuted` and `TimelockedCallCanceled` chronologically
+   per call hash; an entry is outstanding iff its latest event is
+   `CallTimelocked`.
+2. Cancel each one while the old owner still controls the proxy.
+3. Verify each exact calldata's lookup is gone
+   (`getExecuteTimelockedCallTimestamp` reverts).
+4. Only then transfer.
+
+This protects an orderly rotation, not recovery from a compromised owner:
+a hostile key can re-queue between the cancellation and the transfer, and
+a matured call can be executed by anyone before it is cancelled.
 
 ## Upgrades
 
