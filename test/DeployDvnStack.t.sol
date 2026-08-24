@@ -450,7 +450,7 @@ contract DeployDvnStackTest is Test {
     // ── CREATE3 deterministic addresses ───────────────────────────────────────
 
     address private constant KEYLESS_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
-    bytes32 private constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
+    bytes32 private constant CREATE3_FACTORY_SALT = keccak256("flare.create3-factory.v1");
     // Restated live salt, mirroring the script's _dvnSalt while the pin is
     // zero. Setting the pin flips the script to the production salt, so
     // activation deliberately fails this suite until this is flipped with it.
@@ -497,7 +497,7 @@ contract DeployDvnStackTest is Test {
         // deliberate re-freeze updates both together.
         assertEq(
             keccak256(Create3FactoryCode.CREATION_CODE),
-            bytes32(0xdfeb35836a48d904a2360bd3b772fabeda2e116a2fdba84440f8ed2a4478ad26),
+            bytes32(0x527b93054ed37ffa9db40d5b403b0c72aa7b5c50cd28a0e344a25684fbe0f567),
             "frozen creation code changed: re-freeze deliberately, and only before deploying"
         );
     }
@@ -511,12 +511,12 @@ contract DeployDvnStackTest is Test {
 
         assertEq(
             harness.getCreate3(),
-            0xFe40aB0937f12986532049d9B643c6E5be7A66F4,
+            0x51a24B38b2a5793F65258Fd37EE92706FadeFE96,
             "Create3Factory moved: bump CREATE3_FACTORY, and only before deploying"
         );
         assertEq(
             harness.getCreate3().codehash,
-            bytes32(0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541),
+            bytes32(0x0a117137c9c565cf27bc0aa3041fdac794f8dd6590d76119899ae80b8eae52b4),
             "Create3Factory runtime changed: update CREATE3_FACTORY_CODE_HASH with it"
         );
     }
@@ -671,7 +671,7 @@ contract DeployDvnStackTest is Test {
         // Reuse is also by hash: CREATE2 fixes where the factory must be,
         // not that this chain's copy of it is the frozen runtime.
         MockRelay relay = _relayForStack();
-        vm.etch(0xFe40aB0937f12986532049d9B643c6E5be7A66F4, hex"60006000fd");
+        vm.etch(0x51a24B38b2a5793F65258Fd37EE92706FadeFE96, hex"60006000fd");
 
         vm.expectRevert(bytes("unexpected code at the Create3Factory address"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
