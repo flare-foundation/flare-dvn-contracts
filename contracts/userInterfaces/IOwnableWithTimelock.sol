@@ -23,6 +23,10 @@ interface IOwnableWithTimelock {
 
     /**
      * @notice Emitted when a call is timelocked and can be executed later.
+     *         An upsert keyed by `encodedCallHash`: re-queuing identical
+     *         calldata resets the pending ETA and emits this event again, so
+     *         the latest `allowedAfterTimestamp` per hash is authoritative
+     *         and two identical calls are never pending concurrently.
      * @param encodedCall ABI encoded call data.
      * @param encodedCallHash Hash of encoded call.
      * @param allowedAfterTimestamp Earliest timestamp when call is executable.
