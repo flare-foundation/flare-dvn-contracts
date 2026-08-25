@@ -1,0 +1,211 @@
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import { globSync } from "node:fs";
+
+// Source verification on the block explorers, driven by the curated record
+// save-deployed-addresses.ts writes. Separate from verify-deployment.ts,
+// which checks that the chain agrees with the manifest: this one publishes
+// the source behind the addresses that record already blessed, so it can
+// only ever verify what a completed, verified run produced.
+//
+// Every explorer a chain has is submitted to, not just one: a reader who
+// arrives at Etherscan should not see unverified source because we happened
+// to publish to Blockscout. Re-runnable, since --skip-is-verified-check
+// resubmits rather than aborting, and failures are collected per explorer
+// and reported at the end instead of stopping the batch.
+
+interface Explorer {
+  label: string;
+  args: string[];
+}
+
+function blockscout(url: string): Explorer {
+  return { label: `blockscout (${new URL(url).host})`, args: ["--verifier", "blockscout", "--verifier-url", url] };
+}
+
+// One Etherscan V2 key covers every chain they support, so the same variable
+// serves Sepolia and Base Sepolia alike. Absent, that explorer is skipped
+// with a note rather than failing the run.
+function etherscan(chain: string): Explorer | undefined {
+  const key = process.env.ETHERSCAN_API_KEY;
+  if (!key) {
+    console.log(`  (no ETHERSCAN_API_KEY - skipping Etherscan for ${chain})`);
+    return undefined;
+  }
+  return { label: "etherscan", args: ["--chain", chain, "--etherscan-api-key", key] };
+}
+
+function explorersFor(name: string): (Explorer | undefined)[] {
+  switch (name) {
+    // Flare chains run Blockscout only, at a predictable host and no key.
+    case "coston2":
+      return [blockscout("https://coston2-explorer.flare.network/api/")];
+    case "coston":
+      return [blockscout("https://coston-explorer.flare.network/api/")];
+    case "flare":
+      return [blockscout("https://flare-explorer.flare.network/api/")];
+    case "songbird":
+      return [blockscout("https://songbird-explorer.flare.network/api/")];
+    case "sepolia":
+      return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia")];
+    case "base-sepolia":
+      return [blockscout("https://base-sepolia.blockscout.com/api/"), etherscan("base-sepolia")];
+    default:
+      return [];
+  }
+}
+
+interface DeployedContract {
+  name: string;
+  contractName: string;
+  address: string;
+}
+
+// Restated from verify-deployment.ts: the broadcast records live under the
+// chain id, not the network name.
+const CHAIN_IDS: Record<string, number> = {
+  coston2: 114,
+  coston: 16,
+  flare: 14,
+  songbird: 19,
+  sepolia: 11155111,
+  "base-sepolia": 84532,
+};
+
+const network = process.argv[2];
+if (!network) {
+  throw new Error("Usage: tsx verify-contracts.ts <network>");
+}
+const chainId = CHAIN_IDS[network];
+if (chainId === undefined) {
+  throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")})`);
+}
+const explorers = explorersFor(network).filter((e): e is Explorer => e !== undefined);
+if (explorers.length === 0) {
+  throw new Error(`No explorer available for ${network}`);
+}
+
+// The same env var the deploy wrapper dials, so verification cannot end up
+// pointed at a different chain than the deployment it is verifying.
+const rpcEnvVar = `${network.toUpperCase().replace(/-/g, "_")}_RPC_URL`;
+const rpcUrl = process.env[rpcEnvVar];
+if (!rpcUrl) {
+  throw new Error(`${rpcEnvVar} is required`);
+}
+
+// Recovers a contract's constructor arguments from the broadcast record:
+// forge lists every contract a transaction created under
+// `additionalContracts`, with the initcode it was handed. Stripping the
+// compiled creation code off that leaves the encoded arguments exactly -
+// no padding to trim, unlike reading them out of the factory's calldata.
+// Returns no flag when the contract takes no arguments or the record is
+// absent, in which case forge is left to decide.
+function constructorArgs(address: string, contractName: string): string[] {
+  const broadcastPath = `broadcast/DeployDvnStack.s.sol/${chainId}/run-latest.json`;
+  if (!fs.existsSync(broadcastPath)) {
+    console.log(`  (no broadcast record at ${broadcastPath} - letting forge guess)`);
+    return ["--guess-constructor-args"];
+  }
+  const artifactPath = `artifacts/${contractName}.sol/${contractName}.json`;
+  const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8")) as {
+    bytecode: { object: string };
+  };
+  const creationCode = artifact.bytecode.object.toLowerCase();
+
+  const broadcast = JSON.parse(fs.readFileSync(broadcastPath, "utf8")) as {
+    transactions: { additionalContracts?: { address?: string; initCode?: string }[] }[];
+  };
+  for (const tx of broadcast.transactions) {
+    for (const created of tx.additionalContracts ?? []) {
+      if (created.address?.toLowerCase() !== address.toLowerCase() || !created.initCode) {
+        continue;
+      }
+      const initCode = created.initCode.toLowerCase();
+      if (!initCode.startsWith(creationCode)) {
+        throw new Error(
+          `${contractName} at ${address}: broadcast initcode does not start with the compiled ` +
+            `creation code - rebuild, or the record is from a different build`
+        );
+      }
+      const encoded = initCode.slice(creationCode.length);
+      if (encoded.length === 0) {
+        return [];
+      }
+      console.log(`  constructor args from broadcast: ${encoded.length / 2} bytes`);
+      return ["--constructor-args", `0x${encoded}`];
+    }
+  }
+  return [];
+}
+
+const recordPath = `deployment/deploys/${network}.json`;
+const raw: unknown = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+if (!Array.isArray(raw)) {
+  throw new Error(`${recordPath} is not an array`);
+}
+const contracts: DeployedContract[] = raw.map((item) => {
+  const record = item as Partial<DeployedContract>;
+  if (
+    typeof record.name !== "string" ||
+    typeof record.contractName !== "string" ||
+    typeof record.address !== "string"
+  ) {
+    throw new Error(`Invalid entry in ${recordPath}: ${JSON.stringify(item)}`);
+  }
+  return { name: record.name, contractName: record.contractName, address: record.address };
+});
+
+console.log(`Verifying ${contracts.length} contract(s) on ${network} at: ${explorers.map((e) => e.label).join(", ")}`);
+
+const failed: string[] = [];
+let attempted = 0;
+for (const contract of contracts) {
+  const contractName = contract.contractName.replace(/\.sol$/, "");
+  const matches = globSync(`contracts/**/${contract.contractName}`);
+  if (matches.length === 0) {
+    console.log(`Skipping ${contract.address} (${contract.contractName}): no source in this repo`);
+    continue;
+  }
+  if (matches.length > 1) {
+    throw new Error(`Multiple sources for ${contract.contractName}: ${matches.join(", ")}`);
+  }
+
+  // The proxies take constructor arguments; the implementations take none.
+  // `--guess-constructor-args` cannot serve the proxies: both land through
+  // the CREATE3 factory, and an explorer answers "fetching of constructor
+  // arguments is not supported for contracts created by contracts". The
+  // broadcast record carries the initcode the factory was handed, so the
+  // arguments are recovered exactly instead of guessed. Resolved once and
+  // reused across explorers.
+  const argsFlag = constructorArgs(contract.address, contractName);
+
+  for (const explorer of explorers) {
+    attempted += 1;
+    const cmd = [
+      "forge verify-contract",
+      contract.address,
+      `${matches[0]}:${contractName}`,
+      "--rpc-url",
+      rpcUrl,
+      ...explorer.args,
+      ...argsFlag,
+      "--skip-is-verified-check",
+      "--watch",
+    ].join(" ");
+
+    console.log(`\nVerifying ${contract.name} at ${contract.address} (${contractName}) on ${explorer.label}`);
+    try {
+      execSync(cmd, { stdio: "inherit" });
+    } catch {
+      console.log(`FAILED: ${contract.name} at ${contract.address} on ${explorer.label}`);
+      failed.push(`${contract.name} (${contract.address}) on ${explorer.label}`);
+    }
+  }
+}
+
+if (failed.length > 0) {
+  console.log(`\n${failed.length} of ${attempted} submission(s) failed:`);
+  failed.forEach((entry) => console.log(`  ${entry}`));
+  process.exit(1);
+}
+console.log(`\nAll ${attempted} submission(s) succeeded on ${network}`);

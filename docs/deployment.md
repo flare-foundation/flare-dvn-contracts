@@ -65,15 +65,20 @@ warns rather than aborting.
 
 ## Current readiness
 
-**No *non-local* tracked config is deployable as it stands**, deliberately.
-`local` works, against an Anvil forked from Coston2:
+`coston2` and `sepolia` are deployed and their configs describe what is
+running. `base-sepolia` and `local` are not:
 
-- `owner` is zero in every config and none sets `keepDeployerAsOwner`
-  except `local`, so all non-local runs stop at the governance gate.
-- Both meshes' canonical-deployer constants are zero, so non-local runs
-  would stop at the signer check even with governance named.
-- `coston2` and `sepolia` declare `sendLibs` but no `dstConfigs`, which
-  independently fails the send-side consistency gate.
+- `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
+  so it stops at the governance gate.
+- The mainnet mesh's canonical-deployer constant is still zero, so any
+  mainnet run stops at the signer check even with governance named. The
+  testnet mesh's is set.
+- Both deployed configs name the deploying account as `owner` with
+  `keepDeployerAsOwner`, so the run hands nothing over and every owner call
+  is immediate — a testnet posture, declared rather than inferred.
+- Neither mesh's `*_EXPECTED_DVN_PROXY` pin is set, so runs still use the
+  rehearsal salt: the deployed addresses are disposable, and production
+  activation remains a separate deliberate change.
 - `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
   has none of the external contracts the config names.
 
@@ -144,12 +149,12 @@ address pin matter, and then a zero pin keeps its runs in **rehearsal**:
 they deploy at a separate rehearsal-salt address and claim nothing
 production-shaped. Setting the pin activates that mesh.
 
-Today neither mesh has an account, so non-local runs do not rehearse —
-they **abort** at the canonical-signer check, because no real signer can
-equal a zero address. Only `local` runs, which are exempt from that check,
-work right now. The pin must equal what the
-canonical account and the production salt predict, so a pin computed from
-anything else — the rehearsal salt included — aborts every run.
+The testnet mesh has an account and no pin, so its runs rehearse: that is
+what Coston2 and Sepolia carry today. The mainnet mesh has neither, so its
+runs **abort** at the canonical-signer check, because no real signer can
+equal a zero address. The pin must equal what the canonical account and the
+production salt predict, so a pin computed from anything else — the
+rehearsal salt included — aborts every run.
 
 The factory itself is placed, when absent, through the keyless CREATE2
 deployer at `0x4e59b448...`, from creation code frozen in the repo. Its
@@ -258,17 +263,19 @@ and role probes establish neither provenance nor governance state:
 
 ## Before the first production deployment
 
-**There are no production deployments and no published addresses today.**
-Every mesh account and address pin is zero — and note the order: a zero
-canonical account blocks every non-local run outright. Rehearsal mode is
-what a zero *pin* selects once a mesh has an account.
+**There are no production deployments today.** The Coston2 and Sepolia
+stacks are rehearsals: both pins are zero, so those addresses are
+disposable. Note the order — a zero canonical account blocks every
+non-local run outright, while rehearsal mode is what a zero *pin* selects
+once a mesh has an account.
 
 Activation is the last thing done, in this order:
 
-1. flare-smart-contracts-v2 freezes its canonical `Create3Factory` build
-   and salt; re-freeze the bytes and pins here from that build.
+1. Adopt flare-smart-contracts-v2's canonical `Create3Factory` freeze —
+   its initcode, salt and address. **Done.**
 2. Choose each mesh's canonical deploying account — a key-custody
-   decision, and the account every address in that mesh derives from.
+   decision, and the account every address in that mesh derives from. Done
+   for the testnet mesh; the mainnet mesh's account is still unchosen.
 3. Compute each mesh's DVN address from its account and the production
    salt, and set both pins.
 4. Finalize and review each chain configuration, and complete the `Relay`

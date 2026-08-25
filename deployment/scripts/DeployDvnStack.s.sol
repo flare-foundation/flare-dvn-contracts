@@ -63,11 +63,10 @@ contract DeployDvnStack is Script {
     // is that every chain uses the same value: a per-chain file is the one
     // place where that cannot be enforced. Changing any of them moves an
     // address permanently, so a redeployment bumps the version deliberately,
-    // in code. The factory's salt is a staging value: the canonical
-    // (salt, address) belongs to flare-smart-contracts-v2 and is adopted
-    // when it freezes its build - until then every factory this places, and
-    // every address minted through one, is disposable.
-    bytes32 internal constant CREATE3_FACTORY_SALT = keccak256("flare.dvn.Create3Factory.staging");
+    // in code. The factory's salt is flare-smart-contracts-v2's canonical
+    // value, adopted with its frozen initcode: one factory address on every
+    // chain, present and future.
+    bytes32 internal constant CREATE3_FACTORY_SALT = keccak256("flare.create3-factory.v1");
     // Both DVN salts stay defined; which one is live follows from the
     // non-local effective pin alone (_dvnSalt), so there is no separate salt
     // swap to make - or forget - at production activation. One production
@@ -85,13 +84,13 @@ contract DeployDvnStack is Script {
     // Where CREATE3_FACTORY_SALT puts the frozen factory. Recorded rather
     // than only computed, so a change to the salt or the deployer is caught
     // too.
-    address internal constant CREATE3_FACTORY = 0xFe40aB0937f12986532049d9B643c6E5be7A66F4;
+    address internal constant CREATE3_FACTORY = 0x51a24B38b2a5793F65258Fd37EE92706FadeFE96;
 
     // The runtime the frozen creation code leaves behind, checked on reuse as
     // well as after deployment: the CREATE2 pin only proves where the factory
     // must be, not that this chain's copy of it is genuine.
     bytes32 internal constant CREATE3_FACTORY_CODE_HASH =
-        0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541;
+        0x0a117137c9c565cf27bc0aa3041fdac794f8dd6590d76119899ae80b8eae52b4;
 
     // Two meshes, each with its own address: Flare and the mainnets share
     // one, Coston2 and the testnets another. The separation is the deploying
@@ -104,7 +103,7 @@ contract DeployDvnStack is Script {
     // agrees with. Zero until the account is chosen, which blocks every
     // non-local run on that mesh.
     address internal constant MAINNET_CANONICAL_DEPLOYER = address(0);
-    address internal constant TESTNET_CANONICAL_DEPLOYER = address(0);
+    address internal constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
 
     // The mesh's DVN address, and its whole production activation: while
     // zero, its runs rehearse - deploying at the rehearsal-salt address,

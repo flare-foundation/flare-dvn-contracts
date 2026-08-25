@@ -7,20 +7,21 @@ pragma solidity ^0.8.35;
  *         `Create3Factory`, frozen. The factory's source of truth lives in
  *         that repository, not here; these bytes are what the deploy script
  *         places on chains where the factory is absent.
- * @dev STAGING freeze: built from sc-v2 commit `a9852202` (branch
- *      `relay-safe-governance`,
- *      `contracts/utils/implementation/Create3Factory.sol`) with
- *      solc 0.8.35+commit.47b9dedd, via_ir, optimizer runs 200, cancun.
- *      The factory's address is a CREATE2 address over these bytes, and the
- *      DVN address derives from the factory's, so a recompile must never
- *      replace them silently. When sc-v2 freezes its canonical build and
- *      salt, re-freeze from that build and adopt its salt and address;
- *      every address minted from this staging freeze is disposable by
- *      definition.
+ * @dev Canonical freeze, adopted verbatim from that repository's
+ *      `deployment/create3/Create3Factory.initcode.hex`: 855 bytes,
+ *      `keccak256` = 0x527b93054ed37ffa9db40d5b403b0c72aa7b5c50cd28a0e344a2
+ *      5684fbe0f567, compiled metadata-free so the hash depends only on the
+ *      factory source, the solc version and the optimizer - not on
+ *      remappings or transitive source hashes. With
+ *      `keccak256("flare.create3-factory.v1")` these bytes land the factory
+ *      at 0x51a24B38b2a5793F65258Fd37EE92706FadeFE96 on every chain. The DVN
+ *      address derives from the factory's, so re-freezing is a deliberate,
+ *      versioned act in that repository, never a side effect of a compiler
+ *      upgrade.
  */
 library Create3FactoryCode {
     bytes internal constant CREATION_CODE =
-        hex"60808060405234601557610366908161001a8239f35b5f80fdfe608060405260"
+        hex"6080806040523460155761033d908161001a8239f35b5f80fdfe608060405260"
         hex"04361015610011575f80fd5b5f3560e01c806341b555831461022f5763cdcb76"
         hex"0a1461002f575f80fd5b604036600319011261022b5760043560243567ffffff"
         hex"ffffffffff811161022b573660238201121561022b5780600401359067ffffff"
@@ -46,6 +47,5 @@ library Create3FactoryCode {
         hex"16602083019081528282019390935281526102e1606082610281565b51902090"
         hex"565b600b91604051917f57a34f6e879358dd76825d6700df87013ad6a3fb43c0"
         hex"d0c602f70a8772c153bd6040840152602083015281520160ff81536055902060"
-        hex"01600160a01b03169056fea2646970667358221220c5b4b6eb1fa56fc9cdf4e8"
-        hex"81dcb7444f0b29c0f5c90d83216ce4921f2ab7e75b64736f6c63430008230033";
+        hex"01600160a01b03169056fea164736f6c6343000823000a";
 }

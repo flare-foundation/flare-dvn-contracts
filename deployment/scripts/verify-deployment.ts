@@ -16,8 +16,8 @@ import { createPublicClient, getAddress, http, keccak256 } from "viem";
 // script's pins and these fails verification rather than passing silently.
 const KEYLESS_CREATE2_DEPLOYER = "0x4e59b44847b379578588920cA78FbF26c0B4956C" as const;
 const KEYLESS_CREATE2_DEPLOYER_CODE_HASH = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989";
-const CREATE3_FACTORY = "0xFe40aB0937f12986532049d9B643c6E5be7A66F4" as const;
-const CREATE3_FACTORY_CODE_HASH = "0x892e6c2bc14ee62d9a1d1a1378b08a451535535f367cc4023f07697f7d2a0541";
+const CREATE3_FACTORY = "0x51a24B38b2a5793F65258Fd37EE92706FadeFE96" as const;
+const CREATE3_FACTORY_CODE_HASH = "0x0a117137c9c565cf27bc0aa3041fdac794f8dd6590d76119899ae80b8eae52b4";
 const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
 
 const CHAIN_IDS: Record<string, number> = {

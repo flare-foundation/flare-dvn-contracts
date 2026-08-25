@@ -2,7 +2,8 @@
   "relay": "0xa10B672D1c62e5457b17af63d4302add6A99d7dE",
   "receiveUln302": "0x1d186C560281B8F1AF831957ED5047fD3AB902F9",
   "localEid": 40294,
-  "owner": "0x0000000000000000000000000000000000000000",
+  "owner": "0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9",
+  "keepDeployerAsOwner": true,
   "timelockDurationSeconds": 0,
   "pausers": [],
   "unpausers": [],
@@ -20,10 +21,17 @@
   "feeLib": {
     "priceFeed": "0x4e08B1F1AC79898569CfB999FB92B5495FB18A2B",
     "srcNativeDecimals": 18,
-    "verifyGasUnits": 450000,
+    "verifyGasUnits": 350000,
     "verifyCallDataSize": 8000,
-    "rootRelayGasUnits": 500000,
-    "rootRelayCallDataSize": 5000,
+    "rootRelayGasUnits": 100000,
+    "rootRelayCallDataSize": 800,
     "fdcHomeEid": 40294
-  }
+  },
+  "dstConfigs": [
+    {
+      "dstEid": 40161,
+      "fixedUsd": "1000000000000",
+      "minFeeWei": "1000000000000"
+    }
+  ]
 }
