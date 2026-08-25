@@ -115,9 +115,12 @@ a clean abort and a half-deployed stack. Partial state comes from an
 interrupted or reverting *broadcast*, which is a different problem covered
 below.
 
-The one check with an on-chain precondition is the mirror exemption, which
-runs after CREATE3 resolution — and resolution may place the shared factory
-on a chain that lacked it:
+Several of these read existing chain state. The mirror exemption is the one
+that must have been **provisioned for the predicted DVN address**
+beforehand. It runs after CREATE3 resolution, which on a chain without the
+factory would place it first — but that placement is a collected
+transaction like any other, so a simulation that then fails broadcasts
+neither it nor anything else:
 
 - **A signer other than the mesh's canonical account.** The DVN address
   derives from that account, so any other key would deploy a parallel
@@ -329,8 +332,8 @@ from the broadcast receipts rather than assuming what is out there. A run
 can stop anywhere: the CREATE3 factory may have been placed on a chain that
 lacked it, a fee-lib implementation or its proxy may have landed, and a DVN
 implementation may exist even though the CREATE3 proxy that would use it
-never deployed. The factory is shared infrastructure and gets reused. An
-orphaned fee-lib proxy is unreferenced but real — upgradeable and
+never deployed. An orphaned fee-lib proxy is unreferenced but real —
+upgradeable and
 deployer-owned, and its timelock was never armed, so clearing its price
 feed is immediate rather than delayed. The unreferenced implementations
 hold no canonical state or authority and cannot be initialized directly.
@@ -339,11 +342,13 @@ and the retry reuses the one already placed.
 
 If the run died **after** the DVN landed, re-running is not an option,
 because the salt is spent. Finish by hand — but do not assume where it
-stopped. Four groups of transactions follow the DVN, each able to be
-interrupted part-way: source configs, the pauser set, the unpauser set,
-and governance finalization, itself up to four serialized calls (arm and
-transfer, per contract). So a run can stop with no sources, with pausers
-but no unpausers, or with the fee lib handed over and the DVN not.
+stopped. Four groups of transactions follow the DVN: source configs, the
+pauser set and the unpauser set — each a single batch call, so each either
+lands whole or not at all — and then governance finalization, which is up
+to four serialized calls (arm and transfer, per contract) and is the only
+group that can be interrupted part-way. A run can therefore stop with no
+sources, with pausers but no unpausers, or with the fee lib handed over and
+the DVN not.
 
 Resolve every submitted receipt first, then read the chain rather than the
 config's intent: the enumerable source and destination sets, both role
