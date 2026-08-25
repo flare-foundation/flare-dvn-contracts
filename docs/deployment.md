@@ -63,6 +63,15 @@ Large integers are JSON strings (`"300000000000000000"`); small ones are
 numbers. An empty `dstConfigs` is legitimate — a receive-only chain — and
 warns rather than aborting.
 
+**A chain can only be a source if FDC can attest it** and an `fdcSourceId`
+exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
+(Coston2). `base-sepolia` has none, so it ships `"sendLibs": []` and is
+receive-only: no DVN could verify a packet that left it. Should FDC gain a
+source for it, re-enabling the send side takes **both** halves — restore
+its `sendLibs` entry *and* add `srcEid: 40245` sources carrying the new
+`fdcSourceId` to every chain meant to receive from it. Allowlisting a send
+library on its own would sell jobs for a route nothing can verify.
+
 ## Current readiness
 
 `coston2` and `sepolia` are deployed and their configs describe what is
@@ -80,7 +89,12 @@ running. `base-sepolia` and `local` are not:
   rehearsal salt: the deployed addresses are disposable, and production
   activation remains a separate deliberate change.
 - `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
-  has none of the external contracts the config names.
+  has none of the external contracts the config names, since `local.json`
+  carries Coston2's real Relay, ReceiveUln302 and PriceFeed. It earns its
+  keep as the only end-to-end rehearsal of the wrapper and the TypeScript
+  address recorder, neither of which `forge test` covers; it is not a full
+  production rehearsal, being exempt from the canonical-signer check and
+  always rehearsing at the unpinned address.
 
 ## What the pre-flight refuses
 
@@ -112,7 +126,22 @@ factory first):
   address that actually landed, before the deployment is recorded.
 - **An `fdcHomeEid` contradicting the local Relay's role**, checked
   against `signingPolicySetter`: set on the chain whose voter set signs
-  roots, zero on a mirror.
+  roots, zero on a mirror. Only the *local* half is checkable — on a mirror
+  any endpoint id but its own passes — so confirm the remote value by hand
+  before deploying, against the chain it names:
+
+  ```bash
+  cast call <Relay> "signingPolicySetter()(address)" --rpc-url <RPC>  # non-zero
+  cast call <EndpointV2> "eid()(uint32)" --rpc-url <RPC>              # fdcHomeEid
+  ```
+
+  A wrong value charges the genuinely exempt destination for a relay that
+  never happens, and silently exempts whichever chain was named if anyone
+  later prices it. For the tracked configs that chain is Coston2, whose
+  Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while both
+  testnet mirrors return zero (checked 2026-07-30). It is one value per mesh, not per chain: every fee lib in
+  a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base
+  Sepolia whose own endpoint ids differ.
 - **A counterfeit CREATE3 factory**, checked by pinned runtime code hash
   rather than by address alone. The keyless CREATE2 deployer is hash-checked
   only when the factory is absent and has to be placed; on a chain that
@@ -135,6 +164,32 @@ on the deploying account and a salt. Two meshes are planned, each with
 its own canonical account and its own pinned address: Flare with the
 mainnets, Coston2 with the testnets. Which mesh a run belongs to follows
 from its chain id.
+
+**Only the DVN proxy is deterministic.** Every chain agrees on it even
+though `relay`, `receiveUln302` and `localEid` differ, and it is the
+address OApps configure and `ReceiveUln302` keys votes by. The fee lib and
+both implementations are ordinary nonce deployments on purpose: nothing
+external references them, and a single-use fee-lib address would force a
+re-run after an interrupted broadcast to adopt leftovers instead of
+deploying fresh.
+
+**Salts are namespaced by the deploying account**, because the salt is
+public in the deployment calldata: once one chain is deployed, anyone can
+read it and claim the same address on a chain not yet reached. Namespacing
+makes that harmless, and makes it safe to publish an address in advance —
+at the cost that the canonical account must sign every chain's deployment.
+It is also what lets one production salt serve both meshes: two accounts
+reach two addresses with no second salt to keep in sync.
+
+The salts themselves are **constants in the deploy script, never config**,
+because their correctness *is* being identical everywhere and a per-chain
+file is the one place that cannot enforce it. Redeploying onto a chain that
+already carries a stack therefore means bumping the version in code,
+deliberately — and that chain's address then stops matching the others, so
+record it as an exception in `deployment/deploys/`.
+
+**The address does not commit to the code**, unlike CREATE2. "The DVN is at
+0xABC everywhere" still has to be checked per chain, by code hash.
 
 An **unsupported** chain id never gets that far: `_network()` rejects it
 before mesh selection, so onboarding a chain means updating `_network()`

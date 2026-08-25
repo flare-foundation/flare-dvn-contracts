@@ -107,258 +107,22 @@ pnpm typecheck
 pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
 ```
 
-The `<network>` argument selects the `<NETWORK>_RPC_URL` to dial, but the
-config actually deployed is chosen by the chain id behind that URL; the run
-aborts when the two disagree, so an RPC URL pasted under the wrong key cannot
-deploy another chain's stack and overwrite its address record.
+The [deployment guide](docs/deployment.md) is the reference: what a run does,
+the config schema, everything the pre-flight refuses and warns on, the two
+meshes and their pins, post-broadcast verification, recovery from an
+interrupted run, `Relay` onboarding, and the order production activation has
+to happen in. Read it before changing `DeployDvnStack` or the wrapper.
 
-Reads `deployment/chain-config/<network>.json` and runs `DeployDvnStack`: it
-deploys the fee lib, applies `dstConfigs` to it, deploys the DVN with its
-fee/message-library wiring, adds sources and pause roles, then arms the
-timelock and hands ownership to governance in one step for the contracts
-deployed. The two deploys are unconditional — a config with no `feeLib` block
-aborts the run rather than skipping it — while **each remaining step happens
-only if the config asks for it**. A zero
-`timelockDurationSeconds` leaves the timelock off; a zero `owner`, or one equal
-to the deploying key, leaves the **deployer holding immediate control of every
-proxy**. That is a legitimate testnet posture but must be declared, so a
-pre-flight check rejects it unless the config sets **`"keepDeployerAsOwner":
-true`** — which then warns instead, and itself rejects an `owner` naming anyone
-else, since the handover would happen regardless and the flag would be a lie.
-`local`, `coston2` and `sepolia` declare it - the deployed testnet stack is
-deployer-owned on purpose, with no multisig and a zero timelock, so every
-owner call is immediate. `base-sepolia` still ships a bare zero `owner`, so
-it does not deploy until it either names governance or declares the flag.
-**No network is exempt from the config gates** — `local`
-passes them by being a complete config, not by being special. Its one true
-exemptions are two, not one: the canonical-signer check (nothing derived from a
-development key is ever published, so local runs take any signer) and the
-address pin, which `_effectiveDvnPin` forces inactive so local always
-rehearses. A local run is therefore not a full production rehearsal. It also
-requires a mirror Relay to already fee-exempt the predicted DVN address —
-the one mutable deployment state in the zero-charge invariant. Payment
-safety needs no fee reads (home mode cannot hold a fee, the delegated call
-forwards zero) and the predecessor topology is validated at Relay
-migration review, not per deploy. A mirror predating `feeExemptAddress` is
-rejected as unable to prove the exemption. Post-broadcast,
-`verify-deployment.ts` rechecks the
-same invariant against the address that landed. The
-pre-flight also warns on a zero timelock or empty pause-role sets, all before
-anything is deployed. A
-rerun after an interrupted broadcast deploys a fresh fee lib and abandons the
-earlier attempt's, so recovery carries no adoption machinery at all; only the
-DVN's address is single-use. Rerun only after a confirmed pre-DVN failure:
-resolve every submitted receipt first and check the predicted DVN address is
-still codeless, since an in-flight DVN transaction could consume the salt while
-the retry broadcasts. The abandoned fee lib is unreferenced but real - a live,
-upgradeable, deployer-owned proxy that the failed run never recorded - so
-inventory it from the broadcast receipts; clearing its price feed is
-possible but timelocked, and it is unreferenced either way. Before anything
-is recorded,
-`verify-deployment.ts` reads the chain back and compares what actually landed:
-the pinned keyless-deployer and `Create3Factory` runtime hashes, proxy code and
-ERC-1967 implementation slots, governance and timelock state, the DVN wiring
-and message libs, and the complete enumerable source/destination configuration
-against the chain config. A mismatch aborts and the recorder never runs — the
-broadcast is final either way; only the curated record is gated. Reads default
-to the latest block (`--slow` already waited out confirmations);
-`VERIFY_BLOCK_TAG=finalized` buys reorg-proof reads at the cost of the chain's
-finality delay. `pnpm verify_dvn <network>` re-runs it, though not standalone:
-it discovers the addresses by parsing the gitignored `forge-deploy-output.txt`,
-so it only works while that file is present and belongs to the run. Deployed
-addresses are then recorded in `deployment/deploys/<network>.json`, proxies and
-their implementations separately — the latter under `<Contract>Implementation`,
-for source verification and upgrade baselines. The wrapper loads `.env` when
-present; `<NETWORK>_RPC_URL` (dashes as underscores) and `DEPLOYER_PRIVATE_KEY`
-may also come from the environment. The initial owner of every proxy is the
-account forge signs with. Arguments after `<network>` pass through to `forge
-script`, so `pnpm deploy_dvn coston2 --account <name> --sender <address>` (or
-`--ledger`) signs from a keystore or hardware wallet: `DEPLOYER_PRIVATE_KEY` is
-then neither required nor used, and the address record is still written because
-the wrapper is not bypassed. The one refused pass-through is `--resume`: it
-replays the broadcast queue without re-simulating `run()`, skipping the
-script's checks and producing nothing for the recorder - re-run instead, under
-the receipt condition above. Broadcasts are serialized (`--slow`): each
-transaction is sent only after its predecessor confirmed and succeeded, so an
-on-chain revert stops the run there instead of letting later transactions land
-against missing state. A receive-only chain still gets a fee lib with no
-destination configs, so its outbound quotes fail closed instead of quoting
-zero; allowlisting a send library while pricing nothing is rejected, since the
-two settings contradict each other.
+Three properties constrain the script itself, and breaking any of them moves
+an address that other chains have already agreed on:
 
-**The DVN sits at its deterministic address, always; no other application
-contract does** (the `Create3Factory` and the keyless CREATE2 deployer are
-deterministic infrastructure).
-It goes through flare-smart-contracts-v2's `Create3Factory`, at an
-address fixed by a salt and the deploying account alone - so every chain
-agrees (`local` aside: it takes any
-signer, so its addresses are its own throwaways), even though `relay`,
-`receiveUln302` and `localEid` differ. The DVN's address is the one that
-matters: OApps configure it and `ReceiveUln302` keys votes by it. The fee
-lib and the implementations are ordinary nonce deployments - nothing
-external references their addresses (the DVN stores and calls its configured
-fee lib; the public getter is how others discover it), and a single-use
-fee-lib address would force a rerun after an
-interrupted broadcast into adopting leftovers instead of deploying fresh. A
-run that dies before the DVN lands therefore just reruns, under the
-confirmed-failure condition above; one that dies
-after it cannot, since the DVN's salt is consumed - recover by hand instead:
-every remaining step is an ordinary owner call, and the deployer still holds
-ownership because the handover comes last. The salts are constants in the
-deploy script rather than config values, because their correctness *is*
-being identical everywhere, and per-chain files are the one place that
-cannot be enforced.
-
-Three properties are worth understanding:
-
-- **The deploying account is part of the address.** Salts are namespaced by
-  `msg.sender`, because the salt is public in the deployment calldata: once one
-  chain is deployed anyone can read it and claim the same address on a chain
-  not yet reached. Namespacing makes that harmless, and makes it safe to
-  publish an address in advance - but that account must sign every chain's
-  deployment. **There are two meshes** - Flare with the mainnets, Coston2
-  with the testnets - each at its own address, separated by its own
-  deploying account: the factory namespaces the one production salt by
-  `msg.sender`, so two accounts reach two addresses without a second salt to
-  keep in sync. Which mesh a run belongs to follows from its chain id
-  (`_isMainnetChain`, a list that must grow with `_network`'s); an unlisted
-  chain reads as testnet, which fails closed because its signer and address
-  then satisfy neither testnet constant - though in practice `_network()`
-  rejects an unsupported chain id before mesh selection is reached, so the
-  two lists must grow together. The script enforces the rest:
-  `MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER` pin the account
-  and refuse any other signer. A zero constant blocks every non-local run on
-  that mesh until the account is chosen: the testnet mesh's is set, the
-  mainnet mesh's is not. Pinning the DVN address -
-  `MAINNET_EXPECTED_DVN_PROXY` / `TESTNET_EXPECTED_DVN_PROXY` - is the whole
-  production activation for its mesh: which salt is live follows from that
-  mesh's pin, zero rehearsing at the `.rehearsal` address and set deploying
-  production, so there is no separate salt swap to forget. The pin must equal
-  what that mesh's canonical account and the production salt predict - never
-  the live one - so a pin computed from anything else aborts before anything
-  deploys. The
-  frozen deployer is then asked the same question on-chain, and the deploy's
-  returned address is held against the pin, so a drift between the compiled
-  derivation and the frozen runtime cannot land anywhere the pin does not
-  say. Claim the address on every planned chain early rather than leaving
-  the key on the critical path.
-- **The address does not commit to the code**, unlike CREATE2. Verifying "the
-  DVN is at 0xABC everywhere" still means checking code hashes per chain.
-- **The chain of custody is three links**: the keyless CREATE2 deployer, at
-  one address on every chain because it came from a pre-signed transaction,
-  deploys the `Create3Factory` under a fixed salt, which in turn deploys the
-  DVN proxy. Both fixed-address links are trusted by pinned code hash, never
-  by address alone. The factory's hash is checked on every run, found or
-  freshly deployed; the keyless deployer is consulted - and hash-checked -
-  only on a chain where the factory is not yet present. There, counterfeit
-  code at either address - a wrong RPC, a non-canonical fork - aborts the
-  run, as does a missing keyless deployer; the remedy is to push its
-  pre-signed transaction, not to deploy non-uniformly. The deployer
-  answering wrongly mid-call - a revert, or anything but a 20-byte address
-  back - also aborts. The factory's contract lives in
-  flare-smart-contracts-v2, not here; its creation code is frozen in
-  `Create3FactoryCode.sol` - sc-v2's **canonical** freeze, adopted verbatim
-  from its `deployment/create3/Create3Factory.initcode.hex` along with its
-  salt and resulting address. Those bytes are compiled metadata-free there,
-  so the hash depends only on the factory source, the solc version and the
-  optimizer rather than on remappings or transitive source hashes; that is
-  what lets a chain added years later reach the same address. Re-freezing is
-  a deliberate, versioned act in that repository, never a side effect of a
-  compiler upgrade, and a recompile here must never move the address
-  silently.
-
-Redeploying a stack on a chain that already has one needs a new salt, which
-means bumping the version in the script deliberately. At that point that
-chain's address no longer matches the others, so record it as an exception in
-`deployment/deploys/`.
-
-**`local` means Anvil forked from Coston2**, not bare Anvil. `local.json`
-carries Coston2's real Relay, ReceiveUln302 and PriceFeed, so those addresses
-only have code under `anvil --fork-url $COSTON2_RPC_URL`. Against a bare Anvil
-the `signingPolicySetter` check fails, and it is the only end-to-end rehearsal
-of the wrapper and the TypeScript address recorder, neither of which `forge
-test` covers. A pure-mock local run would need a setup script deploying mocks
-plus its own manifest; nothing needs that today.
-
-A chain can only be a **source** if FDC can attest it and an `fdcSourceId`
-exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). `base-sepolia` therefore ships `"sendLibs": []` and is receive-only:
-no source id for it exists, so no DVN could verify a packet that left it.
-Should FDC gain a source for it, re-enabling the send side takes **both**
-halves — restore its `sendLibs` entry *and* add `srcEid: 40245` sources
-carrying the new `fdcSourceId` to every chain meant to receive from it.
-Allowlisting a send library on its own would sell jobs for a route nothing can
-verify.
-
-Config gates fail a malformed manifest loudly rather than deploying a stack
-wired to the wrong values: a repeated `dstEid` in `dstConfigs` or `srcEid` in
-`srcConfigs` reverts - both setters upsert, so a duplicate would otherwise
-leave only the last entry in force - and a destination's `fixedUsd` must be
-nonzero. Empty `dstConfigs` and a source-less
-DVN are both allowed but warned — the first leaves outbound quotes failing
-closed (valid for a receive-only chain), the second leaves inbound verification
-off (valid for a send-only chain, or one adding sources later via
-`setSrcConfigs`).
-
-Pre-deploy rule: **confirm `fdcHomeEid` against the chain it names.** The
-script checks the local half — `Relay.signingPolicySetter()` is zero on a
-mirror and set on the chain whose voter set signs the roots — so it rejects a
-config claiming to be home on a mirror, or naming another chain while standing
-on the home. It cannot check that a *remote* value is right: on a mirror chain
-any endpoint id but the local one passes. A wrong one charges the genuinely
-exempt destination for a relay that never happens, and silently exempts
-whichever chain was named if anyone later prices it. So read the claimed home
-chain directly first:
-
-```bash
-cast call <Relay> "signingPolicySetter()(address)" --rpc-url <RPC>  # non-zero
-cast call <EndpointV2> "eid()(uint32)" --rpc-url <RPC>             # fdcHomeEid
-```
-
-For the tracked configs that chain is Coston2: its Relay returns
-`0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52`, and both testnet mirrors return
-zero (checked 2026-07-30). One value per mesh, not per chain — every fee lib in
-a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base Sepolia
-whose own endpoint ids differ.
-
-Operational rule: a source config's `requiredConfirmations` is a security
-floor. Before buying each proof, the worker must resolve the receiver's
-**current effective** receive library and ULN config (OApps can change them at
-any time), determine whether the supported `ReceiveUln302` is the route's
-current *or* an unexpired grace library - the Endpoint accepts either, and the
-vote commits under whichever library it goes through, so read the ULN config
-from that library - and prove at least the **greatest of three** values: the
-`confirmations` assigned with the job on the source chain
-(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
-capture it when the job is taken, since it cannot be reconstructed later from
-mutable config), this DVN's source-config floor, and the receiver's current
-effective receive-ULN `confirmations`. Gate `needsVerification` on the same
-target. Proving only the destination's requirement would commit a packet at
-less depth than the sender paid for. Note what that maximum is and is not: the
-chain enforces the last two — the source floor in `verifyPacket`, the
-receiver's value at commit — while the send-side value is source-chain
-calldata that never reaches the destination, so it binds this worker and
-nothing else. `verifyPacket` is permissionless, so a third party can submit a
-shallower proof and have the packet committed at any depth the receive config
-accepts; no destination-chain check can prevent that without a second
-attestation of our own source-side state. The deploy-time warning checks only
-the chain's default ULN config; onboarding checks do not replace this job-time
-read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
-Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for
-the sender's own demand, and `needsVerification` for the receiver's — the two
-configs are independent and live on different chains, so neither check covers
-the other.
-
-The confirmation ceiling and the options ban are enforced **twice**, once in
-the DVN and once in the fee lib, and the duplication is deliberate. Both are
-statements about what the DVN can deliver rather than what a job costs, so they
-belong in the contract that cannot be swapped out — a fee lib author reasoning
-about pricing has no cause to remember FDC's `uint16` field, and `assignJob` is
-where the money is taken. The lib carries its own copies because its `getFee`
-is separately callable, and a direct quote owes the same answer a quote through
-the DVN would give. Going through the DVN, the lib's copies are unreachable;
-the errors share their selectors, so a test must call the lib directly to prove
-them.
+- **Only the DVN proxy is deterministic**, through CREATE3; the fee lib and
+  both implementations are ordinary nonce deployments on purpose.
+- **Salts are constants in the script, never config**, and they are
+  namespaced by the deploying account. Redeploying onto a chain that already
+  carries a stack means bumping the version in code, deliberately.
+- **The address does not commit to the code**, unlike CREATE2, so verifying
+  "the DVN is at 0xABC everywhere" is still a per-chain code-hash check.
 
 ## Project Structure
 
@@ -561,6 +325,47 @@ destination declares that explicitly.
   (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas term
   needs no decimals handling because the PriceFeed's price ratio already
   converts destination cost into source-native wei.
+
+The confirmation ceiling and the options ban are enforced **twice**, once in
+the DVN and once in the fee lib, and the duplication is deliberate. Both are
+statements about what the DVN can deliver rather than what a job costs, so they
+belong in the contract that cannot be swapped out — a fee lib author reasoning
+about pricing has no cause to remember FDC's `uint16` field, and `assignJob` is
+where the money is taken. The lib carries its own copies because its `getFee`
+is separately callable, and a direct quote owes the same answer a quote through
+the DVN would give. Going through the DVN, the lib's copies are unreachable;
+the errors share their selectors, so a test must call the lib directly to prove
+them.
+
+### Worker requirements
+
+Operational rule: a source config's `requiredConfirmations` is a security
+floor. Before buying each proof, the worker must resolve the receiver's
+**current effective** receive library and ULN config (OApps can change them at
+any time), determine whether the supported `ReceiveUln302` is the route's
+current *or* an unexpired grace library - the Endpoint accepts either, and the
+vote commits under whichever library it goes through, so read the ULN config
+from that library - and prove at least the **greatest of three** values: the
+`confirmations` assigned with the job on the source chain
+(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
+capture it when the job is taken, since it cannot be reconstructed later from
+mutable config), this DVN's source-config floor, and the receiver's current
+effective receive-ULN `confirmations`. Gate `needsVerification` on the same
+target. Proving only the destination's requirement would commit a packet at
+less depth than the sender paid for. Note what that maximum is and is not: the
+chain enforces the last two — the source floor in `verifyPacket`, the
+receiver's value at commit — while the send-side value is source-chain
+calldata that never reaches the destination, so it binds this worker and
+nothing else. `verifyPacket` is permissionless, so a third party can submit a
+shallower proof and have the packet committed at any depth the receive config
+accepts; no destination-chain check can prevent that without a second
+attestation of our own source-side state. The deploy-time warning checks only
+the chain's default ULN config; onboarding checks do not replace this job-time
+read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
+Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for
+the sender's own demand, and `needsVerification` for the receiver's — the two
+configs are independent and live on different chains, so neither check covers
+the other.
 
 ### Governance
 
