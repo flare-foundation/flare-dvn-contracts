@@ -175,15 +175,55 @@ owner alongside the prices, not only instead.
 These are requirements on the off-chain worker, which lives in another
 repository; this repo cannot enforce or verify them.
 
-- It refuses packets above the priced size ceiling before buying a proof.
 - It batches root relaying per voting round, which is what makes the
   root-relay leg's per-packet charge an over-recovery rather than a
   shortfall.
-- It resolves each OApp's live receive library and effective ULN config per
-  job rather than caching them, and proves the greatest of: the
-  confirmations assigned with the job on the source side, this DVN's
-  per-source floor, and the receiver's effective requirement.
 - It retains proofs long enough to submit them.
+
+### The packet-size ceiling
+
+The ceiling is on the *packet*, not the
+application message: an encoded packet adds 113 bytes of header and guid,
+so an OApp's `maxMessageSize` must satisfy `maxMessageSize + 113 <=
+ceiling`. Verification cost — FDC proof,
+calldata, memory, hashing, and destination gas — grows with packet size, but
+the DVN quote is fixed and the `getFee` interface has no message-size input.
+So the worker must refuse packets above a maximum supported size **before**
+purchasing the FDC proof (an on-chain reject at `verifyPacket` would not
+refund the already-bought proof), `verifyCallDataSize` and `verifyGasUnits`
+must be priced against that worst-case size, and the DVN must not be
+advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
+Enforcement lives in the off-chain worker, not these contracts.
+
+### Proving deep enough
+
+A source config's `requiredConfirmations` is a security floor. Before
+buying each proof, the worker must resolve the receiver's
+**current effective** receive library and ULN config (OApps can change them at
+any time), determine whether the supported `ReceiveUln302` is the route's
+current *or* an unexpired grace library - the Endpoint accepts either, and the
+vote commits under whichever library it goes through, so read the ULN config
+from that library - and prove at least the **greatest of three** values: the
+`confirmations` assigned with the job on the source chain
+(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
+capture it when the job is taken, since it cannot be reconstructed later from
+mutable config), this DVN's source-config floor, and the receiver's current
+effective receive-ULN `confirmations`. Gate `needsVerification` on the same
+target. Proving only the destination's requirement would commit a packet at
+less depth than the sender paid for. Note what that maximum is and is not: the
+chain enforces the last two — the source floor in `verifyPacket`, the
+receiver's value at commit — while the send-side value is source-chain
+calldata that never reaches the destination, so it binds this worker and
+nothing else. `verifyPacket` is permissionless, so a third party can submit a
+shallower proof and have the packet committed at any depth the receive config
+accepts; no destination-chain check can prevent that without a second
+attestation of our own source-side state. The deploy-time warning checks only
+the chain's default ULN config; onboarding checks do not replace this job-time
+read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
+Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for
+the sender's own demand, and `needsVerification` for the receiver's — the two
+configs are independent and live on different chains, so neither check covers
+the other.
 
 ## Setting the inputs
 

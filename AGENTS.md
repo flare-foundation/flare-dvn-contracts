@@ -195,136 +195,42 @@ The DVN moves no value at any point and needs no payable `receive` or
 
 `SendUln302` calls `getFee`/`assignJob` on every DVN in an OApp's send config
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
-libraries (set at initialization; `addMessageLibs`/`removeMessageLibs`
-afterwards). Pricing is delegated to a fee lib, set at initialization and
-replaceable via `setFeeLib` but never clearable, so every proxy keeps a pricing
-hook configured: both the initializer and the setter reject a zero address, and
-the deploy script refuses a missing `feeLib` on every network. Only nonzero is
-enforced - a hook that cannot price fails at quote time. A configured lib that
-*returns* zero is refused too (`ZeroFeeQuoted`), since a valid quote always
-carries `fixedUsd`. Fees a message library accrues to this DVN are collected
-with `withdrawFee(lib, to, amount)` (owner, timelocked).
+libraries (set at initialization, then `addMessageLibs`/`removeMessageLibs`);
+`getFee` is permissionless. Both reject non-empty per-DVN options. Fees a
+library accrues are collected with `withdrawFee(lib, to, amount)`.
 
-`FdcDVNFeeLib` is initialized with its global pricing fields
-(`IIFdcDVNFeeLib.FeeLibConfig`: source decimals, PriceFeed, the gas inputs for
-both priced transactions, and `fdcHomeEid`); destinations are configured
-separately (`setDstConfigs`). Every field except the decimals and `fdcHomeEid`
-keeps an owner setter validating identically to initialization — those two are
-deployment identity, so correcting either means a new fee lib and a
-`setFeeLib`. It quotes `fee = max(verifyFee + rootRelayFee, minFeeWei) +
-fixedUsd * 10^srcNativeDecimals * ratioDenominator / (1e18 * srcNativeUsd)`
-in source-native wei - the floor guards the summed gas legs, before the USD
-term is added - rounding the USD division up (the PriceFeed's internal math
-floors); `IFdcDVNFeeLib` documents each field.
+**[The fee model](docs/specs/FeeModel.md) is the reference** for the quote
+itself: the two gas legs, the `minFeeWei` floor, the `fixedUsd` margin, every
+condition that fails a quote closed, and what the worker is assumed to do.
 
-The gas inputs are **global, not per destination**, sized for the supported
-worst case: the same `verifyPacket` and root relay run wherever the packet
-lands, so the destination's own gas price and calldata rate are the main
-variable - though actual gas also moves with the Relay and ULN
-implementations and the chain's execution rules, so revalidate when a target
-changes. `DstConfig` holds `fixedUsd` and `minFeeWei`,
-packed into one slot. `fixedUsd` must be nonzero: it is the only margin over
-modelled gas cost, and its presence is what marks a destination configured at
-all. `minFeeWei` may be zero, but the config key is required, so a floorless
-destination declares that explicitly.
+What constrains changes here:
 
-- The gas legs come live from **LayerZero's on-chain `PriceFeed`**
-  (`setPriceFeed`) — the same contract LayerZero's own DVN and executor fee
-  libs quote from, maintained by LayerZero's price updaters. The two
-  destination transactions are estimated separately because L2-style fee models
-  charge per-transaction overhead. An unconfigured destination can return a
-  zero fee and price ratio instead of reverting; `getFee` rejects a zero fee or
-  ratio **on each leg**, and a zero shared denominator (`InvalidGasQuote`), so
-  missing pricing is never quoted as free. Both the fee and the ratio are
-  needed: the OP-stack model prices the L1 leg from Ethereum's entry, so it can
-  return a nonzero fee alongside a zero ratio when the destination's own entry
-  was never pushed.
-- The **root-relay leg** covers pushing one FDC Merkle root to the
-  destination's mirror `Relay`, dominated by signing-policy signature
-  verification and so tracking destination gas price. Skipped for the one
-  destination equal to `fdcHomeEid` — the chain whose canonical `Relay` already
-  holds this deployment's FDC roots, so nothing is relayed to it. That is a
-  config field, not a constant: the exempt chain follows whichever FDC instance
-  the mesh reads (Coston2 at `40294` for the tracked configs, Flare at `30295`
-  for a mainnet mesh), and it is **not** the chain the fee lib sits on — a
-  Sepolia fee lib in the Coston2 mesh carries `40294` while its own eid is
-  `40161`. The deploy script cross-checks it against
-  `Relay.signingPolicySetter()`, which is zero on a mirror and set on the chain
-  whose voter set signs the roots. **Known margin:** one root serves every
-  packet in its ~90s voting round and the worker batches per round, so charging
-  per packet over-recovers as volume grows; lower `rootRelayGasUnits` to
-  amortize.
-- A per-destination **`minFeeWei` floor** on the summed gas legs, in
-  source-native wei, with the converted `fixedUsd` added on top - so a
-  collapsed gas model (a dropped or unset PriceFeed entry, a zero L1 data
-  leg) is caught without the margin being absorbed into covering gas, and
-  the total never falls below `minFeeWei` plus the margin. Zero means no
-  floor, and the config key is required - a floorless destination says zero
-  out loud. It needs retuning when the native token's value drifts, which is
-  why the margin itself stays USD-denominated.
-- The **USD leg** converts `fixedUsd` at the PriceFeed's own
-  `nativeTokenPriceUSD`, scaled by its `priceRatioDenominator` — read from the
-  same call rather than hardcoded to 1e20, since it is owner-settable there.
-  `srcNativeDecimals` is load-bearing only here — set it wrong and this term
-  mis-scales by orders of magnitude while the gas legs stay right. **A zero
-  price reverts (`InvalidSrcUsdPrice`), and that is the only detectable
-  failure**, because no PriceFeed value carries a timestamp.
-- The fee lib is a UUPS proxy with a stable consumer address; upgrade handling
-  lives in Governance. `setPriceFeed` traverses the timelock like the
-  destination and gas setters: installing a feed points every quote at a
-  contract this repo cannot verify, and a mistyped value mis-prices a route
-  with every gate still passing. The deploy script aligns owner and timelock
-  for the fee lib it deploys.
-- **The live price data is pushed into LayerZero's PriceFeed** — destination
-  gas price, calldata rate, cross-chain price ratio, and the source native USD
-  price — by an approved updater or by the feed's owner, which passes the
-  updater check too. The rest of the model is owner-only: the ratio
-  denominator, the per-destination fee model, the compression settings and the
-  updater set, and the PriceFeed itself is upgradeable, so monitor those
-  alongside the pushed values. No destination-chain or oracle value is fetched
-  at quote time — the fee lib reads the feed's stored snapshots live, but
-  nothing behind them; no FTSO feed is read and no price store is deployed.
-  None of the PriceFeed's price, updater, denominator, model or compression
-  setters emits an event, and its updater mapping is not enumerable, so
-  staleness is detectable **only off-chain**, and only by
-  polling getters and reading owner/updater calldata — monitor per
-  destination and compare quotes against verification receipts. An updater
-  compromise therefore moves our fee directly. Clearing the feed fails
-  closed but is timelocked, so the immediate halts are `removeMessageLibs`
-  for the whole send side and `removeDstConfigs` for a single route;
-  `setFeeLib` cannot be cleared at all. A chain that is never an FDC source
-  simply has no dst configs, so its outbound quotes revert.
-- The gas inputs have no default: `verifyGasUnits`/`verifyCallDataSize` and
-  `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured, both gas
-  values on the PriceFeed's convention — **including** the 21,000 transaction
-  overhead and **excluding** calldata gas, which it prices from the paired
-  size input. `testWorstCaseVerifyGasFitsTheConfiguredBudget` measures the
-  verify leg at the declared packet ceiling against `FaithfulRelay` - which
-  does the production Merkle walk and exemption-aware fee read, unlike
-  `MockRelay`, whose bookkeeping writes would swamp the number - and asserts
-  both the budget and at least 50% headroom;
-  `testWorstCaseProofFitsTheCallDataBudget` does the same for the calldata
-  size. The testnet configs carry values derived from those measurements and
-  from Coston2's own 9-voter signing policy. A mainnet mesh needs its own:
-  the root-relay pair scales with the signature count its policy requires,
-  and the verify leg must be re-measured against real destination receipts, where
-  `gasUnits` is `gasUsed` minus the transaction's calldata gas.
-- **Packet-size ceiling (worker-enforced)** — the *packet*, not the
-  application message: an encoded packet adds 113 bytes of header and guid,
-  so an OApp's `maxMessageSize` must satisfy `maxMessageSize + 113 <=
-  ceiling`. Verification cost — FDC proof,
-  calldata, memory, hashing, and destination gas — grows with packet size, but
-  the DVN quote is fixed and the `getFee` interface has no message-size input.
-  So the worker must refuse packets above a maximum supported size **before**
-  purchasing the FDC proof (an on-chain reject at `verifyPacket` would not
-  refund the already-bought proof), `verifyCallDataSize` and `verifyGasUnits`
-  must be priced against that worst-case size, and the DVN must not be
-  advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
-  Enforcement lives in the off-chain worker, not these contracts.
-- The source native's decimals are fixed at proxy initialization
-  (`srcNativeDecimals`, 1..36) and scale only the fixed USD term; the gas term
-  needs no decimals handling because the PriceFeed's price ratio already
-  converts destination cost into source-native wei.
+- **Pricing can be replaced but never cleared.** Both the initializer and
+  `setFeeLib` reject a zero address, and the deploy script refuses a missing
+  `feeLib` block, so every proxy always has a pricing hook. Only nonzero is
+  enforced — a hook that cannot price fails at quote time — and a lib that
+  *returns* zero is refused too (`ZeroFeeQuoted`), since a valid quote always
+  carries `fixedUsd`.
+- **Two fee-lib fields are deployment identity**, not configuration:
+  `srcNativeDecimals` and `fdcHomeEid` have no setters, so correcting either
+  means a new fee lib and a `setFeeLib`. Every other field keeps an owner
+  setter validating identically to initialization.
+- **`srcNativeDecimals` scales only the USD term.** Set it wrong and that
+  term mis-scales by orders of magnitude while the gas legs stay correct —
+  the PriceFeed's price ratio already converts destination cost into
+  source-native wei.
+- **Both the fee and the ratio are checked on each leg.** The OP-stack model
+  prices the L1 leg from Ethereum's entry, so it can return a nonzero fee
+  alongside a zero ratio when the destination's own entry was never pushed.
+  The denominator is read from the same call rather than hardcoded to 1e20,
+  since it is owner-settable on the feed.
+- **The gas inputs have no default** and must be measured on the PriceFeed's
+  convention — including the 21,000 transaction overhead, excluding calldata
+  gas, which it prices from the paired size input.
+  `testWorstCaseVerifyGasFitsTheConfiguredBudget` and
+  `testWorstCaseProofFitsTheCallDataBudget` assert both budgets at the
+  declared packet ceiling against `FaithfulRelay`, which does the production
+  Merkle walk and exemption-aware fee read.
 
 The confirmation ceiling and the options ban are enforced **twice**, once in
 the DVN and once in the fee lib, and the duplication is deliberate. Both are
@@ -336,36 +242,6 @@ is separately callable, and a direct quote owes the same answer a quote through
 the DVN would give. Going through the DVN, the lib's copies are unreachable;
 the errors share their selectors, so a test must call the lib directly to prove
 them.
-
-### Worker requirements
-
-Operational rule: a source config's `requiredConfirmations` is a security
-floor. Before buying each proof, the worker must resolve the receiver's
-**current effective** receive library and ULN config (OApps can change them at
-any time), determine whether the supported `ReceiveUln302` is the route's
-current *or* an unexpired grace library - the Endpoint accepts either, and the
-vote commits under whichever library it goes through, so read the ULN config
-from that library - and prove at least the **greatest of three** values: the
-`confirmations` assigned with the job on the source chain
-(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
-capture it when the job is taken, since it cannot be reconstructed later from
-mutable config), this DVN's source-config floor, and the receiver's current
-effective receive-ULN `confirmations`. Gate `needsVerification` on the same
-target. Proving only the destination's requirement would commit a packet at
-less depth than the sender paid for. Note what that maximum is and is not: the
-chain enforces the last two — the source floor in `verifyPacket`, the
-receiver's value at commit — while the send-side value is source-chain
-calldata that never reaches the destination, so it binds this worker and
-nothing else. `verifyPacket` is permissionless, so a third party can submit a
-shallower proof and have the packet committed at any depth the receive config
-accepts; no destination-chain check can prevent that without a second
-attestation of our own source-side state. The deploy-time warning checks only
-the chain's default ULN config; onboarding checks do not replace this job-time
-read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
-Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for
-the sender's own demand, and `needsVerification` for the receiver's — the two
-configs are independent and live on different chains, so neither check covers
-the other.
 
 ### Governance
 
