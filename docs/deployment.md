@@ -105,11 +105,19 @@ running. `base-sepolia` and `local` are not:
 
 ## What the run refuses and warns on
 
-These are staged, not all pre-flight. Most abort before anything is
-deployed — though the mirror exemption check runs after CREATE3 resolution,
-which may place the shared factory first. The destination checks run after
-the fee lib exists, and the source and pause-role checks after the DVN, so
-a config that fails one of those fails with contracts already on chain:
+These are staged rather than all pre-flight: the destination checks need
+the fee lib, and the source and pause-role checks need the DVN. That
+staging costs nothing on chain. `forge script` simulates the whole run and
+only then broadcasts the transactions it collected, so a deterministic
+config failure — wherever it sits — aborts during simulation and nothing is
+sent. Failing early is cheaper and unambiguous, not the difference between
+a clean abort and a half-deployed stack. Partial state comes from an
+interrupted or reverting *broadcast*, which is a different problem covered
+below.
+
+The one check with an on-chain precondition is the mirror exemption, which
+runs after CREATE3 resolution — and resolution may place the shared factory
+on a chain that lacked it:
 
 - **A signer other than the mesh's canonical account.** The DVN address
   derives from that account, so any other key would deploy a parallel
@@ -324,17 +332,26 @@ implementation may exist even though the CREATE3 proxy that would use it
 never deployed. The factory is shared infrastructure and gets reused. An
 orphaned fee-lib proxy is unreferenced but real — upgradeable and
 deployer-owned, and its timelock was never armed, so clearing its price
-feed is immediate rather than delayed. Orphaned implementations are inert.
-None of it is referenced by the canonical stack.
+feed is immediate rather than delayed. The unreferenced implementations
+hold no canonical state or authority and cannot be initialized directly.
+The factory is the exception to all of this: it is shared infrastructure,
+and the retry reuses the one already placed.
 
 If the run died **after** the DVN landed, re-running is not an option,
 because the salt is spent. Finish by hand — but do not assume where it
-stopped. Governance finalization is up to four serialized transactions
-(arm and transfer, per contract), so an interruption can leave the fee lib
-handed over and the DVN not, or a timelock armed on one and not the other.
-Read each proxy's `owner()` and timelock duration, then submit only the
-calls that are missing. Every remaining step is an ordinary owner call
-while the deployer still holds that proxy.
+stopped. Four groups of transactions follow the DVN, each able to be
+interrupted part-way: source configs, the pauser set, the unpauser set,
+and governance finalization, itself up to four serialized calls (arm and
+transfer, per contract). So a run can stop with no sources, with pausers
+but no unpausers, or with the fee lib handed over and the DVN not.
+
+Resolve every submitted receipt first, then read the chain rather than the
+config's intent: the enumerable source and destination sets, both role
+sets, and each proxy's `owner()` and timelock duration. Apply only what is
+missing, finishing with the timelock and ownership per proxy, since each
+transfer ends the deployer's ability to act on that contract. Every
+remaining step is an ordinary owner call while the deployer still holds
+it.
 
 ## Onboarding a `Relay`
 
