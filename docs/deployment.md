@@ -197,8 +197,11 @@ and `_isMainnetChain()` together. Adding it to only the former makes it a
 testnet-mesh chain, where its signer and pin satisfy neither constant and
 the run aborts — wrong, but loudly.
 
-The two constants gate in order. A **zero canonical account blocks
-non-local runs outright** — no signer can equal it, so the run aborts
+The two constants are `MAINNET_CANONICAL_DEPLOYER` /
+`TESTNET_CANONICAL_DEPLOYER` and `MAINNET_EXPECTED_DVN_PROXY` /
+`TESTNET_EXPECTED_DVN_PROXY` in `DeployDvnStack.s.sol`, and they gate in
+order. A **zero canonical account blocks non-local runs outright** — no
+signer can equal it, so the run aborts
 before any mode question arises. Only once a mesh has an account does the
 address pin matter, and then a zero pin keeps its runs in **rehearsal**:
 they deploy at a separate rehearsal-salt address and claim nothing
@@ -212,9 +215,13 @@ production salt predict, so a pin computed from anything else — the
 rehearsal salt included — aborts every run.
 
 The factory itself is placed, when absent, through the keyless CREATE2
-deployer at `0x4e59b448...`, from creation code frozen in the repo. Its
-contract lives in flare-smart-contracts-v2; this repo only carries the
-frozen bytes and the pins.
+deployer at `0x4e59b448...`, from creation code frozen in
+`deployment/scripts/Create3FactoryCode.sol`. Its contract lives in
+flare-smart-contracts-v2, and those bytes are that repository's canonical
+`deployment/create3/Create3Factory.initcode.hex` adopted verbatim; this repo
+only carries the frozen copy and the pins. Which salt a run uses follows
+from the mesh's pin through `_effectiveDvnPin`, so there is no separate
+salt to switch at activation.
 
 ## After the broadcast
 

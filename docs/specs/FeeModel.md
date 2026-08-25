@@ -232,6 +232,11 @@ The gas and calldata inputs are global and governance-set
 per-destination (`setDstConfigs`). Priced destinations are enumerable
 on-chain through `getConfiguredDstEids()`.
 
+Deriving a value from a real destination means converting a receipt: its
+`gasUsed` includes calldata gas, which the feed prices separately, so the
+input is `gasUsed` minus the transaction's own calldata gas, keeping the
+21,000. Take a high percentile across several, not a single sample.
+
 Over-quoting is the safe direction: an over-estimate costs OApps money
 and is visible immediately, while an under-estimate is absorbed silently
 by the operator until it is noticed.
