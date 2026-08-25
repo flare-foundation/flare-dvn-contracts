@@ -312,16 +312,21 @@ every submitted receipt first, and check the predicted DVN address is
 still codeless. An in-flight DVN transaction could otherwise consume the
 salt while the retry broadcasts.
 
-A re-run deploys a **fresh fee lib** and abandons the earlier attempt's.
-That orphan is unreferenced but real — a live, upgradeable,
-deployer-owned proxy the failed run never recorded — so inventory it from
-the broadcast receipts. Clearing its price feed is possible but timelocked,
-and the orphan is unreferenced either way.
+A re-run deploys a **fresh fee lib**, so inventory what the failed attempt
+left from the broadcast receipts: possibly nothing, possibly only an
+implementation, possibly a live proxy. An orphaned proxy is unreferenced
+but real — upgradeable and deployer-owned, and its timelock was never
+armed, so clearing its price feed is immediate rather than delayed. It is
+unreferenced either way.
 
 If the run died **after** the DVN landed, re-running is not an option,
-because the salt is spent. Finish by hand: every remaining step is an
-ordinary owner call, and the deployer still holds ownership because the
-handover comes last.
+because the salt is spent. Finish by hand — but do not assume where it
+stopped. Governance finalization is up to four serialized transactions
+(arm and transfer, per contract), so an interruption can leave the fee lib
+handed over and the DVN not, or a timelock armed on one and not the other.
+Read each proxy's `owner()` and timelock duration, then submit only the
+calls that are missing. Every remaining step is an ordinary owner call
+while the deployer still holds that proxy.
 
 ## Onboarding a `Relay`
 

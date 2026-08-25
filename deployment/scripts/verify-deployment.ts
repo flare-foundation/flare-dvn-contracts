@@ -162,9 +162,12 @@ async function main(): Promise<void> {
   }
 
   // Governance on both: the handover is one-step and the run's final act,
-  // so a named owner already holds control. Unnamed (keepDeployerAsOwner,
-  // local) leaves the deployer, whose address the config does not state -
-  // only nonzero is checkable then.
+  // so a named owner already holds control. A config may instead leave
+  // `owner` zero under keepDeployerAsOwner - as `local` does - and then the
+  // deployer keeps it at an address the config never states, so only
+  // nonzero is checkable. keepDeployerAsOwner does not imply that: the
+  // tracked testnet configs name the deployer explicitly, and those are
+  // checked like any other named owner.
   for (const [name, address] of [
     ["DVN", dvn],
     ["fee lib", feeLib],

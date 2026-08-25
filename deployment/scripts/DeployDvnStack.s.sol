@@ -34,8 +34,10 @@ import {Create3FactoryCode} from "./Create3FactoryCode.sol";
  *   3. DVN wired to the fee and send libraries; only the DVN is CREATE3.
  *   4. Inbound source configs.
  *   5. Pause roles.
- *   6. Timelock and one-step governance handover for the contracts deployed
- *      here, each only where the config supplies a nonzero duration or owner.
+ *   6. Timelock arming and one-step governance handover for the contracts
+ *      deployed here - independent of each other: the timelock is armed
+ *      where the config gives a nonzero duration, ownership transferred
+ *      where it names an owner that is neither zero nor the deployer.
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
@@ -425,9 +427,12 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // 6. Enable the timelock, then hand ownership to governance for the
-    //    contracts deployed here - one step, immediate, so this must be the
-    //    last thing the deployer does.
+    // 6. Arm the timelock and hand ownership to governance for the contracts
+    //    deployed here. The two are independent: a nonzero duration arms
+    //    regardless of the owner, and a transfer needs an owner that is
+    //    neither zero nor the deployer. The transfer is one step and
+    //    immediate, so it must be the last thing the deployer does; both run
+    //    per contract, so an interrupted run can leave them mixed.
     function _handOverGovernance(
         string memory _config,
         address _deployer
