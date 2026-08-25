@@ -369,135 +369,39 @@ the other.
 
 ### Governance
 
-The contracts use one-step ownership (`OwnableUpgradeable`) with renunciation
-disabled: a transfer is atomic and immediate, and unrecoverable if the target
-is wrong — a deliberate trade, with the deploy pre-flight's owner checks as
-the guard. For newly deployed proxies, `DeployDvnStack` uses the deployer as
-temporary owner, configures the stack, and then — **only when the config
-supplies a nonzero duration and owner** — arms the timelock and hands
-ownership over as its final act. A zero `owner`, or one
-equal to the deploying key, is rejected unless the config declares
-`keepDeployerAsOwner` — so a stack either names real governance or says out
-loud that the deploying key keeps it; a zero duration only warns.
+One-step ownership (`OwnableUpgradeable`) with renunciation disabled: a
+transfer is atomic, immediate, and unrecoverable if the target is wrong — a
+deliberate trade, with the deploy pre-flight's owner checks as the only
+guard. `DeployDvnStack` deploys with the deployer as temporary owner,
+configures the stack, and hands over as its final act, arming the timelock
+in the same step; the duration therefore starts at zero, so a run that
+applies destination configs still executes them immediately.
+
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
-security-sensitive calls:
+security-sensitive calls. **Which calls sit on which side, and why the two
+asymmetries exist, is in the [trust model](docs/specs/TrustModel.md)** —
+read the modifier on the function rather than any slogan, since the split
+has deliberate exceptions in both directions.
 
-The split is by direction, not by contract, as a *tendency*: anything that
-expands capability, extends trust or can mis-price a route tends to wait, while
-incident levers stay immediate — so governance can always stop a route at once,
-it just cannot adjust one at once. Read the exact lists below rather than the
-slogan, because there are deliberate exceptions in both directions: pauser
-removal and `withdrawFee` are timelocked though they withdraw capability,
-while `transferOwnership` and `removeUnpausers` are immediate — the former
-though it moves the trusted role, the latter because delaying it would
-shield a compromised unpauser.
+What matters when changing the code:
 
-- `onlyOwnerWithTimelock`: `setSrcConfigs` (adding a source can weaken
-  verification), `addMessageLibs` (an allowed library assigns jobs and is a
-  `withdrawFee` target), `setFeeLib` (replaces pricing wholesale),
-  `setDstConfigs`, `setVerifyGas`, `setRootRelayGas` and `setPriceFeed` (a
-  mistyped value mis-prices or bricks a route while every gate still
-  passes), `setReceiveUln302` (it moves where every future vote lands),
-  `addPausers`, `removePausers` and `addUnpausers`,
-  `withdrawFee` (value extraction), `setTimelockDuration` (max 7
-  days), and `upgradeToAndCall` on both contracts. With a nonzero duration the
-  owner's call only queues (`CallTimelocked`), anyone executes it after its ETA
-  (`executeTimelockedCall`), and the owner can cancel; with duration zero it
-  executes immediately. Lowering a nonzero duration itself traverses the
-  current timelock.
-- Immediate `onlyOwner`: `removeSrcConfigs`, `removeMessageLibs` and
-  `removeDstConfigs` (the incident levers), `removeUnpausers` (the remedy
-  against a compromised unpauser), `cancelTimelockedCall`, and
-  `transferOwnership` — one step and immediate, so the pre-flight's owner
-  checks are the only guard against a wrong address.
-
-Deploy is unaffected: the duration starts at zero and is armed last, so a run
-that applies destination configs still executes them immediately.
-- `pause`/`unpause` are immediate and role-gated, and guard **both**
-  `verifyPacket` and `assignJob`: the pause is a mesh-wide kill switch, so a
-  paused instance stops taking on obligations as well as verifying. `getFee`
-  and the `needsVerification` probe are guarded too, so a quote or probe
-  while paused fails instead of
-  advertising a paused route - it is not a promise the later send will
-  succeed, since the allowlist, pricing and pause state can all change in
-  between. For a price while paused, read the fee lib directly. Production
-  must provision nonzero pauser
-  and unpauser sets — the tracked testnet configs are empty, which leaves no
-  fast pause valve. A compromised pauser now controls both directions'
-  liveness on its chain, including every outbound OApp that lists this DVN
-  (LayerZero's fee loop has no `try`/`catch`), and a
-  compromised unpauser can defeat an emergency pause. The remedies differ
-  on purpose: **pauser removal is timelocked** — under an owner-key
-  compromise the delay keeps the pause valve alive — so the
-  `setTimelockDuration` choice (max 7 days) is the worst-case window for a
-  hostile pauser; **unpauser removal is immediate**, since abusing it only
-  keeps the system paused, while delaying it would shield a compromised
-  unpauser for the whole window.
-- Every proxy initializes with timelock duration zero; production configuration
-  must set a nonzero duration explicitly. The tracked testnet configs use zero,
-  so upgrades there execute immediately.
-
-Storage in both implementations must be preserved across upgrades: append only
-to sequential storage, append only within each existing ERC-7201 namespace
-schema, and give any new namespaced module a unique derived slot. The rule
-binds once an implementation is live: the enumerable eid sets were appended
-last, before any deployment, and `test/SequentialStorageLayout.t.sol` pins
-every slot and offset - the sets' two slots each included - so a later
-change has to be deliberate. The blocking
-CI job `validate-upgrade` currently runs the OpenZeppelin validator **without a
-reference build**: it checks present-version hazards (constructor/initializer,
-unsafe operations, UUPS shape) but does not yet diff storage against a deployed
-implementation. The constructor waiver suppresses the validator's constructor
-check, so the `testImplementationCannotBeInitialized` tests — not the validator
-— guard `_disableInitializers()`. The validator reads the annotated ERC-7201
-namespace schemas; `test/StorageNamespaces.t.sol` separately asserts the
-hand-derived timelock and pause slots are correct, pairwise distinct, and
-collision-free with the proxy slots, and pins every field's slot and offset
-inside both.
-
-**Populating state a new version adds.** A proxy upgrade runs no constructor
-and cannot re-run `initialize`, so an appended field reads zero until something
-writes it. Ship the migration in the new implementation under
-`reinitializer(N)` and pass it as `upgradeToAndCall` data, so the
-implementation swap and the write land in one transaction. Four things are easy
-to get wrong, and `test/utils/FdcVerifierUpgradeMock.sol` is the worked
-example:
-
-- **Do not gate it `onlyOwner`.** A timelocked `upgradeToAndCall` is replayed
-  by `executeTimelockedCall` as a proxy self-call, so `msg.sender` inside the
-  migration the proxy delegates into is the proxy itself. Guard `owner() ||
-  address(this)`.
-- **The guard is mandatory, not defensive.** An upgrade executed without
-  migration data leaves the reinitializer version unspent, so the function
-  stays callable by anyone and the caller picks the value.
-  `testMigrationReinitializerRejectsStranger` pins this.
-- **Annotate it `@custom:oz-upgrades-validate-as-initializer`.** The validator
-  skips a reinitializer by default and says so on every run, so an unannotated
-  migration goes unchecked.
-- **Idempotence is not a substitute** unless the migration derives what it
-  writes from existing state. A caller-supplied value cannot be idempotent, and
-  a hand-rolled `require(field == 0)` breaks when zero is the intended value.
-
-**At the first deployment, capture the reference build before anything else.**
-Copy `artifacts-upgrades/build-info` for the deployed implementations into a
-tracked, version-named directory: CI artifacts expire in a day and
-`artifacts-upgrades/` is untracked, so the window closes with the broadcast and
-reference validation becomes impossible for every later upgrade. Then add it to
-the gate, per contract:
-
-```sh
-npx openzeppelin-upgrades-core validate artifacts-upgrades/build-info \
-  --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib \
-  --referenceBuildInfoDirs deployment/build-info-v1 \
-  --reference build-info-v1:FdcDVNFeeLib \
-  --requireReference
-```
-
-The reference directory's basename becomes the `--reference` prefix and must
-differ from `build-info`, or the run fails on a duplicate short name. Rehearsed
-against a snapshot of a build that was never deployed: an unchanged candidate
-passes, and both a sequential reorder and a reorder inside the `PauseState`
-namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
+- A timelocked call **queues** with a nonzero duration (`CallTimelocked`),
+  is executed by anyone after its ETA (`executeTimelockedCall`), and can be
+  cancelled by the owner; with duration zero it executes immediately.
+  Lowering a nonzero duration itself traverses the current timelock.
+- The queue is keyed by calldata hash alone — no proposer, no expiry, no
+  config generation — so re-queuing identical calldata resets its ETA, and
+  the entry survives an ownership transfer. The
+  [runbook](docs/operations.md#timelock-hygiene) covers what that means
+  operationally.
+- `pause`/`unpause` are immediate and role-gated, and guard **four** entry
+  points: `verifyPacket`, `assignJob`, `getFee` and the `needsVerification`
+  probe. A paused instance therefore stops taking on obligations as well as
+  verifying, and neither quotes nor advertises a route it cannot serve. For
+  a price while paused, read the fee lib directly.
+- Every proxy initializes with duration zero; production must set one
+  explicitly. The deployed testnet configs use zero, so upgrades there
+  execute immediately.
 
 ### Incident response
 

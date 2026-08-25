@@ -33,6 +33,7 @@ per-chain upgrade owner can replace the verifying code outright.
 - [Specifications](docs/specs/index.md) — architecture, message lifecycle,
   trust model, fee model, integration guide, API reference
 - [Deployment guide](docs/deployment.md)
+- [Development guide](docs/development.md) — storage and upgrade safety
 - [Operator runbook](docs/operations.md)
 
 ## Contracts
