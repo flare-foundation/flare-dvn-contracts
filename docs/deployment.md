@@ -139,7 +139,8 @@ factory first):
   never happens, and silently exempts whichever chain was named if anyone
   later prices it. For the tracked configs that chain is Coston2, whose
   Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while both
-  testnet mirrors return zero (checked 2026-07-30). It is one value per mesh, not per chain: every fee lib in
+  testnet mirrors return zero (checked 2026-07-30). It is one value per
+  mesh, not per chain: every fee lib in
   a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base
   Sepolia whose own endpoint ids differ.
 - **A counterfeit CREATE3 factory**, checked by pinned runtime code hash
@@ -197,10 +198,11 @@ and `_isMainnetChain()` together. Adding it to only the former makes it a
 testnet-mesh chain, where its signer and pin satisfy neither constant and
 the run aborts — wrong, but loudly.
 
-The two constants are `MAINNET_CANONICAL_DEPLOYER` /
-`TESTNET_CANONICAL_DEPLOYER` and `MAINNET_EXPECTED_DVN_PROXY` /
-`TESTNET_EXPECTED_DVN_PROXY` in `DeployDvnStack.s.sol`, and they gate in
-order. A **zero canonical account blocks non-local runs outright** — no
+Each mesh has two constants in `DeployDvnStack.s.sol` — its account
+(`MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER`) and its pin
+(`MAINNET_EXPECTED_DVN_PROXY` / `TESTNET_EXPECTED_DVN_PROXY`) — and they
+gate in order. A **zero canonical account blocks non-local runs outright**
+— no
 signer can equal it, so the run aborts
 before any mode question arises. Only once a mesh has an account does the
 address pin matter, and then a zero pin keeps its runs in **rehearsal**:
@@ -220,8 +222,9 @@ deployer at `0x4e59b448...`, from creation code frozen in
 flare-smart-contracts-v2, and those bytes are that repository's canonical
 `deployment/create3/Create3Factory.initcode.hex` adopted verbatim; this repo
 only carries the frozen copy and the pins. Which salt a run uses follows
-from the mesh's pin through `_effectiveDvnPin`, so there is no separate
-salt to switch at activation.
+from the mesh's pin: `_effectiveDvnPin` resolves the pin, forcing it
+inactive on `local`, and `_dvnSalt` reads that to choose the rehearsal or
+production salt — so there is no separate salt to switch at activation.
 
 ## After the broadcast
 

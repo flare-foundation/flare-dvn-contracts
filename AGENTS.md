@@ -59,7 +59,11 @@ explaining what changed and why. Agent-specific rules:
   reordering into a worse layout.
 - Legitimate new words (identifiers, EVM opcodes, project terms) go in the
   `words` list of `.vscode/cspell.json`; the CI `spellcheck` job is advisory.
-- After changing any implementation, storage layout, or initializer, also run:
+- Before changing any implementation, storage layout or initializer, read
+  [the development guide](docs/development.md): what may be appended where,
+  how to ship a migration for state a new version adds, and why the
+  reference build has to be captured at the first production deployment.
+  After the change, also run:
 
 ```bash
 pnpm build:upgrade-info && pnpm validate-upgrade
@@ -248,10 +252,11 @@ them.
 One-step ownership (`OwnableUpgradeable`) with renunciation disabled: a
 transfer is atomic, immediate, and unrecoverable if the target is wrong — a
 deliberate trade, with the deploy pre-flight's owner checks as the only
-guard. `DeployDvnStack` deploys with the deployer as temporary owner,
-configures the stack, and hands over as its final act, arming the timelock
-in the same step; the duration therefore starts at zero, so a run that
-applies destination configs still executes them immediately.
+guard. `DeployDvnStack` deploys with the deployer as owner and configures
+the stack; **only when the config names a different owner** does it arm the
+timelock and hand over as its final act. Under `keepDeployerAsOwner` the
+deployer simply keeps it. Either way the duration starts at zero, so a run
+that applies destination configs still executes them immediately.
 
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls. **Which calls sit on which side, and why the two
@@ -316,6 +321,11 @@ Two things follow for changes made here:
   `setSrcConfigs`, or a malicious upgrade — then commits arbitrary inbound
   packets for it. State that consequence to integrators; do not prescribe
   their config.
+- **The upgrade delay is not a veto.** It lives in the mutable
+  implementation, so an upgrade that already passed the timelock could ship
+  one without it. That grants no new power — an implementation able to do
+  that could already forge verification — but the first malicious upgrade is
+  the decisive event either way, not the delay.
 - **The send-library pin stays available.** The mitigation the trust model
   records for the `sender` risk — pinning the expected library per source and
   checking it during verification — is a few lines, and appending to a

@@ -11,12 +11,7 @@ USD value and the Arbitrum gas extensions are pushed snapshots carrying no
 timestamp, written by an approved updater or by the owner, which always
 passes that check; the denominator, model mappings, compression percentage
 and updater set are owner-only — and the PriceFeed itself is upgradeable. So
-these are off-chain obligations, not alerts the contracts can raise.
-
-It has to be **polling**, not subscription: none of the feed's price,
-updater, denominator, model or compression setters emits an event, and its
-updater mapping is not enumerable. Watching it means reading getters on a
-schedule and following the owner's and updaters' calldata.
+these are off-chain obligations, not alerts the contracts can raise:
 
 - **Quotes against realized costs.** The essential backstop — an
   under-quote is otherwise absorbed silently by the operator. Earlier
