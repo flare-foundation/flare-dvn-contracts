@@ -138,6 +138,12 @@ sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
 not just the portion involving this DVN. That applies to
 `removeMessageLibs` and `removeDstConfigs` alike.
 
+Being listed as an *optional* DVN buys an OApp no insulation from this:
+`optionalDVNThreshold` is consulted at commit time, never at pricing time,
+so a one-of-three-optional OApp that could tolerate this DVN being down
+still cannot send at all. The affected OApps' only escape is changing their
+own on-chain send config.
+
 ## Pausing is a mesh-wide action
 
 `pause()` covers both directions on the instance it is called on, and that

@@ -281,204 +281,66 @@ What matters when changing the code:
 
 ### Incident response
 
-`pause()` (any pauser) is the fastest halt: on the receive side it stops new
-`verifyPacket` calls before any destination gas is spent and reverts the
-`needsVerification` probe; on the send side it stops `getFee` quotes and new
-`assignJob` sales. All without waiting for the timelock. It does not revoke
-votes already written to `ReceiveUln302`, and
-it does not cancel or refund jobs already sold - those stay paid obligations.
-**Pause the whole mesh, not one chain.** A DVN instance sells jobs leaving its
-chain and verifies packets arriving at it - different packets - so pausing one
-chain neither stops the jobs other chains are selling into it nor is implied by
-them. The invariant is operational: fan out to every instance and alert until
-all report paused, because nothing on-chain enforces it and the rollout is not
-atomic.
+The [operator runbook](docs/operations.md) is the reference: which lever is
+fastest, what each one does and does not undo, why pausing is a mesh-wide
+action, and the queue hygiene that has to precede removing a source.
 
-**A send-only stop does not use the pause.** `removeDstConfigs` (one route) and
-`removeMessageLibs` (the chain) are immediate and owner-held, with timelocked
-re-adds; `setPriceFeed(0)` still fails every quote closed but is timelocked
-since `280fa2a`, so it is a planned stop rather than a brake. All three leave
-verification running, which is usually what you want - the packets an instance
-verifies are not the ones it sells.
+Two consequences matter when changing code rather than operating it:
 
-`removeSrcConfigs` likewise stops only **new** votes. Votes live in
-LayerZero storage (`hashLookup[headerHash][payloadHash][dvn]`), and
-`commitVerification` consumes them without consulting this DVN again. So: a
-stored vote remains committable after removal; a public removal can be
-front-run by one last
-`verifyPacket` (coordinate privately/atomically where possible); and old votes
-are not bound to a config generation — remove + re-add does not invalidate
-them. A complete response therefore also rotates the affected OApps' current
-receive-ULN/DVN configuration, coordinated with the OApp owners — and the
-current library alone is not enough, since an unexpired grace library stays
-valid under its own ULN config and a route can still commit through it, so
-expire or remove it too, or harden every receive library still valid for that
-pathway. Use `nilify`
-for packets already committed to the Endpoint but not yet executed;
-nilification does not neutralize an unconsumed stored vote (a later successful
-commit can overwrite the NIL hash), so pair it with the rotation above.
-
-**Cancel queued timelocked calls before removing a source.** Queued calls are
-keyed only by calldata hash, with no expiry, proposer, or config generation.
-Removing a source does not cancel a queued `setSrcConfigs`; anyone can
-execute it once its ETA passes, with no fresh approval or delay (execution
-emits `TimelockedCallExecuted`). Enumerate outstanding queues from
-`CallTimelocked` events, cancel every entry relevant to the affected EID, and
-only then remove. A failed execution attempt restores the deleted queue entry,
-so a stale entry stays live until explicitly cancelled. The same hygiene
-applies outside incidents: cancel all outstanding queued calls before
-governance is transferred (one atomic step - there is no acceptance to wait
-for); cancel superseded `setTimelockDuration` queues as soon
-as a replacement is queued; and keep an authoritative off-chain index of
-outstanding queues reconstructed from `CallTimelocked`,
-`TimelockedCallCanceled`, and `TimelockedCallExecuted` events.
-
-**Fee-lib pricing incidents.** If LayerZero's PriceFeed goes stale, hostile, or
-misconfigured for a destination (detectable only off-chain), `setPriceFeed(0)`
-fails closed - all quotes revert, the send side halts, verification is
-unaffected - but it is timelocked, so it is a decision rather than a brake. The
-immediate stops are `removeMessageLibs` for the whole send side and
-`removeDstConfigs` for one route.
-
-Understand the blast radius before pulling any of them, because it is total.
-`SendUlnBase` sums DVN fees in a bare loop with no `try`/`catch`, so **any**
-revert from `getFee`/`assignJob` fails the OApp's whole `quote()`/`send()`.
-Listing this DVN as *optional* provides no insulation: `optionalDVNThreshold`
-is consulted only at commit time, never at pricing time, so a 1-of-3-optional
-OApp that could tolerate this DVN being down still cannot send at all. The same
-applies to `UnknownDst`, `PriceFeedNotSet`,
-`ConfirmationsExceedFdcMax`, `UnsupportedOptions` and `InvalidSrcUsdPrice`.
-Affected OApps can only escape by changing their on-chain send config.
-
-Clearing the DVN's fee lib is not available as a response: `setFeeLib(0)`
-reverts, so every proxy keeps a pricing hook configured (only nonzero is
-enforced; a hook that cannot price fails at quote time). The only graceful
-mitigation is `removeDstConfigs` for a single route, and there is no on-chain
-signal to trigger it: the PriceFeed carries no timestamp, so detection has to
-come from off-chain monitoring of LayerZero's price updater.
+- **Any revert from `getFee` or `assignJob` fails the OApp's whole
+  `quote()`/`send()`.** `SendUlnBase` sums DVN fees in a bare loop with no
+  `try`/`catch`, and being listed as an optional DVN does not help, since
+  `optionalDVNThreshold` is consulted only at commit. So every new revert
+  added to either entry point is a liveness decision for every OApp that
+  lists this DVN.
+- **A stored vote outlives the config that allowed it.** Votes live in
+  LayerZero storage (`hashLookup[headerHash][payloadHash][dvn]`) and
+  `commitVerification` consumes them without consulting this DVN again, so
+  `removeSrcConfigs` stops only new votes and remove-then-re-add does not
+  invalidate old ones.
 
 ### Trust model
 
-The authenticating set is Flare's **signing-policy voter set** — registered
-data providers weighted by stake and delegation, checked against a normalized
-weight threshold. It overlaps the validator set but is not identical to it, so
-reason about voters, not validators.
+**[The trust model](docs/specs/TrustModel.md) is the canonical treatment** —
+the signing-policy voter set that authenticates roots, home versus mirror
+mode and what each adds, the per-chain Relay upgrade owner as the strongest
+role in the model, the accepted risk that a packet's `sender` is only as
+honest as the source send library, and why this repo's own upgradeability is
+part of the trust surface.
 
-The mode that matters is set by `signingPolicySetter`, not by which chain the
-Relay sits on. In **setter/home** mode the Relay holds roots natively and
-additionally trusts that setter, which installs each policy directly. In
-**mirror** mode roots are relayed in - by anyone, each authenticated by
-the same signatures against the same threshold, so the relayer is a liveness
-dependency rather than an authenticity one — and two further conditions apply:
-**initialization** (genesis policy, source chain id, schedule and finalization
-window all correct; a wrong genesis policy is not self-correcting through
-ordinary relay) and **liveness** (roots and policy updates must keep arriving).
-A Flare-family chain that is not the mesh's FDC home also runs a mirror.
+Two things follow for changes made here:
 
-Under the intended Relay, **both modes are UUPS proxies whose upgrade goes
-through the Relay's own owner timelock** — the same `OwnableWithTimelock`
-this repo uses — so each deployment's per-chain owner (a multisig) can
-replace `verify` and therefore forge or reject proofs, the strongest role
-in the model. The delay makes a queued upgrade visible rather than
-preventing it. That same owner also governs protocol fees, the collector,
-the optional ERC-20 `feeToken` and fee exemptions, on mirrors only — home
-mode rejects them all. Check
-that owner per chain before onboarding. `docs/specs/TrustModel.md` is the
-canonical treatment.
+- **An OApp whose effective receive quorum can be satisfied by this DVN's
+  vote alone makes us a single point of failure.** Any forged verification —
+  a dishonest voter majority, a compromised mirror `Relay`, a compromised
+  `setSrcConfigs`, or a malicious upgrade — then commits arbitrary inbound
+  packets for it. State that consequence to integrators; do not prescribe
+  their config.
+- **The send-library pin stays available.** The mitigation the trust model
+  records for the `sender` risk — pinning the expected library per source and
+  checking it during verification — is a few lines, and appending to a
+  mapping-value struct is layout-safe, so there is no deploy deadline on the
+  decision.
 
-An OApp whose *effective* receive config admits a valid quorum using this
-DVN's vote and no independent DVN's - as the only required DVN with no
-independent optional vote also required, or an optional-only set with
-threshold 1, or an overlap resolving to us alone -
-makes it a single point of failure: any forged verification —
-a dishonest voter majority, a compromised mirror `Relay`, a compromised
-`setSrcConfigs`, or a malicious upgrade — commits arbitrary inbound packets
-for that OApp. A second independent DVN in `requiredDVNs` is what removes
-that concentration, but whether to run one is the OApp's own risk decision -
-state the consequence to integrators, do not prescribe their config.
+### Duplicate handling
 
-The contract never trusts data decoded off-chain — it re-derives the header and
-payload hash from the FDC-attested event, so a faulty off-chain decode can only
-cause a revert, never a false verification.
+`verifyPacket` guards on this DVN's **live** `ReceiveUln302` vote
+(`hashLookup[headerHash][payloadHash][dvn]`): a submission must create or
+strengthen it, so a redundant or weaker one reverts atomically with
+`AlreadyVerified` and an active vote can never be downgraded. A successful
+`commitVerification` deletes the votes of the DVNs in the config it
+resolved, which normally clears that guard and makes re-verification
+possible again — but if an OApp reconfigures and commits without this DVN,
+the old vote survives and an equal-or-weaker resubmission stays blocked.
 
-**One accepted risk, stated in full: a packet's `sender` is only as honest as
-the source send library.** `EndpointV2` emits `PacketSent(encodedPayload,
-options, sendLibrary)` with `encodedPayload` taken verbatim from whichever send
-library the *sending* app is configured to use; the Endpoint does not check
-that those bytes match the packet it asked for (`EndpointV2.sol`, the `emit`
-directly after `ISendLib(...).send`). A library registered on that Endpoint can
-therefore emit a header naming any `sender` — including another OApp's trusted
-peer — for a message that OApp never sent. The log is genuine, FDC attests it
-honestly, and this verifier votes for it. The victim cannot prevent it by
-configuration, since the attacker routes through their own app and their own
-library. The precondition is not attacker-controlled: the Endpoint owner must
-register a malicious library, or an already-registered one must be compromised.
+The DVN keeps no separate verification record. `Verified` events, keyed by
+`keccak256(abi.encode(headerHash, payloadHash))` and carrying the proven
+confirmation count, are the historical trace — and whether a vote was
+initial or replaced a live one is **not decidable from one event**, since a
+commit may have cleared the prior vote in between.
 
-**Accepted rather than fixed, deliberately.** An Endpoint-owner compromise
-opens cheaper doors than this one — swapping a destination's default receive
-library bypasses DVNs entirely for OApps on default configs — and the available
-fix carries a liveness risk likelier than the attack it prevents. That fix: the
-third event field is Endpoint-written and unforgeable, so the expected library
-could be pinned per source in `SrcConfig` and checked in `verifyPacket` (a
-few lines; appending to a mapping-value struct is layout-safe, so there is no
-deploy deadline). The costs are that a stale pin after a LayerZero library
-migration takes that route down for the length of the `setSrcConfigs`
-timelock, and that OApps using a non-default send library would stop verifying.
-This is also not a deviation from the common design: LayerZero's own reference
-DVN does no on-chain source verification at all — its `execute()` checks a
-signer quorum over arbitrary calldata and never parses a packet — so it could
-not make this check even in principle. That is an observation about that
-implementation, not a survey of every DVN; we can make it only because the
-attested log is parsed in the contract. **Reopen if** the assumption becomes
-unacceptable to an integrator - but note the pin would not make this DVN
-independent of LayerZero: the Endpoint, the receive library and their
-governance remain dependencies either way.
-
-**Upgradeability is part of the trust model.** The verifier is a UUPS proxy, so
-verification authenticity trusts Flare's signing-policy voter set, the
-`Relay`'s implementation and its per-chain upgrade owner in **either** mode -
-plus, in mirror mode, that Relay's initialization, with the root relayer a
-liveness dependency only, since relaying is permissionless and roots carry
-their own signatures - **and** governance's ability to replace the verifier
-logic — bounded to a governance-only, publicly-visible upgrade that is delayed
-whenever a nonzero timelock duration is configured. This is a deliberate trade
-of "authenticity depends only on Flare consensus" for a stable, upgradeable
-address that OApps don't have to migrate off after a fix; it holds only under
-the permanent-trusted-governance model. The upgrade delay lives in the
-(mutable) implementation — an upgrade that already passed the timelock could in
-principle ship an implementation without it, but such an implementation could
-already forge, so the first malicious upgrade is the decisive event either way.
-
-### Duplicate handling (live-vote guard; probe with `needsVerification`)
-
-Four facts govern duplicates:
-
-1. `verifyPacket` guards on the DVN's **live** `ReceiveUln302` vote
-   (`hashLookup[headerHash][payloadHash][dvn]`): a submission must create or
-   strengthen it. A redundant or weaker submission reverts (`AlreadyVerified`)
-   atomically, so an active vote can never be downgraded.
-2. A successful `commitVerification` deletes votes for the DVNs in the
-   effective receive-ULN config used for that commit. Normally that includes
-   this DVN, clearing its live-vote guard so re-verification becomes possible
-   when the Endpoint lifecycle permits it (e.g. the `nilify` recovery flow). If
-   an OApp reconfigures and commits without this DVN, the old vote survives and
-   an equal-or-weaker resubmission stays blocked.
-3. The DVN keeps no separate verification record; `Verified` events (keyed by
-   `keccak256(abi.encode(headerHash, payloadHash))`, carrying the proven
-   confirmation count — each vote's strength) are the historical trace.
-   Whether a vote was initial or replaced a live one is not decidable from
-   one event alone: a commit may have cleared the prior vote in between.
-4. `needsVerification(headerHash, payloadHash, minConfirmations)` (a free
-   `eth_call`) reads only the live vote, and reverts while the DVN is
-   paused — treat that revert as a hard stop, not an error to retry. It does
-   not check source configuration, proof/header validity, or Endpoint
-   lifecycle — an
-   already-committed, not-yet-nilified packet reads `true` whenever that
-   commit consumed this DVN's vote, which is the normal case but not the only
-   one (point 2). Before buying a proof the worker must additionally confirm
-   the source is still configured and the packet is still verifiable in the
-   Endpoint lifecycle; a pause can also land between a successful probe and
-   the submission, where `verifyPacket` still reverts.
+The `needsVerification` probe and everything a worker must check around it
+are in [the message lifecycle](docs/specs/MessageLifecycle.md).
 
 ## External Dependencies
 
