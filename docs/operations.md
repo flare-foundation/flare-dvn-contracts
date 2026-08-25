@@ -273,7 +273,9 @@ The procedure, in order:
    times, so more than one predecessor can be in service at once.
 3. **Check the storage rules hold**: append only to sequential storage,
    append only within an existing ERC-7201 namespace, and give any new
-   namespaced module its own derived slot.
+   namespaced module its own derived slot. The rules, and how to ship a
+   migration for state the new version adds, are in
+   [the development guide](./development.md).
 4. **Exercise the migration through the timelock's self-call path** on a
    fork before queueing it. An ordinary `onlyOwner` entry point is not a
    valid migration target just because the owner could call it directly.

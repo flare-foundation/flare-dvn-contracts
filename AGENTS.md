@@ -112,7 +112,7 @@ pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
 ```
 
 The [deployment guide](docs/deployment.md) is the reference: what a run does,
-the config schema, everything the pre-flight refuses and warns on, the two
+the config schema, everything the run refuses and warns on, the two
 meshes and their pins, post-broadcast verification, recovery from an
 interrupted run, `Relay` onboarding, and the order production activation has
 to happen in. Read it before changing `DeployDvnStack` or the wrapper.
@@ -256,10 +256,11 @@ One-step ownership (`OwnableUpgradeable`) with renunciation disabled: a
 transfer is atomic, immediate, and unrecoverable if the target is wrong — a
 deliberate trade, with the deploy pre-flight's owner checks as the only
 guard. `DeployDvnStack` deploys with the deployer as owner and configures
-the stack; **only when the config names a different owner** does it arm the
-timelock and hand over as its final act. Under `keepDeployerAsOwner` the
-deployer simply keeps it. Either way the duration starts at zero, so a run
-that applies destination configs still executes them immediately.
+the stack, then does two independent things last: it arms the timelock if
+the config gives a nonzero duration, and transfers ownership only if the
+config names someone other than the deployer. `keepDeployerAsOwner` skips
+the transfer, not the arming. Because both come last, the duration is zero
+while the run applies its configs, so those execute immediately.
 
 `OwnableWithTimelock` (adapted from flare-smart-accounts) gates the
 security-sensitive calls. **Which calls sit on which side, and why the two

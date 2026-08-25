@@ -18,10 +18,13 @@ pnpm deploy_dvn coston2 --ledger --sender <address>
 
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
 nor used — and the address record is still written, because the wrapper
-is not bypassed. Without one, the wrapper sources the environment file
-when present and falls back to `DEPLOYER_PRIVATE_KEY`; `<NETWORK>_RPC_URL`
-(dashes as underscores) comes from the same place. Whatever signs, that
-account is the initial owner of every proxy.
+is not bypassed. The wrapper sources a repository-root environment file if
+one exists, before it looks for a signer flag, so `<NETWORK>_RPC_URL`
+(dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may come from there or
+from the caller's own environment. What the signer flag changes is whether
+`DEPLOYER_PRIVATE_KEY` is *required* and passed on to `forge` — not
+whether it is read. Whatever signs, that account is the initial owner of
+every proxy.
 
 ## What one run does
 
@@ -157,8 +160,12 @@ factory first):
 - **Contradictory config**, such as allowlisting a send library while
   pricing no destinations.
 
-It *warns* rather than aborts on six postures, each legitimate during
-bring-up and none of which should reach production unnoticed:
+Beyond those, it *warns* rather than aborts. One warning is per source:
+a `requiredConfirmations` below what the destination's **default** ULN
+config asks for, which is a floor worth raising rather than an error — the
+job-time requirement is the receiver's effective config, not the default.
+The rest are whole-config postures, each legitimate during bring-up and
+none of which should reach production unnoticed:
 `keepDeployerAsOwner`, a zero timelock duration, empty pause-role sets, an
 empty `dstConfigs` (nothing can be quoted), no send libraries (the DVN
 cannot sell jobs), and no sources (it can still sell jobs but cannot
@@ -225,16 +232,32 @@ production-shaped. Setting the pin activates that mesh.
 The testnet mesh has an account and no pin, so its runs rehearse: that is
 what Coston2 and Sepolia carry today. The mainnet mesh has neither, so its
 runs **abort** at the canonical-signer check, because no real signer can
-equal a zero address. The pin must equal what the canonical account and the
-production salt predict, so a pin computed from anything else — the
-rehearsal salt included — aborts every run.
+equal a zero address.
+
+The pin is checked three times, and a pin computed from anything else —
+the rehearsal salt included — fails the first of them: the script predicts
+the address from the canonical account and the **production** salt and
+requires it to equal the pin; it then asks the frozen factory the same
+question on-chain, so a drift between the compiled derivation and the
+deployed runtime cannot pass; and finally the address `create3.deploy`
+returns is held against the pin again.
+
+Claim the address on every planned chain early. Leaving it undone keeps the
+canonical key on the critical path of every future onboarding.
 
 The factory itself is placed, when absent, through the keyless CREATE2
 deployer at `0x4e59b448...`, from creation code frozen in
 `deployment/scripts/Create3FactoryCode.sol`. Its contract lives in
 flare-smart-contracts-v2, and those bytes are that repository's canonical
 `deployment/create3/Create3Factory.initcode.hex` adopted verbatim; this repo
-only carries the frozen copy and the pins. Which salt a run uses follows
+only carries the frozen copy and the pins. They are compiled metadata-free
+there, so the initcode hash depends on the factory source, the solc version
+and the optimizer alone rather than on remappings or transitive source
+hashes — which is what lets a chain onboarded years later still reach the
+same address. Re-freezing is a deliberate, versioned act in that
+repository, never a side effect of a compiler bump here.
+
+Which salt a run uses follows
 from the mesh's pin: `_effectiveDvnPin` resolves the pin, forcing it
 inactive on `local`, and `_dvnSalt` reads that to choose the rehearsal or
 production salt — so there is no separate salt to switch at activation.
