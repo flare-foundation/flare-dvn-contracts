@@ -125,9 +125,11 @@ proxy**. That is a legitimate testnet posture but must be declared, so a
 pre-flight check rejects it unless the config sets **`"keepDeployerAsOwner":
 true`** — which then warns instead, and itself rejects an `owner` naming anyone
 else, since the handover would happen regardless and the flag would be a lie.
-Only `local` declares it; `coston2`, `sepolia` and `base-sepolia` ship a bare
-zero `owner`, so none of them deploys until it either names governance or
-declares the flag. **No network is exempt from the config gates** — `local`
+`local`, `coston2` and `sepolia` declare it - the deployed testnet stack is
+deployer-owned on purpose, with no multisig and a zero timelock, so every
+owner call is immediate. `base-sepolia` still ships a bare zero `owner`, so
+it does not deploy until it either names governance or declares the flag.
+**No network is exempt from the config gates** — `local`
 passes them by being a complete config, not by being special. Its one true
 exemptions are two, not one: the canonical-signer check (nothing derived from a
 development key is ever published, so local runs take any signer) and the
@@ -225,8 +227,9 @@ Three properties are worth understanding:
   rejects an unsupported chain id before mesh selection is reached, so the
   two lists must grow together. The script enforces the rest:
   `MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER` pin the account
-  (zero, blocking every non-local run on that mesh, until it is chosen), and
-  any other signer is refused. Pinning the DVN address -
+  and refuse any other signer. A zero constant blocks every non-local run on
+  that mesh until the account is chosen: the testnet mesh's is set, the
+  mainnet mesh's is not. Pinning the DVN address -
   `MAINNET_EXPECTED_DVN_PROXY` / `TESTNET_EXPECTED_DVN_PROXY` - is the whole
   production activation for its mesh: which salt is live follows from that
   mesh's pin, zero rehearsing at the `.rehearsal` address and set deploying
@@ -254,11 +257,15 @@ Three properties are worth understanding:
   answering wrongly mid-call - a revert, or anything but a 20-byte address
   back - also aborts. The factory's contract lives in
   flare-smart-contracts-v2, not here; its creation code is frozen in
-  `Create3FactoryCode.sol`, a **staging freeze** from sc-v2 commit
-  `a9852202` (a recompile must never move the address silently). When sc-v2
-  freezes its canonical build and salt, re-freeze from that build and adopt
-  its salt and address; every address minted from the staging freeze is
-  disposable by definition.
+  `Create3FactoryCode.sol` - sc-v2's **canonical** freeze, adopted verbatim
+  from its `deployment/create3/Create3Factory.initcode.hex` along with its
+  salt and resulting address. Those bytes are compiled metadata-free there,
+  so the hash depends only on the factory source, the solc version and the
+  optimizer rather than on remappings or transitive source hashes; that is
+  what lets a chain added years later reach the same address. Re-freezing is
+  a deliberate, versioned act in that repository, never a side effect of a
+  compiler upgrade, and a recompile here must never move the address
+  silently.
 
 Redeploying a stack on a chain that already has one needs a new salt, which
 means bumping the version in the script deliberately. At that point that
@@ -527,13 +534,17 @@ destination declares that explicitly.
   `rootRelayGasUnits`/`rootRelayCallDataSize` must all be measured, both gas
   values on the PriceFeed's convention — **including** the 21,000 transaction
   overhead and **excluding** calldata gas, which it prices from the paired
-  size input. The tracked
-  configs currently carry **placeholders** inherited from earlier
-  per-destination values. `testVerifyPacketGasFitsTheConfiguredBudget` pins the
-  verify leg under the configured 450,000 and logs what it actually costs —
-  roughly half that, against a mock Relay — so retune it against a real
-  destination during the testnet rollout. The root-relay pair has never been
-  measured at all.
+  size input. `testWorstCaseVerifyGasFitsTheConfiguredBudget` measures the
+  verify leg at the declared packet ceiling against `FaithfulRelay` - which
+  does the production Merkle walk and exemption-aware fee read, unlike
+  `MockRelay`, whose bookkeeping writes would swamp the number - and asserts
+  both the budget and at least 50% headroom;
+  `testWorstCaseProofFitsTheCallDataBudget` does the same for the calldata
+  size. The testnet configs carry values derived from those measurements and
+  from Coston2's own 9-voter signing policy. A mainnet mesh needs its own:
+  the root-relay pair scales with the signature count its policy requires,
+  and the verify leg must be re-measured against real destination receipts, where
+  `gasUnits` is `gasUsed` minus the transaction's calldata gas.
 - **Packet-size ceiling (worker-enforced)** — the *packet*, not the
   application message: an encoded packet adds 113 bytes of header and guid,
   so an OApp's `maxMessageSize` must satisfy `maxMessageSize + 113 <=

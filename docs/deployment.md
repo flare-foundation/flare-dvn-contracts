@@ -65,15 +65,20 @@ warns rather than aborting.
 
 ## Current readiness
 
-**No *non-local* tracked config is deployable as it stands**, deliberately.
-`local` works, against an Anvil forked from Coston2:
+`coston2` and `sepolia` are deployed and their configs describe what is
+running. `base-sepolia` and `local` are not:
 
-- `owner` is zero in every config and none sets `keepDeployerAsOwner`
-  except `local`, so all non-local runs stop at the governance gate.
-- Both meshes' canonical-deployer constants are zero, so non-local runs
-  would stop at the signer check even with governance named.
-- `coston2` and `sepolia` declare `sendLibs` but no `dstConfigs`, which
-  independently fails the send-side consistency gate.
+- `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
+  so it stops at the governance gate.
+- The mainnet mesh's canonical-deployer constant is still zero, so any
+  mainnet run stops at the signer check even with governance named. The
+  testnet mesh's is set.
+- Both deployed configs name the deploying account as `owner` with
+  `keepDeployerAsOwner`, so the run hands nothing over and every owner call
+  is immediate — a testnet posture, declared rather than inferred.
+- Neither mesh's `*_EXPECTED_DVN_PROXY` pin is set, so runs still use the
+  rehearsal salt: the deployed addresses are disposable, and production
+  activation remains a separate deliberate change.
 - `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
   has none of the external contracts the config names.
 
