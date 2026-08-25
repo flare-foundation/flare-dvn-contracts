@@ -206,6 +206,9 @@ library accrues are collected with `withdrawFee(lib, to, amount)`.
 **[The fee model](docs/specs/FeeModel.md) is the reference** for the quote
 itself: the two gas legs, the `minFeeWei` floor, the `fixedUsd` margin, every
 condition that fails a quote closed, and what the worker is assumed to do.
+How deep a proof has to be is a security question rather than a pricing one,
+so it sits with the probe in
+[the message lifecycle](docs/specs/MessageLifecycle.md).
 
 What constrains changes here:
 
