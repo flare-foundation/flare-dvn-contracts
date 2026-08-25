@@ -259,8 +259,9 @@ contract DeployDvnStack is Script {
         // and calls whatever it was wired with; the getter is for discovery -
         // and a single-use deterministic address would force a rerun after an
         // interrupted broadcast into adopting whatever was left. Instead a rerun
-        // deploys fresh, abandoning the earlier attempt's lib: a live
-        // deployer-owned proxy, unreferenced by the canonical stack.
+        // deploys fresh, abandoning whatever the earlier attempt left - a
+        // deployer-owned proxy, only an implementation, or nothing at all -
+        // unreferenced by the canonical stack either way.
         feeLibImplementation = address(new FdcDVNFeeLib());
         feeLibAddr = address(new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig));
         deployedFeeLib = FdcDVNFeeLib(feeLibAddr);

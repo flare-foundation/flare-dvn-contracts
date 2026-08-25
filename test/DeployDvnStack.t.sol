@@ -375,7 +375,8 @@ contract DeployDvnStackTest is Test {
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
 
         // Timelock armed and ownership handed to governance on both
-        // contracts (one step: immediate, the run's final act).
+        // contracts - each transfer one step and immediate, the whole
+        // finalization the run's final phase.
         assertEq(feeLib.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "fee lib timelock");
         assertEq(dvn.getTimelockDurationSeconds(), TIMELOCK_SECONDS, "DVN timelock");
         assertEq(feeLib.owner(), GOV, "fee lib governance not handed over");
