@@ -32,8 +32,9 @@ Reads `deployment/chain-config/<network>.json`, then deploys the fee lib
 and the DVN with its fee-library and message-library wiring. Those two are
 unconditional — a config without a `feeLib` block does not skip the fee
 lib, it aborts the run. The rest happen **only if the config asks for
-them**: applying `dstConfigs`, adding source configs and pause roles,
-arming the timelock, and handing ownership to governance as the final act.
+them**: applying `dstConfigs`, adding source configs and pause roles, then
+arming the timelock and handing ownership to governance as the final phase
+— several transactions, per contract, not one act.
 
 The `<network>` argument selects which `<NETWORK>_RPC_URL` to dial, but
 the config actually deployed is chosen by the chain id behind that URL.
@@ -102,11 +103,13 @@ running. `base-sepolia` and `local` are not:
   production rehearsal, being exempt from the canonical-signer check and
   always rehearsing at the unpinned address.
 
-## What the pre-flight refuses
+## What the run refuses and warns on
 
-All of these abort before the fee lib or DVN is deployed (the mirror
-exemption check runs after CREATE3 resolution, which may place the shared
-factory first):
+These are staged, not all pre-flight. Most abort before anything is
+deployed — though the mirror exemption check runs after CREATE3 resolution,
+which may place the shared factory first. The destination checks run after
+the fee lib exists, and the source and pause-role checks after the DVN, so
+a config that fails one of those fails with contracts already on chain:
 
 - **A signer other than the mesh's canonical account.** The DVN address
   derives from that account, so any other key would deploy a parallel
@@ -313,12 +316,16 @@ every submitted receipt first, and check the predicted DVN address is
 still codeless. An in-flight DVN transaction could otherwise consume the
 salt while the retry broadcasts.
 
-A re-run deploys a **fresh fee lib**, so inventory what the failed attempt
-left from the broadcast receipts: possibly nothing, possibly only an
-implementation, possibly a live proxy. An orphaned proxy is unreferenced
-but real — upgradeable and deployer-owned, and its timelock was never
-armed, so clearing its price feed is immediate rather than delayed. It is
-unreferenced either way.
+A re-run deploys a **fresh fee lib**, so inventory every confirmed creation
+from the broadcast receipts rather than assuming what is out there. A run
+can stop anywhere: the CREATE3 factory may have been placed on a chain that
+lacked it, a fee-lib implementation or its proxy may have landed, and a DVN
+implementation may exist even though the CREATE3 proxy that would use it
+never deployed. The factory is shared infrastructure and gets reused. An
+orphaned fee-lib proxy is unreferenced but real — upgradeable and
+deployer-owned, and its timelock was never armed, so clearing its price
+feed is immediate rather than delayed. Orphaned implementations are inert.
+None of it is referenced by the canonical stack.
 
 If the run died **after** the DVN landed, re-running is not an option,
 because the salt is spent. Finish by hand — but do not assume where it
