@@ -113,8 +113,9 @@ factory first):
   stack at an address no other chain in the mesh agrees with. Local runs
   are exempt: nothing derived from a development key is ever published.
 - **A governance configuration that could never hand over.** A zero
-  `owner`, or one equal to the deploying key, leaves the deployer holding
-  immediate control of every proxy. That is a legitimate testnet posture
+  `owner`, or one equal to the deploying key, leaves the deployer as owner
+  of every proxy — still behind the timelock, which arms on its own
+  condition. That is a legitimate testnet posture
   but must be *declared* with `"keepDeployerAsOwner": true`, which then
   warns instead — and itself rejects an `owner` naming anyone else, since
   the handover would happen regardless and the flag would be a lie.

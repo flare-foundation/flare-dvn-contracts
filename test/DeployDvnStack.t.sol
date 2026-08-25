@@ -949,9 +949,8 @@ contract DeployDvnStackTest is Test {
 
     function testZeroOwnerRevertsBeforeAnythingIsDeployed() public {
         // A zero owner makes _handOver skip transferOwnership, so the handover
-        // never happens and the deployer keeps immediate control. The
-        // pre-flight must catch it before the first deployment, not after
-        // three.
+        // never happens and the deployer stays owner. The pre-flight must
+        // catch it before the first deployment, not after three.
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
             _fullConfig(address(relay)),

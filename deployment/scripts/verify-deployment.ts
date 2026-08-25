@@ -165,9 +165,10 @@ async function main(): Promise<void> {
   // so a named owner already holds control. A config may instead leave
   // `owner` zero under keepDeployerAsOwner - as `local` does - and then the
   // deployer keeps it at an address the config never states, so only
-  // nonzero is checkable. keepDeployerAsOwner does not imply that: the
-  // tracked testnet configs name the deployer explicitly, and those are
-  // checked like any other named owner.
+  // nonzero is checkable. keepDeployerAsOwner does not imply that: the two
+  // deployed configs, coston2 and sepolia, name the deployer explicitly and
+  // are checked like any other named owner. base-sepolia is tracked with a
+  // zero owner and no flag, so it does not deploy at all.
   for (const [name, address] of [
     ["DVN", dvn],
     ["fee lib", feeLib],
