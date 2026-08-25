@@ -232,6 +232,10 @@ The gas and calldata inputs are global and governance-set
 per-destination (`setDstConfigs`). Priced destinations are enumerable
 on-chain through `getConfiguredDstEids()`.
 
+The two destination transactions are estimated separately because L2-style
+fee models charge a per-transaction overhead, so one combined estimate
+would under-count.
+
 Deriving a value from a real destination means converting a receipt: its
 `gasUsed` includes calldata gas, which the feed prices separately, so the
 input is `gasUsed` minus the transaction's own calldata gas, keeping the
@@ -240,6 +244,15 @@ input is `gasUsed` minus the transaction's own calldata gas, keeping the
 Over-quoting is the safe direction: an over-estimate costs OApps money
 and is visible immediately, while an under-estimate is absorbed silently
 by the operator until it is noticed.
+
+**Testnet values do not carry over to mainnet.** The deployed Coston2 and
+Sepolia numbers were derived from the worst-case tests and from Coston2's
+own nine-voter signing policy; the root-relay leg scales with the number
+of signatures a policy needs to cross its threshold, so a hundred-voter
+mainnet policy needs its own measurement rather than a copied constant.
+`minFeeWei` is source-native rather than USD-denominated, so it also needs
+retuning as the native token's value drifts — which is why the margin
+itself stays in USD.
 
 Correcting one is never quick. `setDstConfigs`, `setVerifyGas`,
 `setRootRelayGas` and `setPriceFeed` are all timelocked, so a retune waits

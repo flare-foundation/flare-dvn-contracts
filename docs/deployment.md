@@ -18,7 +18,10 @@ pnpm deploy_dvn coston2 --ledger --sender <address>
 
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
 nor used — and the address record is still written, because the wrapper
-is not bypassed.
+is not bypassed. Without one, the wrapper sources the environment file
+when present and falls back to `DEPLOYER_PRIVATE_KEY`; `<NETWORK>_RPC_URL`
+(dashes as underscores) comes from the same place. Whatever signs, that
+account is the initial owner of every proxy.
 
 ## What one run does
 
@@ -154,9 +157,19 @@ factory first):
 - **Contradictory config**, such as allowlisting a send library while
   pricing no destinations.
 
-It *warns* rather than aborts on a zero timelock duration, empty
-pause-role sets, and an empty `dstConfigs` — each is a legitimate
-bring-up posture, but none should reach production unnoticed.
+It *warns* rather than aborts on six postures, each legitimate during
+bring-up and none of which should reach production unnoticed:
+`keepDeployerAsOwner`, a zero timelock duration, empty pause-role sets, an
+empty `dstConfigs` (nothing can be quoted), no send libraries (the DVN
+cannot sell jobs), and no sources (it can still sell jobs but cannot
+verify inbound packets — valid for a send-only chain, or one adding
+sources later through `setSrcConfigs`).
+
+**Production must provision nonempty pauser and unpauser sets.** The
+deployed testnet configs have neither, so those stacks have no fast pause
+valve at all. Note what the timelock duration then costs: pauser removal
+is timelocked, so whatever duration is configured is also the worst-case
+window during which a hostile pauser cannot be removed.
 
 ## Determinism and the two meshes
 

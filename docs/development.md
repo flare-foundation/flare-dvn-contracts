@@ -37,8 +37,8 @@ example:
 
 - **Do not gate it `onlyOwner`.** A timelocked `upgradeToAndCall` is replayed
   by `executeTimelockedCall` as a proxy self-call, so `msg.sender` inside the
-  migration the proxy delegates into is the proxy itself. Guard `owner() ||
-  address(this)`.
+  migration the proxy delegates into is the proxy itself. Guard
+  `msg.sender == owner() || msg.sender == address(this)`.
 - **The guard is mandatory, not defensive.** An upgrade executed without
   migration data leaves the reinitializer version unspent, so the function
   stays callable by anyone and the caller picks the value.
@@ -52,7 +52,8 @@ example:
 
 ## Capturing the reference build
 
-**At the first deployment, do this before anything else.** Copy `artifacts-upgrades/build-info` for the deployed implementations into a
+**At the first production deployment, do this before anything else.** Copy
+`artifacts-upgrades/build-info` for the deployed implementations into a
 tracked, version-named directory: CI artifacts expire in a day and
 `artifacts-upgrades/` is untracked, so the window closes with the broadcast and
 reference validation becomes impossible for every later upgrade. Then add it to
