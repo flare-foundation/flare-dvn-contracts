@@ -18,8 +18,8 @@ pnpm deploy_dvn coston2 --ledger --sender <address>
 
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
 nor used — and the address record is still written, because the wrapper
-is not bypassed. The wrapper sources a repository-root environment file if
-one exists, before it looks for a signer flag, so `<NETWORK>_RPC_URL`
+is not bypassed. The wrapper sources a repository-root `.env` if one
+exists, before it looks for a signer flag, so `<NETWORK>_RPC_URL`
 (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may come from there or
 from the caller's own environment. What the signer flag changes is whether
 `DEPLOYER_PRIVATE_KEY` is *required* and passed on to `forge` — not
