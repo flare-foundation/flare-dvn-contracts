@@ -27,15 +27,19 @@ import {Create3FactoryCode} from "./Create3FactoryCode.sol";
  *      never hand ownership over is rejected unless it declares
  *      `keepDeployerAsOwner`.
  *   1. The fee lib, an ordinary nonce deployment: a rerun after a confirmed
- *      pre-DVN failure (no unresolved transaction) deploys a fresh one and
- *      abandons the earlier attempt's. Every network needs one - step 3
+ *      pre-DVN failure (no unresolved transaction) always deploys a fresh
+ *      one, abandoning whatever the earlier attempt left - which may be a
+ *      proxy, only an implementation, or nothing. Every network needs one -
+ *      step 3
  *      refuses a DVN without it.
  *   2. Destination configs for the fee lib just deployed.
  *   3. DVN wired to the fee and send libraries; only the DVN is CREATE3.
  *   4. Inbound source configs.
  *   5. Pause roles.
- *   6. Timelock and one-step governance handover for the contracts deployed
- *      here, each only where the config supplies a nonzero duration or owner.
+ *   6. Timelock arming and per-contract one-step ownership transfers for
+ *      the contracts deployed here - independent of each other: the timelock is armed
+ *      where the config gives a nonzero duration, ownership transferred
+ *      where it names an owner that is neither zero nor the deployer.
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
@@ -194,10 +198,11 @@ contract DeployDvnStack is Script {
     )
         internal view
     {
-        // `_handOver` skips the transfer for a zero owner and for one equal to
-        // the deployer alike, leaving the deployer holding immediate control of
-        // every proxy. Legitimate where the deploying key *is* governance, but
-        // it has to be declared rather than inferred from an unfilled field.
+        // `_handOver` skips the transfer for a zero owner and for one equal
+        // to the deployer alike, leaving the deployer as owner of every proxy
+        // - though still behind the timelock, which arms on its own condition.
+        // Legitimate where the deploying key *is* governance, but it has to be
+        // declared rather than inferred from an unfilled field.
         address owner = vm.parseJsonAddress(_config, ".owner");
         if (_keepDeployerAsOwner(_config)) {
             // Otherwise the flag lies: _handOver would hand over anyway.
@@ -205,7 +210,7 @@ contract DeployDvnStack is Script {
                 owner == address(0) || owner == _deployer,
                 "keepDeployerAsOwner set but owner names someone else"
             );
-            console2.log("WARNING: keepDeployerAsOwner - the deployer keeps immediate control of every proxy");
+            console2.log("WARNING: keepDeployerAsOwner - the deployer stays owner of every proxy");
         } else {
             require(owner != address(0), "owner missing: set it, or declare keepDeployerAsOwner");
             require(owner != _deployer, "owner is the deployer: declare keepDeployerAsOwner instead");
@@ -253,9 +258,10 @@ contract DeployDvnStack is Script {
         // requires a predetermined or stable fee-lib address - the DVN stores
         // and calls whatever it was wired with; the getter is for discovery -
         // and a single-use deterministic address would force a rerun after an
-        // interrupted broadcast into adopting leftovers. Instead a rerun
-        // deploys fresh, abandoning the earlier attempt's lib: a live
-        // deployer-owned proxy, unreferenced by the canonical stack.
+        // interrupted broadcast into adopting whatever was left. Instead a rerun
+        // deploys fresh, abandoning whatever the earlier attempt left - a
+        // deployer-owned proxy, only an implementation, or nothing at all -
+        // unreferenced by the canonical stack either way.
         feeLibImplementation = address(new FdcDVNFeeLib());
         feeLibAddr = address(new FdcDVNFeeLibProxy(feeLibImplementation, _deployer, feeLibConfig));
         deployedFeeLib = FdcDVNFeeLib(feeLibAddr);
@@ -425,9 +431,14 @@ contract DeployDvnStack is Script {
         }
     }
 
-    // 6. Enable the timelock, then hand ownership to governance for the
-    //    contracts deployed here - one step, immediate, so this must be the
-    //    last thing the deployer does.
+    // 6. Arm the timelock and hand ownership to governance for the contracts
+    //    deployed here. The two are independent: a nonzero duration arms
+    //    regardless of the owner, and a transfer needs an owner that is
+    //    neither zero nor the deployer. Each transfer is one step and
+    //    immediate, so per contract it must come after that contract's
+    //    configuration - the fee lib's transfer is still followed by the
+    //    DVN's own arming and transfer. This phase is last overall, and because both actions
+    //    run per contract an interrupted run can leave them mixed.
     function _handOverGovernance(
         string memory _config,
         address _deployer

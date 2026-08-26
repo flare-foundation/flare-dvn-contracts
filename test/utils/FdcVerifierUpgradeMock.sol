@@ -16,6 +16,7 @@ contract FdcVerifierUpgradeMock is FdcVerifierDVN {
     // proxy self-call.
     uint256 public newField;
 
+    /// @custom:oz-upgrades-validate-as-initializer
     function initializeV2(
         uint256 _newField
     )

@@ -27,7 +27,8 @@ FORGE_ARGS=(${@+"$@"})
 # the network and canonical-signer checks would not re-run, nothing would be
 # logged for the address recorder, and it would then fail after transactions
 # may already have landed. Recover by re-running instead - a rerun deploys a
-# fresh fee lib and abandons the earlier attempt's - but only after every
+# fresh fee lib, abandoning whatever the earlier attempt left - but only
+# after every
 # submitted receipt is resolved: an in-flight DVN transaction could consume
 # the CREATE3 salt while the retry broadcasts.
 for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do

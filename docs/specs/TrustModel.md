@@ -236,6 +236,13 @@ what every DVN in the ecosystem does.
 
 ## Upgradeability is part of the trust model
 
+The delay is not a veto. It lives in the mutable implementation, so an
+upgrade that has already cleared the timelock could ship one without it.
+That grants no new power — an implementation able to do that could already
+forge verification — but it means the first malicious upgrade is the
+decisive event, not the delay that precedes it.
+
+
 Both of this repo's contracts are UUPS implementations behind ERC-1967
 proxies — the proxy is the stable address. Verification authenticity
 therefore trusts the dependencies above **and** governance's ability to

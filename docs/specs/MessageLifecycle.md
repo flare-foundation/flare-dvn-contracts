@@ -298,6 +298,36 @@ Our no-downgrade guard reads our own cell first (because `verify` *overwrites*
 it) and requires `provenConfirmations > stored`, so a resubmit only ever
 strengthens the vote.
 
+### Proving deep enough
+
+A source config's `requiredConfirmations` is a security floor. Before
+buying each proof, the worker must resolve the receiver's
+**current effective** receive library and ULN config (OApps can change them at
+any time), determine whether the supported `ReceiveUln302` is the route's
+current *or* an unexpired grace library - the Endpoint accepts either, and the
+vote commits under whichever library it goes through, so read the ULN config
+from that library - and prove at least the **greatest of three** values: the
+`confirmations` assigned with the job on the source chain
+(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
+capture it when the job is taken, since it cannot be reconstructed later from
+mutable config), this DVN's source-config floor, and the receiver's current
+effective receive-ULN `confirmations`. Gate `needsVerification` on the same
+target. Proving only the destination's requirement would commit a packet at
+less depth than the sender paid for. Note what that maximum is and is not: the
+chain enforces the last two — the source floor in `verifyPacket`, the
+receiver's value at commit — while the send-side value is source-chain
+calldata that never reaches the destination, so it binds this worker and
+nothing else. `verifyPacket` is permissionless, so a third party can submit a
+shallower proof and have the packet committed at any depth the receive config
+accepts; no destination-chain check can prevent that without a second
+attestation of our own source-side state. The deploy-time warning checks only
+the chain's default ULN config; onboarding checks do not replace this job-time
+read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
+Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for
+the sender's own demand, and `needsVerification` for the receiver's — the two
+configs are independent and live on different chains, so neither check covers
+the other.
+
 ### 3b. `commitVerification` — check the quorum
 
 `ReceiveUln302.commitVerification(header, payloadHash)`

@@ -175,15 +175,29 @@ owner alongside the prices, not only instead.
 These are requirements on the off-chain worker, which lives in another
 repository; this repo cannot enforce or verify them.
 
-- It refuses packets above the priced size ceiling before buying a proof.
 - It batches root relaying per voting round, which is what makes the
   root-relay leg's per-packet charge an over-recovery rather than a
   shortfall.
-- It resolves each OApp's live receive library and effective ULN config per
-  job rather than caching them, and proves the greatest of: the
-  confirmations assigned with the job on the source side, this DVN's
-  per-source floor, and the receiver's effective requirement.
 - It retains proofs long enough to submit them.
+- It proves at least the greatest of the sender's, this DVN's and the
+  receiver's confirmation requirements — a security rule rather than a
+  pricing one, so it lives in
+  [the message lifecycle](./MessageLifecycle.md#proving-deep-enough).
+
+### The packet-size ceiling
+
+The ceiling is on the *packet*, not the
+application message: an encoded packet adds 113 bytes of header and guid,
+so an OApp's `maxMessageSize` must satisfy `maxMessageSize + 113 <=
+ceiling`. Verification cost — FDC proof,
+calldata, memory, hashing, and destination gas — grows with packet size, but
+the DVN quote is fixed and the `getFee` interface has no message-size input.
+So the worker must refuse packets above a maximum supported size **before**
+purchasing the FDC proof (an on-chain reject at `verifyPacket` would not
+refund the already-bought proof), `verifyCallDataSize` and `verifyGasUnits`
+must be priced against that worst-case size, and the DVN must not be
+advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
+Enforcement lives in the off-chain worker, not these contracts.
 
 ## Setting the inputs
 
@@ -192,9 +206,27 @@ The gas and calldata inputs are global and governance-set
 per-destination (`setDstConfigs`). Priced destinations are enumerable
 on-chain through `getConfiguredDstEids()`.
 
+The two destination transactions are estimated separately because L2-style
+fee models charge a per-transaction overhead, so one combined estimate
+would under-count.
+
+Deriving a value from a real destination means converting a receipt: its
+`gasUsed` includes calldata gas, which the feed prices separately, so the
+input is `gasUsed` minus the transaction's own calldata gas, keeping the
+21,000. Take a high percentile across several, not a single sample.
+
 Over-quoting is the safe direction: an over-estimate costs OApps money
 and is visible immediately, while an under-estimate is absorbed silently
 by the operator until it is noticed.
+
+**Testnet values do not carry over to mainnet.** The deployed Coston2 and
+Sepolia numbers were derived from the worst-case tests and from Coston2's
+own nine-voter signing policy; the root-relay leg scales with the number
+of signatures a policy needs to cross its threshold, so a hundred-voter
+mainnet policy needs its own measurement rather than a copied constant.
+`minFeeWei` is source-native rather than USD-denominated, so it also needs
+retuning as the native token's value drifts — which is why the margin
+itself stays in USD.
 
 Correcting one is never quick. `setDstConfigs`, `setVerifyGas`,
 `setRootRelayGas` and `setPriceFeed` are all timelocked, so a retune waits

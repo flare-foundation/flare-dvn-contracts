@@ -161,10 +161,15 @@ async function main(): Promise<void> {
     checkEq(`${name} ERC-1967 slot`, implementation, getAddress(`0x${(slot ?? "0x").slice(-40)}`));
   }
 
-  // Governance on both: the handover is one-step and the run's final act,
-  // so a named owner already holds control. Unnamed (keepDeployerAsOwner,
-  // local) leaves the deployer, whose address the config does not state -
-  // only nonzero is checkable then.
+  // Governance on both: each ownership transfer is one step, and governance
+  // finalization is the run's final phase, so a named owner already holds
+  // control. A config may instead leave
+  // `owner` zero under keepDeployerAsOwner - as `local` does - and then the
+  // deployer keeps it at an address the config never states, so only
+  // nonzero is checkable. keepDeployerAsOwner does not imply that: the two
+  // deployed configs, coston2 and sepolia, name the deployer explicitly and
+  // are checked like any other named owner. base-sepolia is tracked with a
+  // zero owner and no flag, so it does not deploy at all.
   for (const [name, address] of [
     ["DVN", dvn],
     ["fee lib", feeLib],
