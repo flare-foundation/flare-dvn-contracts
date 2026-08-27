@@ -455,14 +455,14 @@ contract DeployDvnStackTest is Test {
     // Restated live salt, mirroring the script's _dvnSalt while the pin is
     // zero. Setting the pin flips the script to the production salt, so
     // activation deliberately fails this suite until this is flipped with it.
-    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
     // Restated production salt, which the pin check predicts against. One
     // salt for both meshes: the factory namespaces it by the deploying
     // account, so the two canonical accounts reach two addresses.
     bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
 
     // Restated activation constants, per mesh.
-    address private constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address private constant MAINNET_CANONICAL_DEPLOYER = 0xE5dF05a88d575BB5c86005e1A67C6Af50Ec3a7c1;
     address private constant MAINNET_EXPECTED_DVN_PROXY = address(0);
     address private constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
     address private constant TESTNET_EXPECTED_DVN_PROXY = address(0);

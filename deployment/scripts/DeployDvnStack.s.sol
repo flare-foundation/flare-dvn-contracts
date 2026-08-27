@@ -83,7 +83,7 @@ contract DeployDvnStack is Script {
     // stable fee-lib address, and a single-use address would force an
     // interrupted run into adopting leftovers instead of redeploying.
     bytes32 internal constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
-    bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
 
     // Where CREATE3_FACTORY_SALT puts the frozen factory. Recorded rather
     // than only computed, so a change to the salt or the deployer is caught
@@ -106,7 +106,7 @@ contract DeployDvnStack is Script {
     // would deploy a parallel DVN at an address no other chain in that mesh
     // agrees with. Zero until the account is chosen, which blocks every
     // non-local run on that mesh.
-    address internal constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address internal constant MAINNET_CANONICAL_DEPLOYER = 0xE5dF05a88d575BB5c86005e1A67C6Af50Ec3a7c1;
     address internal constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
 
     // The mesh's DVN address, and its whole production activation: while
