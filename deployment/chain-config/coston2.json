@@ -1,10 +1,9 @@
 {
-  "relay": "0xa10B672D1c62e5457b17af63d4302add6A99d7dE",
+  "relay": "0x5017728F117501A24EF9C3756C07f0d564598596",
   "receiveUln302": "0x1d186C560281B8F1AF831957ED5047fD3AB902F9",
   "localEid": 40294,
-  "owner": "0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9",
-  "keepDeployerAsOwner": true,
-  "timelockDurationSeconds": 0,
+  "owner": "0xC83Ec6a4aFf2099942836860A28C7e248Fabc32C",
+  "timelockDurationSeconds": 3600,
   "pausers": [],
   "unpausers": [],
   "sendLibs": [

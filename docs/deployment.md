@@ -86,15 +86,21 @@ running. `base-sepolia` and `local` are not:
 
 - `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
   so it stops at the governance gate.
-- The mainnet mesh's canonical-deployer constant is still zero, so any
-  mainnet run stops at the signer check even with governance named. The
-  testnet mesh's is set.
-- Both deployed configs name the deploying account as `owner` with
-  `keepDeployerAsOwner`, so the run hands nothing over and every owner call
-  is immediate — a testnet posture, declared rather than inferred.
-- Neither mesh's `*_EXPECTED_DVN_PROXY` pin is set, so runs still use the
-  rehearsal salt: the deployed addresses are disposable, and production
-  activation remains a separate deliberate change.
+- Both meshes have their canonical account. The mainnet mesh's
+  `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
+  they deploy at the rehearsal-salt address and claim nothing
+  production-shaped.
+- The testnet mesh is **activated** — `TESTNET_EXPECTED_DVN_PROXY` holds
+  the address its canonical account reaches with the production salt — so
+  its runs land there or abort. The addresses in `deployment/deploys/`
+  predate that and are rehearsal stacks from the mesh's previous account.
+- Both testnet configs name a governance multisig as `owner` and no longer
+  declare `keepDeployerAsOwner`, so the run arms a one-hour timelock and
+  then hands every proxy over as its last step. The duration is set while
+  the deployer still owns the proxy and the delay is still zero, so it
+  applies at once; every owner call after the transfer waits. The pauser and
+  unpauser sets are empty, so there is no fast pause valve — the run warns
+  about that.
 - `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
   has none of the external contracts the config names, since `local.json`
   carries Coston2's real Relay, ReceiveUln302 and PriceFeed. It earns its
@@ -399,21 +405,23 @@ and role probes establish neither provenance nor governance state:
 
 ## Before the first production deployment
 
-**There are no production deployments today.** The Coston2 and Sepolia
-stacks are rehearsals: both pins are zero, so those addresses are
-disposable. Note the order — a zero canonical account blocks every
-non-local run outright, while rehearsal mode is what a zero *pin* selects
-once a mesh has an account.
+**No production deployment has happened yet.** The Coston2 and Sepolia
+stacks on chain are rehearsals, deployed before the testnet pin was set, so
+those addresses are disposable. The testnet mesh is activated now, so the
+next run on either chain deploys at its pin instead. Note the order — a
+zero canonical account blocks every non-local run outright, while rehearsal
+mode is what a zero *pin* selects once a mesh has an account.
 
 Activation is the last thing done, in this order:
 
 1. Adopt flare-smart-contracts-v2's canonical `Create3Factory` freeze —
    its initcode, salt and address. **Done.**
 2. Choose each mesh's canonical deploying account — a key-custody
-   decision, and the account every address in that mesh derives from. Done
-   for the testnet mesh; the mainnet mesh's account is still unchosen.
+   decision, and the account every address in that mesh derives from.
+   **Done for both meshes.**
 3. Compute each mesh's DVN address from its account and the production
-   salt, and set both pins.
+   salt, and set both pins. Done for the testnet mesh; the mainnet pin is
+   still zero.
 4. Finalize and review each chain configuration, and complete the `Relay`
    onboarding checklist above for every chain — including every predecessor
    Relay. A UUPS predecessor's upgrade owner should match its successor's;
