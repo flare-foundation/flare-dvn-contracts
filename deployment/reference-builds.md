@@ -34,13 +34,20 @@ this exact compilation.
 
 ### Deployments
 
-Filled in as implementations land. `pnpm verify_dvn <network>` performs the
-masked comparison against every `build-info-v*/` and reports which one the
-deployed implementation is.
+`pnpm verify_dvn <network>` performs the masked comparison against every
+`build-info-v*/` and names the one it matched, so these rows are re-checkable
+rather than a claim recorded once.
 
-| Chain | Implementation | Address | Masked hash matches |
+| Chain | Implementation | Address | Matched |
 |---|---|---|---|
-| Coston2 | `FdcVerifierDVN` | — | pending |
-| Coston2 | `FdcDVNFeeLib` | — | pending |
-| Sepolia | `FdcVerifierDVN` | — | pending |
-| Sepolia | `FdcDVNFeeLib` | — | pending |
+| Coston2 | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 36/36 |
+| Coston2 | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 36/36 |
+| Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 37/37 |
+| Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 37/37 |
+
+Each implementation carries the same address on both chains. Only the DVN
+proxy is deterministic by construction; the implementations and the fee-lib
+proxy are nonce deployments that coincided because the canonical account ran
+the same sequence on both chains. Nothing preserves that, so do not treat a
+shared implementation address as an invariant - the masked comparison above is
+what ties code to this snapshot.
