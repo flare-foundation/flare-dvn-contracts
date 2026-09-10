@@ -8,9 +8,9 @@ import { globSync } from "node:fs";
 // the source behind the addresses that record already blessed, so it can
 // only ever verify what a completed, verified run produced.
 //
-// Every explorer a chain has is submitted to, not just one: a reader who
-// arrives at Etherscan should not see unverified source because we happened
-// to publish to Blockscout. Re-runnable, since --skip-is-verified-check
+// Every verifier a chain has is submitted to, not just one: a reader who
+// arrives at Etherscan should not see unverified source because we happened to
+// publish to Blockscout, and Sourcify holds a record no explorer owns. Re-runnable, since --skip-is-verified-check
 // resubmits rather than aborting, and failures are collected per explorer
 // and reported at the end instead of stopping the batch.
 
@@ -21,6 +21,17 @@ interface Explorer {
 
 function blockscout(url: string): Explorer {
   return { label: `blockscout (${new URL(url).host})`, args: ["--verifier", "blockscout", "--verifier-url", url] };
+}
+
+// Chain-agnostic, keyless, and owned by no explorer, so the record outlives
+// any one of them losing or rebuilding its index. Named explicitly rather than
+// relied on: forge reaches Sourcify by itself only when no --verifier is
+// passed, which is just the Etherscan-keyed path below - so every
+// --verifier blockscout chain would otherwise have no independent record at
+// all. Only for chains Sourcify lists; submitting to one it does not support
+// would fail the run for nothing.
+function sourcify(): Explorer {
+  return { label: "sourcify", args: ["--verifier", "sourcify"] };
 }
 
 // One Etherscan V2 key covers every chain they support, so the same variable
@@ -37,15 +48,18 @@ function etherscan(chain: string): Explorer | undefined {
 
 function explorersFor(name: string): (Explorer | undefined)[] {
   switch (name) {
-    // Flare chains run Blockscout only, at a predictable host and no key.
+    // Flare chains have no Etherscan instance: Blockscout at a predictable
+    // host and no key, plus Sourcify wherever it lists the chain. Coston is
+    // the exception - Sourcify does not list chain 16 - so it stays Blockscout
+    // only, and its source lives in one database.
     case "coston2":
-      return [blockscout("https://coston2-explorer.flare.network/api/")];
+      return [blockscout("https://coston2-explorer.flare.network/api/"), sourcify()];
     case "coston":
       return [blockscout("https://coston-explorer.flare.network/api/")];
     case "flare":
-      return [blockscout("https://flare-explorer.flare.network/api/")];
+      return [blockscout("https://flare-explorer.flare.network/api/"), sourcify()];
     case "songbird":
-      return [blockscout("https://songbird-explorer.flare.network/api/")];
+      return [blockscout("https://songbird-explorer.flare.network/api/"), sourcify()];
     case "sepolia":
       return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia")];
     case "base-sepolia":
@@ -195,7 +209,9 @@ for (const contract of contracts) {
 
     console.log(`\nVerifying ${contract.name} at ${contract.address} (${contractName}) on ${explorer.label}`);
     try {
-      execSync(cmd, { stdio: "inherit" });
+      // The nightly banner would repeat once per submission and bury the
+      // result it precedes.
+      execSync(cmd, { stdio: "inherit", env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1" } });
     } catch {
       console.log(`FAILED: ${contract.name} at ${contract.address} on ${explorer.label}`);
       failed.push(`${contract.name} (${contract.address}) on ${explorer.label}`);
