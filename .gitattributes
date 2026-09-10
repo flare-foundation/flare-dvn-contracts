@@ -1,0 +1,2 @@
+# Frozen reference builds: large generated JSON, never meaningfully diffed.
+deployment/build-info-v*/** -diff linguist-generated

@@ -92,6 +92,88 @@ function deployedAddress(output: string, name: string): `0x${string}` {
   return getAddress(match[1]);
 }
 
+// The frozen reference builds under deployment/build-info-v*/, which the
+// upgrade gate validates against. A deployed implementation must be one of
+// them - otherwise the gate is guarding a layout that is not what is live.
+// On-chain code differs from the compiled runtime only inside the immutable
+// ranges (UUPS's __self, filled at construction), so both sides are compared
+// with those ranges zeroed; a raw codehash can never match.
+type BuildInfo = {
+  output: {
+    contracts: Record<
+      string,
+      Record<
+        string,
+        {
+          evm: {
+            deployedBytecode: {
+              object: string;
+              immutableReferences?: Record<string, { start: number; length: number }[]>;
+            };
+          };
+        }
+      >
+    >;
+  };
+};
+
+function referenceBuildDirs(): string[] {
+  return fs
+    .readdirSync("deployment")
+    .filter((d) => /^build-info-v\d+$/.test(d))
+    .sort((a, b) => Number(a.slice("build-info-v".length)) - Number(b.slice("build-info-v".length)));
+}
+
+// A copy with the immutable ranges zeroed; the input is shared across
+// candidates and must not be touched.
+function masked(bytes: Buffer, ranges: { start: number; length: number }[]): Buffer {
+  const out = Buffer.from(bytes);
+  for (const { start, length } of ranges) {
+    out.fill(0, start, start + length);
+  }
+  return out;
+}
+
+// Returns the reference directory whose compiled runtime the deployed code
+// matches, or undefined. Lengths are compared before any offset is applied:
+// an older reference's immutable offsets can lie beyond a shorter runtime, and
+// that candidate must be skipped rather than abort the run. The only immutable
+// is UUPS's __self, which must hold the implementation's own address, so every
+// occurrence is checked for exactly that before it is masked - a runtime with
+// a wrong __self would refuse every upgrade and must not read as a match. An
+// immutable of any other shape fails the same test, so a future version that
+// adds one has to extend this check deliberately.
+function matchingReferenceBuild(
+  contractName: string,
+  implementation: `0x${string}`,
+  deployedCode: string
+): string | undefined {
+  const sourcePath = `contracts/dvn/implementation/${contractName}.sol`;
+  const deployed = Buffer.from(deployedCode.replace(/^0x/, ""), "hex");
+  const self = Buffer.from(implementation.slice(2).toLowerCase().padStart(64, "0"), "hex");
+  for (const dir of referenceBuildDirs()) {
+    for (const file of fs.readdirSync(`deployment/${dir}`).filter((f) => f.endsWith(".json"))) {
+      const info = JSON.parse(fs.readFileSync(`deployment/${dir}/${file}`, "utf8")) as BuildInfo;
+      const compiled = info.output.contracts[sourcePath]?.[contractName]?.evm.deployedBytecode;
+      if (!compiled) {
+        continue;
+      }
+      const object = Buffer.from(compiled.object, "hex");
+      if (object.length !== deployed.length) {
+        continue;
+      }
+      const ranges = Object.values(compiled.immutableReferences ?? {}).flat();
+      if (!ranges.every(({ start, length }) => deployed.subarray(start, start + length).equals(self))) {
+        continue;
+      }
+      if (masked(object, ranges).equals(masked(deployed, ranges))) {
+        return dir;
+      }
+    }
+  }
+  return undefined;
+}
+
 async function main(): Promise<void> {
   const network = process.argv[2];
   if (!network || !(network in CHAIN_IDS)) {
@@ -153,9 +235,23 @@ async function main(): Promise<void> {
     const hasCode = ((await client.getCode({ address: proxy, ...at })) ?? "0x").length > 2;
     readable[name] = hasCode;
     check(`${name} proxy has code`, hasCode);
+    const implementationCode = (await client.getCode({ address: implementation, ...at })) ?? "0x";
+    check(`${name} implementation has code`, implementationCode.length > 2);
+    // Ties what landed to a frozen reference the upgrade gate knows about.
+    const contractName = name === "DVN" ? "FdcVerifierDVN" : "FdcDVNFeeLib";
+    const reference =
+      implementationCode.length > 2
+        ? matchingReferenceBuild(contractName, implementation, implementationCode)
+        : undefined;
+    // The matched version goes in the name: check() keeps details only on
+    // failure, and which reference a chain runs is the point of the check.
     check(
-      `${name} implementation has code`,
-      ((await client.getCode({ address: implementation, ...at })) ?? "0x").length > 2
+      reference === undefined
+        ? `${name} implementation is a frozen reference build`
+        : `${name} implementation is frozen reference ${reference}`,
+      reference !== undefined,
+      `one of ${referenceBuildDirs().join(", ") || "(none frozen)"}`,
+      `none (raw keccak ${keccak256(implementationCode)})`
     );
     const slot = await client.getStorageAt({ address: proxy, slot: ERC1967_IMPLEMENTATION_SLOT, ...at });
     checkEq(`${name} ERC-1967 slot`, implementation, getAddress(`0x${(slot ?? "0x").slice(-40)}`));

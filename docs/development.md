@@ -14,10 +14,10 @@ binds once an implementation is live: the enumerable eid sets were appended
 last, before any deployment, and `test/SequentialStorageLayout.t.sol` pins
 every slot and offset - the sets' two slots each included - so a later
 change has to be deliberate. The blocking
-CI job `validate-upgrade` currently runs the OpenZeppelin validator **without a
-reference build**: it checks present-version hazards (constructor/initializer,
-unsafe operations, UUPS shape) but does not yet diff storage against a deployed
-implementation. The constructor waiver suppresses the validator's constructor
+CI job `validate-upgrade` runs the OpenZeppelin validator for present-version
+hazards (constructor/initializer, unsafe operations, UUPS shape) and, with
+`--requireReference`, for storage compatibility against the frozen reference
+builds — see [The reference build](#the-reference-build) below. The constructor waiver suppresses the validator's constructor
 check, so the `testImplementationCannotBeInitialized` tests — not the validator
 — guard `_disableInitializers()`. The validator reads the annotated ERC-7201
 namespace schemas; `test/StorageNamespaces.t.sol` separately asserts the
@@ -50,25 +50,40 @@ example:
   writes from existing state. A caller-supplied value cannot be idempotent, and
   a hand-rolled `require(field == 0)` breaks when zero is the intended value.
 
-## Capturing the reference build
+## The reference build
 
-**At the first production deployment, do this before anything else.** Copy
-`artifacts-upgrades/build-info` for the deployed implementations into a
-tracked, version-named directory: CI artifacts expire in a day and
-`artifacts-upgrades/` is untracked, so the window closes with the broadcast and
-reference validation becomes impossible for every later upgrade. Then add it to
-the gate, per contract:
+`deployment/build-info-v1/` holds the frozen Foundry `build-info` of the first
+production implementations, and `validate-upgrade` compares every candidate
+against it with `--requireReference` — so a storage-layout break fails CI, by
+field name, before it can reach an upgrade. Which version each directory
+describes, its checksum, compiler, toolchain and deployed addresses are recorded
+in [`deployment/reference-builds.md`](../deployment/reference-builds.md).
 
-```sh
-npx openzeppelin-upgrades-core validate artifacts-upgrades/build-info \
-  --contract contracts/dvn/implementation/FdcDVNFeeLib.sol:FdcDVNFeeLib \
-  --referenceBuildInfoDirs deployment/build-info-v1 \
-  --reference build-info-v1:FdcDVNFeeLib \
-  --requireReference
-```
+The gate is per contract and per reference. `--referenceBuildInfoDirs` only
+makes snapshots available and compares nothing on its own, so each
+(implementation, live version) pair is its own invocation in `package.json`.
+When a second implementation version goes live, freeze it as `build-info-v2/`,
+add its rows to the record and add invocations against it — keeping v1's for as
+long as any chain still runs v1: a chain upgrading straight from v1 to v3 needs
+v3 checked against v1, while a check against v1 alone would miss v3 removing
+state that v2 added.
 
-The reference directory's basename becomes the `--reference` prefix and must
-differ from `build-info`, or the run fails on a duplicate short name. Rehearsed
-against a snapshot of a build that was never deployed: an unchanged candidate
-passes, and both a sequential reorder and a reorder inside the `PauseState`
-namespace fail by name (`Deleted 'pausers'` / `Inserted 'pausers'`).
+Two things to keep straight when freezing:
+
+- The directory holds the snapshot alone; the validator parses every file in
+  it as build-info. Its basename becomes the `--reference` prefix and must
+  differ from `build-info`, or the run fails on a duplicate short name.
+- `build:upgrade-info` skips tests and scripts. Their ASTs were over 80% of the
+  snapshot and none of it is needed: the implementations' bytecode is
+  byte-identical either way, and the build reproduces its checksum with the
+  recorded toolchain.
+
+On-chain code differs from the compiled `deployedBytecode` only inside the
+immutable ranges the snapshot lists — UUPS's `__self`, filled with the
+implementation's own address at construction. Tying a deployed implementation
+to its snapshot therefore means zeroing those ranges on both sides and
+comparing the hashes, not comparing raw code hashes.
+
+Rehearsed on the real reference: an unchanged candidate passes, and a reorder
+inside the `PauseState` namespace fails by name (`Deleted 'paused'` /
+`Inserted 'paused'`) — the case `forge inspect` cannot see.

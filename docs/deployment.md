@@ -296,17 +296,21 @@ and checks what actually landed:
 - **runtime code hashes** against pins, for the keyless CREATE2 deployer
   and the CREATE3 factory — the two fixed-address links;
 - for the application proxies and implementations, that code is
-  **present** and each ERC-1967 slot points at this run's implementation
-  — presence and wiring, *not* bytecode identity against a blessed build;
+  **present**, that each ERC-1967 slot points at this run's implementation,
+  and that each implementation **is one of the frozen reference builds**
+  under `deployment/build-info-v*/` — compared with the UUPS `__self`
+  immutable masked on both sides, since a raw codehash can never match
+  (see `deployment/reference-builds.md`);
 - owner and timelock state, the DVN's wiring and message libraries, and
   the complete enumerable source and destination configuration.
 
 A mismatch exits nonzero and the recorder never runs: the broadcast is
 final either way, so the gate protects only the curated record.
 
-Proving that a deployed implementation matches reviewed source is a
-separate production step — source verification per chain, or the
-artifact-identity comparison that is still to be built.
+That reference-build match ties the deployed bytecode to a recorded
+compilation and commit. Tying it to *reviewed source* in public is the
+separate step `pnpm verify_contracts <network>` performs — source
+verification on each explorer.
 
 ```bash
 pnpm verify_dvn <network>                             # re-run verification

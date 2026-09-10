@@ -61,8 +61,8 @@ explaining what changed and why. Agent-specific rules:
   `words` list of `.vscode/cspell.json`; the CI `spellcheck` job is advisory.
 - Before changing any implementation, storage layout or initializer, read
   [the development guide](docs/development.md): what may be appended where,
-  how to ship a migration for state a new version adds, and why the
-  reference build has to be captured at the first production deployment.
+  how to ship a migration for state a new version adds, and how the frozen
+  reference build gates storage-layout changes.
   After the change, also run:
 
 ```bash
