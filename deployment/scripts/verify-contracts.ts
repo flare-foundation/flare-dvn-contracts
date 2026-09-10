@@ -86,6 +86,35 @@ const CHAIN_IDS: Record<string, number> = {
   "base-sepolia": 84532,
 };
 
+// Public Blockscout instances rate-limit hard: eight submissions back to back
+// exhausted the window, and forge's own five retries five seconds apart could
+// not outlast it, so every Blockscout submission of a run failed at once.
+// Spacing them trades a few minutes for not needing the retries at all.
+// Zero disables the wait, for a re-run of one already-verified contract or an
+// explorer that does not care.
+//
+// Validated rather than coerced, and before any work is done: `Number("20s")`
+// is NaN, and a NaN delay would silently skip every wait - removing the
+// protection while looking configured.
+const submitDelayMs = ((raw): number => {
+  if (raw === undefined) {
+    return 20_000;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`VERIFY_SUBMIT_DELAY_MS must be a non-negative number of milliseconds, got "${raw}"`);
+  }
+  return parsed;
+})(process.env["VERIFY_SUBMIT_DELAY_MS"]);
+
+// Synchronous on purpose: the submissions are execSync, and threading async
+// through the loop would buy nothing but reordering hazards.
+function pause(ms: number): void {
+  if (ms > 0) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+}
+
 const network = process.argv[2];
 if (!network) {
   throw new Error("Usage: tsx verify-contracts.ts <network>");
@@ -194,6 +223,10 @@ for (const contract of contracts) {
   const argsFlag = constructorArgs(contract.address, contractName);
 
   for (const explorer of explorers) {
+    if (attempted > 0 && submitDelayMs > 0) {
+      console.log(`\nWaiting ${Math.round(submitDelayMs / 1000)}s before the next submission...`);
+      pause(submitDelayMs);
+    }
     attempted += 1;
     const cmd = [
       "forge verify-contract",
