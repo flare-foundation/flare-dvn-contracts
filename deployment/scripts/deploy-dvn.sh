@@ -57,33 +57,12 @@ if [[ -z "${!RPC_ENV_VAR:-}" ]]; then
   echo "$RPC_ENV_VAR is required" >&2
   exit 2
 fi
-# A caller-supplied signer replaces the raw key entirely. Every spelling forge
-# accepts counts: long and short flags, the --flag=value form (hence the
-# trailing *), and the two keystore environment variables. Miss one and the
-# caller is told a raw key is required while holding a perfectly good signer.
-# --sender is deliberately absent: it names an address without supplying
-# signing material.
-SIGNER_SUPPLIED=0
-for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
-  case "$arg" in
-    --private-key*|--account*|--keystore*|--mnemonic*|--interactive* \
-      |--ledger|--trezor|--aws|--gcp|--turnkey|--unlocked \
-      |--browser|--session-interactive|--session-trezor)
-      SIGNER_SUPPLIED=1
-      ;;
-    -[!-]*)
-      # A short cluster: forge parses -lv as -l -v and -i1 as -i 1, so look
-      # inside it rather than matching the whole argument. A cluster carrying an
-      # unrelated i, l or t would be treated as a signer and leave the key off;
-      # that direction fails loudly with a usable message, appending it silently
-      # does not.
-      case "$arg" in *[ilt]*) SIGNER_SUPPLIED=1 ;; esac
-      ;;
-  esac
-done
-if [[ -n "${ETH_KEYSTORE:-}" || -n "${ETH_KEYSTORE_ACCOUNT:-}" ]]; then
-  SIGNER_SUPPLIED=1
-fi
+# A caller-supplied signer replaces the raw key entirely. Which arguments count,
+# and which combination is refused outright, live in signer-preflight.sh so the
+# classification can be tested directly rather than inferred from a deployment.
+# shellcheck source=deployment/scripts/signer-preflight.sh
+source "$(dirname "${BASH_SOURCE[0]}")/signer-preflight.sh"
+signer_preflight ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} || exit $?
 
 if [[ $SIGNER_SUPPLIED -eq 0 ]]; then
   if [[ -z "${DEPLOYER_PRIVATE_KEY:-}" ]]; then

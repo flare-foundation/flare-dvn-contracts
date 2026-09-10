@@ -14,6 +14,7 @@ or hardware wallet works without leaving the wrapper:
 ```bash
 pnpm deploy_dvn coston2 --account <name> --sender <address>
 pnpm deploy_dvn coston2 --ledger --sender <address>
+pnpm deploy_dvn coston2 --gcp --sender <address>
 ```
 
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
@@ -25,6 +26,26 @@ from the caller's own environment. What the signer flag changes is whether
 `DEPLOYER_PRIVATE_KEY` is *required* and passed on to `forge` — not
 whether it is read. Whatever signs, that account is the initial owner of
 every proxy.
+
+Two of those variables are signers in their own right. Forge binds
+`ETH_KEYSTORE_ACCOUNT` to `--account` and `ETH_KEYSTORE` to `--keystore`, and
+resolves a keystore ahead of `--gcp`, `--ledger` and every other signer — so a
+leftover value outranks the flag on the command line, and says so only by
+prompting for the password of an account nobody named. **Naming a non-keystore
+signer while either variable is set is refused**, before `forge` runs.
+
+A keystore *flag* beats **its own** variable — same field, so the flag simply
+wins. But `--account` and `--keystore` are mutually exclusive in forge, so
+naming one while the *other* variable is set is rejected by forge itself,
+citing a flag you never typed. That combination is refused here too, where the
+message can still say which variable caused it.
+
+None of this can be worked around in the wrapper: `forge` loads `.env` itself,
+after the wrapper has run, so anything unset here comes straight back. Remove
+the variable from `.env` and re-run. `deployment/scripts/signer-preflight.sh`
+holds the classification — every spelling forge accepts, and short clusters
+parsed as forge parses them, so `-lv` is treated exactly like `--ledger` —
+and `check-wrapper-flags.sh` exercises it directly.
 
 ## What one run does
 
