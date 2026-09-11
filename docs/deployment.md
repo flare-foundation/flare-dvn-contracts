@@ -14,6 +14,7 @@ or hardware wallet works without leaving the wrapper:
 ```bash
 pnpm deploy_dvn coston2 --account <name> --sender <address>
 pnpm deploy_dvn coston2 --ledger --sender <address>
+pnpm deploy_dvn coston2 --gcp --sender <address>
 ```
 
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
@@ -25,6 +26,26 @@ from the caller's own environment. What the signer flag changes is whether
 `DEPLOYER_PRIVATE_KEY` is *required* and passed on to `forge` — not
 whether it is read. Whatever signs, that account is the initial owner of
 every proxy.
+
+Two of those variables are signers in their own right. Forge binds
+`ETH_KEYSTORE_ACCOUNT` to `--account` and `ETH_KEYSTORE` to `--keystore`, and
+resolves a keystore ahead of `--gcp`, `--ledger` and every other signer — so a
+leftover value outranks the flag on the command line, and says so only by
+prompting for the password of an account nobody named. **Naming a non-keystore
+signer while either variable is set is refused**, before `forge` runs.
+
+A keystore *flag* beats **its own** variable — same field, so the flag simply
+wins. But `--account` and `--keystore` are mutually exclusive in forge, so
+naming one while the *other* variable is set is rejected by forge itself,
+citing a flag you never typed. That combination is refused here too, where the
+message can still say which variable caused it.
+
+None of this can be worked around in the wrapper: `forge` loads `.env` itself,
+after the wrapper has run, so anything unset here comes straight back. Remove
+the variable from `.env` and re-run. `deployment/scripts/signer-preflight.sh`
+holds the classification — every spelling forge accepts, and short clusters
+parsed as forge parses them, so `-lv` is treated exactly like `--ledger` —
+and `check-wrapper-flags.sh` exercises it directly.
 
 ## What one run does
 
@@ -86,15 +107,21 @@ running. `base-sepolia` and `local` are not:
 
 - `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
   so it stops at the governance gate.
-- The mainnet mesh's canonical-deployer constant is still zero, so any
-  mainnet run stops at the signer check even with governance named. The
-  testnet mesh's is set.
-- Both deployed configs name the deploying account as `owner` with
-  `keepDeployerAsOwner`, so the run hands nothing over and every owner call
-  is immediate — a testnet posture, declared rather than inferred.
-- Neither mesh's `*_EXPECTED_DVN_PROXY` pin is set, so runs still use the
-  rehearsal salt: the deployed addresses are disposable, and production
-  activation remains a separate deliberate change.
+- Both meshes have their canonical account. The mainnet mesh's
+  `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
+  they deploy at the rehearsal-salt address and claim nothing
+  production-shaped.
+- The testnet mesh is **activated** — `TESTNET_EXPECTED_DVN_PROXY` holds
+  the address its canonical account reaches with the production salt — so
+  its runs land there or abort. The addresses in `deployment/deploys/`
+  predate that and are rehearsal stacks from the mesh's previous account.
+- Both testnet configs name a governance multisig as `owner` and no longer
+  declare `keepDeployerAsOwner`, so the run arms a one-hour timelock and
+  then hands every proxy over as its last step. The duration is set while
+  the deployer still owns the proxy and the delay is still zero, so it
+  applies at once; every owner call after the transfer waits. The pauser and
+  unpauser sets are empty, so there is no fast pause valve — the run warns
+  about that.
 - `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
   has none of the external contracts the config names, since `local.json`
   carries Coston2's real Relay, ReceiveUln302 and PriceFeed. It earns its
@@ -290,17 +317,21 @@ and checks what actually landed:
 - **runtime code hashes** against pins, for the keyless CREATE2 deployer
   and the CREATE3 factory — the two fixed-address links;
 - for the application proxies and implementations, that code is
-  **present** and each ERC-1967 slot points at this run's implementation
-  — presence and wiring, *not* bytecode identity against a blessed build;
+  **present**, that each ERC-1967 slot points at this run's implementation,
+  and that each implementation **is one of the frozen reference builds**
+  under `deployment/build-info-v*/` — compared with the UUPS `__self`
+  immutable masked on both sides, since a raw codehash can never match
+  (see `deployment/reference-builds.md`);
 - owner and timelock state, the DVN's wiring and message libraries, and
   the complete enumerable source and destination configuration.
 
 A mismatch exits nonzero and the recorder never runs: the broadcast is
 final either way, so the gate protects only the curated record.
 
-Proving that a deployed implementation matches reviewed source is a
-separate production step — source verification per chain, or the
-artifact-identity comparison that is still to be built.
+That reference-build match ties the deployed bytecode to a recorded
+compilation and commit. Tying it to *reviewed source* in public is the
+separate step `pnpm verify_contracts <network>` performs — source
+verification on each explorer.
 
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
@@ -399,21 +430,23 @@ and role probes establish neither provenance nor governance state:
 
 ## Before the first production deployment
 
-**There are no production deployments today.** The Coston2 and Sepolia
-stacks are rehearsals: both pins are zero, so those addresses are
-disposable. Note the order — a zero canonical account blocks every
-non-local run outright, while rehearsal mode is what a zero *pin* selects
-once a mesh has an account.
+**No production deployment has happened yet.** The Coston2 and Sepolia
+stacks on chain are rehearsals, deployed before the testnet pin was set, so
+those addresses are disposable. The testnet mesh is activated now, so the
+next run on either chain deploys at its pin instead. Note the order — a
+zero canonical account blocks every non-local run outright, while rehearsal
+mode is what a zero *pin* selects once a mesh has an account.
 
 Activation is the last thing done, in this order:
 
 1. Adopt flare-smart-contracts-v2's canonical `Create3Factory` freeze —
    its initcode, salt and address. **Done.**
 2. Choose each mesh's canonical deploying account — a key-custody
-   decision, and the account every address in that mesh derives from. Done
-   for the testnet mesh; the mainnet mesh's account is still unchosen.
+   decision, and the account every address in that mesh derives from.
+   **Done for both meshes.**
 3. Compute each mesh's DVN address from its account and the production
-   salt, and set both pins.
+   salt, and set both pins. Done for the testnet mesh; the mainnet pin is
+   still zero.
 4. Finalize and review each chain configuration, and complete the `Relay`
    onboarding checklist above for every chain — including every predecessor
    Relay. A UUPS predecessor's upgrade owner should match its successor's;

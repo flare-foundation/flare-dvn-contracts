@@ -348,6 +348,14 @@ contract DeployDvnStackTest is Test {
         relay.setSigningPolicySetter(address(0x5165));
     }
 
+    // A harness at the mesh's canonical account: the deployer is what calls
+    // the factory, and an activated pin derives from that account, so only
+    // from here does a run on an activated mesh reach the pin.
+    function _canonicalHarness() internal returns (DeployHarness) {
+        deployCodeTo("DeployDvnStack.t.sol:DeployHarness", TESTNET_CANONICAL_DEPLOYER);
+        return DeployHarness(TESTNET_CANONICAL_DEPLOYER);
+    }
+
     function testFullStackDeployment() public {
         MockRelay relay = _relayForStack();
         harness.runWith(_fullConfig(address(relay)), address(harness));
@@ -455,17 +463,17 @@ contract DeployDvnStackTest is Test {
     // Restated live salt, mirroring the script's _dvnSalt while the pin is
     // zero. Setting the pin flips the script to the production salt, so
     // activation deliberately fails this suite until this is flipped with it.
-    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal");
+    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
     // Restated production salt, which the pin check predicts against. One
     // salt for both meshes: the factory namespaces it by the deploying
     // account, so the two canonical accounts reach two addresses.
     bytes32 private constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
 
     // Restated activation constants, per mesh.
-    address private constant MAINNET_CANONICAL_DEPLOYER = address(0);
+    address private constant MAINNET_CANONICAL_DEPLOYER = 0xE5dF05a88d575BB5c86005e1A67C6Af50Ec3a7c1;
     address private constant MAINNET_EXPECTED_DVN_PROXY = address(0);
-    address private constant TESTNET_CANONICAL_DEPLOYER = 0xD2041794EE4D4aCAf4bB44aF51505A30DB6D02b9;
-    address private constant TESTNET_EXPECTED_DVN_PROXY = address(0);
+    address private constant TESTNET_CANONICAL_DEPLOYER = 0x0952Db7ea2dF3EFA545326cC33443AFe00419981;
+    address private constant TESTNET_EXPECTED_DVN_PROXY = 0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583;
 
     function testTheDvnLandsWhereThePredictionSays() public {
         MockRelay relay = _relayForStack();
@@ -571,26 +579,34 @@ contract DeployDvnStackTest is Test {
         MockRelay firstRelay = _relayForStack();
         MockRelay secondRelay = new MockRelay();
         secondRelay.setSigningPolicySetter(address(0x5165));
+        DeployHarness canonical = _canonicalHarness();
         uint256 snapshot = vm.snapshotState();
 
         vm.chainId(114);
-        harness.runWith(_fullConfig(address(firstRelay)), address(harness));
-        address dvn = address(harness.getDeployedDvn());
-        address feeLib = harness.getWiredFeeLibAddr();
-        (, address dvnImplementation) = harness.getImplementations();
+        canonical.runWith(_fullConfig(address(firstRelay)), address(canonical));
+        address dvn = address(canonical.getDeployedDvn());
+        address feeLib = canonical.getWiredFeeLibAddr();
+        (, address dvnImplementation) = canonical.getImplementations();
 
         assertTrue(vm.revertToState(snapshot), "snapshot revert failed");
         vm.chainId(4242);
-        vm.setNonce(address(harness), 77);
-        harness.runWith(_fullConfig(address(secondRelay)), address(harness));
+        vm.setNonce(address(canonical), 77);
+        canonical.runWith(_fullConfig(address(secondRelay)), address(canonical));
 
-        assertEq(address(harness.getDeployedDvn()), dvn, "DVN address differs between chains");
+        assertEq(address(canonical.getDeployedDvn()), dvn, "DVN address differs between chains");
+        // Deploying from the canonical account, so the agreed address is the
+        // mesh's pin - checked here rather than only where the run aborts.
+        assertEq(dvn, TESTNET_EXPECTED_DVN_PROXY, "the agreed address is not the mesh's pin");
         // Nonce-derived on purpose: the bumped nonce moves it, like the
         // implementations, and nothing external cares.
-        assertTrue(harness.getWiredFeeLibAddr() != feeLib, "the fee lib followed a salt, not the nonce");
-        (, address secondDvnImplementation) = harness.getImplementations();
+        assertTrue(canonical.getWiredFeeLibAddr() != feeLib, "the fee lib followed a salt, not the nonce");
+        (, address secondDvnImplementation) = canonical.getImplementations();
         assertTrue(secondDvnImplementation != dvnImplementation, "the nonce bump did not move the implementation");
-        assertEq(address(harness.getDeployedDvn().relay()), address(secondRelay), "second chain lost its own wiring");
+        assertEq(
+            address(canonical.getDeployedDvn().relay()),
+            address(secondRelay),
+            "second chain lost its own wiring"
+        );
     }
 
     function testAHomeRelayNeedsOnlyItsRoleGetter() public {
@@ -769,8 +785,9 @@ contract DeployDvnStackTest is Test {
         // keeps it.
         MockRelay relay = _relayForStack();
         vm.chainId(114);
-        harness.runWith(_fullConfig(address(relay)), address(harness));
-        assertEq(harness.effectiveDvnPin(address(0xD00D)), address(0xD00D), "non-local must keep the pin");
+        DeployHarness canonical = _canonicalHarness();
+        canonical.runWith(_fullConfig(address(relay)), address(canonical));
+        assertEq(canonical.effectiveDvnPin(address(0xD00D)), address(0xD00D), "non-local must keep the pin");
 
         vm.chainId(31337);
         DeployHarness second = new DeployHarness();

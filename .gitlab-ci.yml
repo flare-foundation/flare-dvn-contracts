@@ -211,18 +211,17 @@ upgrade-build-info:
   - forge soldeer install
   script:
   - forge clean
-  - forge build
+  - forge build --skip test --skip script
   artifacts:
     expire_in: 1 day
     paths:
     - artifacts-upgrades/build-info/
 
-# Blocking: runs the referenceless upgrade-safety checks
-# (constructor/initializer/unsafe ops, UUPS shape, annotated namespace schemas),
-# which are deterministic and meaningful pre-deployment. Once the first
-# implementation is live, supply the frozen build-info as a reference
-# (--referenceBuildInfoDirs + --reference or @custom:oz-upgrades-from, with
-# --requireReference) to also gate storage-layout compatibility.
+# Blocking: the upgrade-safety checks (constructor/initializer/unsafe ops, UUPS
+# shape, annotated namespace schemas) plus storage-layout compatibility against
+# the frozen reference builds under deployment/build-info-v*/, required through
+# --requireReference. deployment/reference-builds.md records what each reference
+# is and how a deployment is tied to it.
 validate-upgrade:
   stage: lint
   image: node:24

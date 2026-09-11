@@ -102,10 +102,12 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     // ── Gas and calldata budgets ──────────────────────────────────────────────
 
     // What the tracked configs set for verifyGasUnits and verifyCallDataSize:
-    // the two figures we bill the destination transaction at. verifyGasUnits
-    // includes the 21,000 overhead and excludes calldata, which the PriceFeed
-    // prices from verifyCallDataSize instead - so the two are measured apart.
-    uint256 private constant VERIFY_GAS_BUDGET = 450_000;
+    // the two figures we bill the destination transaction at. Lowering either
+    // config without lowering these would bill below a cost this suite still
+    // called covered. verifyGasUnits includes the 21,000 overhead and excludes
+    // calldata, which the PriceFeed prices from verifyCallDataSize instead -
+    // so the two are measured apart.
+    uint256 private constant VERIFY_GAS_BUDGET = 350_000;
     uint256 private constant VERIFY_CALL_DATA_BUDGET = 8_000;
 
     // Part of what verifyGasUnits budgets for, and absent from a measurement
