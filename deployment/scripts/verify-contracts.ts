@@ -1,6 +1,7 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { globSync } from "node:fs";
+import { createPublicClient, http } from "viem";
 
 // Source verification on the block explorers, driven by the curated record
 // save-deployed-addresses.ts writes. Separate from verify-deployment.ts,
@@ -145,8 +146,8 @@ const submitDelayMs = ((raw): number | undefined => {
   return parsed;
 })(process.env["VERIFY_SUBMIT_DELAY_MS"]);
 
-// Synchronous on purpose: the submissions are execSync, and threading async
-// through the loop would buy nothing but reordering hazards.
+// Synchronous on purpose: the submissions are execFileSync, and threading
+// async through the loop would buy nothing but reordering hazards.
 function pause(ms: number): void {
   if (ms > 0) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -166,12 +167,20 @@ if (explorers.length === 0) {
   throw new Error(`No explorer available for ${network}`);
 }
 
-// The same env var the deploy wrapper dials, so verification cannot end up
-// pointed at a different chain than the deployment it is verifying.
+// The same env var the deploy wrapper dials.
 const rpcEnvVar = `${network.toUpperCase().replace(/-/g, "_")}_RPC_URL`;
 const rpcUrl = process.env[rpcEnvVar];
 if (!rpcUrl) {
   throw new Error(`${rpcEnvVar} is required`);
+}
+
+// ...but naming the variable after the network does not stop it holding
+// another chain's URL. forge reads the deployed bytecode through this RPC to
+// match it against the source, so a wrong chain fails as if the source were
+// wrong. Asked before the first submission, as verify-deployment.ts asks it.
+const answeredChainId = await createPublicClient({ transport: http(rpcUrl) }).getChainId();
+if (answeredChainId !== chainId) {
+  throw new Error(`${rpcEnvVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
 }
 
 // Recovers a contract's constructor arguments from the broadcast record:
@@ -270,8 +279,11 @@ for (const contract of contracts) {
       pause(waitMs);
     }
     attempted += 1;
-    const cmd = [
-      "forge verify-contract",
+    // An argument vector, not a shell string: an RPC URL or a key carrying a
+    // space or a shell metacharacter would otherwise split, or run. It also
+    // keeps both keys off the command line other processes can read.
+    const args = [
+      "verify-contract",
       contract.address,
       `${matches[0]}:${contractName}`,
       "--rpc-url",
@@ -280,7 +292,7 @@ for (const contract of contracts) {
       ...argsFlag,
       "--skip-is-verified-check",
       "--watch",
-    ].join(" ");
+    ];
 
     console.log(`\nVerifying ${contract.name} at ${contract.address} (${contractName}) on ${explorer.label}`);
     try {
@@ -293,7 +305,7 @@ for (const contract of contracts) {
       // not enough - so a keyless Blockscout submission would carry the
       // Etherscan key to Blockscout. Each explorer is handed its own key by
       // argument above, and an explicit empty value is what stops the fallback.
-      execSync(cmd, {
+      execFileSync("forge", args, {
         stdio: "inherit",
         env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1", ETHERSCAN_API_KEY: "" },
       });
