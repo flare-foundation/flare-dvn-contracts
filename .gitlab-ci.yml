@@ -137,12 +137,20 @@ lint-deployment:
 
 # The wrapper is bash, so forge cannot reach it; these two flags are what the
 # documented recovery runbook rests on.
-wrapper-flags:
+# The deployment tooling's own tests: the signer classification the wrapper
+# refuses a bad combination with, and the verification runner driven against a
+# forge stub that records what each submission was handed. Both live outside
+# Solidity, so `forge test` cannot reach them.
+tooling-tests:
   stage: lint
   image: node:24
-  needs: []
+  needs:
+  - job: build-node-modules
+    artifacts: false
+  cache: [ !reference [.partials, cache-nodejs] ]
   script:
-  - bash deployment/scripts/check-wrapper-flags.sh
+  - corepack enable pnpm
+  - pnpm test:tooling
 
 lint-ts:
   stage: lint
