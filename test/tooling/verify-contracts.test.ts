@@ -12,7 +12,10 @@
  *   - the RPC URL arrives as one argument whatever characters it holds, which a shell string
  *     could not promise;
  *   - the spacing between submissions belongs to the explorer about to be submitted to, and the
- *     override that replaces it is validated.
+ *     override that replaces it is validated;
+ *   - a refused submission is reported and named, the rest of the batch still runs, and the exit
+ *     code carries the failure - a run that reported a clean verification while submissions had
+ *     failed would be the worst of the failures available to it.
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -118,7 +121,10 @@ function scratch(network: string): { dir: string; log: string } {
       "  argv: process.argv.slice(2),",
       "  etherscanKeyInEnv: process.env.ETHERSCAN_API_KEY ?? null,",
       '}) + "\\n");',
-      "process.exit(0);",
+      // A call carrying the argument named in FORGE_FAIL_WHEN exits non-zero, so a case can stage
+      // one explorer refusing while the rest answer.
+      "const failWhen = process.env.FORGE_FAIL_WHEN;",
+      "process.exit(failWhen && process.argv.includes(failWhen) ? 1 : 0);",
     ].join("\n"),
     { mode: 0o755 }
   );
@@ -144,7 +150,7 @@ function childEnvironment(dir: string, env: Record<string, string>): NodeJS.Proc
   };
   // A variable the case did not name must be absent, not inherited from whoever ran the suite:
   // the whole point of several cases is what happens when a key is missing.
-  for (const name of ["ETHERSCAN_API_KEY", "BLOCKSCOUT_API_KEY", "VERIFY_SUBMIT_DELAY_MS"]) {
+  for (const name of ["ETHERSCAN_API_KEY", "BLOCKSCOUT_API_KEY", "VERIFY_SUBMIT_DELAY_MS", "FORGE_FAIL_WHEN"]) {
     if (!(name in env)) {
       delete childEnv[name];
     }
@@ -408,4 +414,82 @@ void test("a blank override reads as unset rather than as no wait", async () => 
     4_000
   );
   assert.equal(landed, 3, "blank must leave each explorer's own figure in place");
+});
+
+void test("a refused submission is reported, the others still run, and the exit code says so", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Sourcify refuses; the two explorers either side of it must be unaffected.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      FORGE_FAIL_WHEN: "sourcify",
+    });
+
+    // A batch that stopped at the first refusal would leave the rest unattempted, and a run that
+    // swallowed the code would report a clean verification while two submissions had failed.
+    assert.equal(calls(log).length, 6, "every submission is attempted regardless");
+    assert.notEqual(status, 0, "the exit code must carry the failure");
+    assert.match(output, /2 of 6 submission\(s\) failed/);
+    assert.doesNotMatch(output, /All 6 submission\(s\) succeeded/);
+    // Named individually, so an operator knows which explorer to re-run rather than the whole set.
+    assert.match(output, new RegExp(`${DVN}\\) on sourcify`));
+    assert.match(output, new RegExp(`${FEE_LIB}\\) on sourcify`));
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the wait still falls between submissions when one is refused", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Blockscout refuses this time. Its wait precedes the attempt, so a refusal must not let the
+    // next contract's Blockscout submission follow immediately - which is exactly what would
+    // happen if the spacing had been hung off a successful call.
+    const landed = await submissionsWithin(
+      dir,
+      "sepolia",
+      {
+        SEPOLIA_RPC_URL: rpc.url,
+        ETHERSCAN_API_KEY: "etherscan-key",
+        FORGE_FAIL_WHEN: "blockscout",
+      },
+      log,
+      4_000
+    );
+    assert.equal(landed, 3, "one contract's three, then the wait, refusal or not");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a recorded contract with no source in this repo is skipped, not failed", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // A record may name something this repo does not build - a dependency deployed alongside.
+    fs.writeFileSync(
+      path.join(dir, "deployment/deploys/coston2.json"),
+      JSON.stringify([
+        { name: "FdcVerifierDVN", contractName: "FdcVerifierDVN.sol", address: DVN },
+        { name: "SomeoneElses", contractName: "SomeoneElses.sol", address: FEE_LIB },
+      ])
+    );
+    const { status, output } = await run(dir, "coston2", {
+      COSTON2_RPC_URL: rpc.url,
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.equal(status, 0, "an absent source is not a failure");
+    assert.match(output, /Skipping .*no source in this repo/);
+    // Only the contract that has source is submitted, on both of Coston2's verifiers.
+    assert.equal(calls(log).length, 2);
+    for (const call of calls(log)) {
+      assert.ok(call.argv.includes(DVN), "the skipped address must not be submitted");
+    }
+  } finally {
+    await rpc.close();
+  }
 });
