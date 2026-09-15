@@ -17,33 +17,61 @@ import { globSync } from "node:fs";
 interface Explorer {
   label: string;
   args: string[];
+  // How long to wait before submitting to THIS explorer. Rate limits are per
+  // host, so the wait that matters is the one the next submission is about to
+  // meet, not one figure for the whole run.
+  delayMs: number;
 }
 
+// Blockscout's is the figure that forced spacing on the run at all. A key does
+// not shorten it: an instance raises the limit only where it honours one, and
+// the public Sepolia instance evidently does not, so a run that shortened its
+// wait on seeing a key would fail rather than finish sooner.
+const BLOCKSCOUT_DELAY_MS = 20_000;
+
+// Etherscan's free tier allows several calls a second and Sourcify is
+// generous; paying Blockscout's figure for them was most of a run's waiting.
+const DEFAULT_SUBMIT_DELAY_MS = 1_000;
+
+// Blockscout's API is Etherscan-compatible, so its key travels in the flag
+// forge names for Etherscan. Limits vary by instance: the public Sepolia one
+// refused keyless submissions after the first couple, while the Flare
+// instances have taken keyless runs - so a keyless run says so and proceeds.
 function blockscout(url: string): Explorer {
-  return { label: `blockscout (${new URL(url).host})`, args: ["--verifier", "blockscout", "--verifier-url", url] };
+  const args = ["--verifier", "blockscout", "--verifier-url", url];
+  const key = process.env["BLOCKSCOUT_API_KEY"];
+  if (key) {
+    args.push("--etherscan-api-key", key);
+  } else {
+    console.log(`  (no BLOCKSCOUT_API_KEY - keyless submissions may be rate-limited on some instances)`);
+  }
+  return { label: `blockscout (${new URL(url).host})`, args, delayMs: BLOCKSCOUT_DELAY_MS };
 }
 
 // Chain-agnostic, keyless, and owned by no explorer, so the record outlives
-// any one of them losing or rebuilding its index. Named explicitly rather than
-// relied on: forge reaches Sourcify by itself only when no --verifier is
-// passed, which is just the Etherscan-keyed path below - so every
-// --verifier blockscout chain would otherwise have no independent record at
-// all. Only for chains Sourcify lists; submitting to one it does not support
-// would fail the run for nothing.
+// any one of them losing or rebuilding its index. Named explicitly on every
+// chain rather than relied on: forge reaches Sourcify by itself only when no
+// verifier and no Etherscan key are given, which is neither path here.
+// Only for chains Sourcify lists; submitting to one it does not support would
+// fail the run for nothing.
 function sourcify(): Explorer {
-  return { label: "sourcify", args: ["--verifier", "sourcify"] };
+  return { label: "sourcify", args: ["--verifier", "sourcify"], delayMs: DEFAULT_SUBMIT_DELAY_MS };
 }
 
 // One Etherscan V2 key covers every chain they support, so the same variable
 // serves Sepolia and Base Sepolia alike. Absent, that explorer is skipped
 // with a note rather than failing the run.
 function etherscan(chain: string): Explorer | undefined {
-  const key = process.env.ETHERSCAN_API_KEY;
+  const key = process.env["ETHERSCAN_API_KEY"];
   if (!key) {
     console.log(`  (no ETHERSCAN_API_KEY - skipping Etherscan for ${chain})`);
     return undefined;
   }
-  return { label: "etherscan", args: ["--chain", chain, "--etherscan-api-key", key] };
+  return {
+    label: "etherscan",
+    args: ["--chain", chain, "--etherscan-api-key", key],
+    delayMs: DEFAULT_SUBMIT_DELAY_MS,
+  };
 }
 
 function explorersFor(name: string): (Explorer | undefined)[] {
@@ -60,10 +88,14 @@ function explorersFor(name: string): (Explorer | undefined)[] {
       return [blockscout("https://flare-explorer.flare.network/api/"), sourcify()];
     case "songbird":
       return [blockscout("https://songbird-explorer.flare.network/api/"), sourcify()];
+    // Sourcify is named here too. It has been reached on these chains without
+    // asking, because forge submits there when given no verifier - but that is
+    // a side effect of the Etherscan path's shape, and blanking the key
+    // fallback below is exactly the kind of change that would silently end it.
     case "sepolia":
-      return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia")];
+      return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia"), sourcify()];
     case "base-sepolia":
-      return [blockscout("https://base-sepolia.blockscout.com/api/"), etherscan("base-sepolia")];
+      return [blockscout("https://base-sepolia.blockscout.com/api/"), etherscan("base-sepolia"), sourcify()];
     default:
       return [];
   }
@@ -93,12 +125,18 @@ const CHAIN_IDS: Record<string, number> = {
 // Zero disables the wait, for a re-run of one already-verified contract or an
 // explorer that does not care.
 //
+// The operator's override, or undefined to let each explorer ask for what it
+// needs. It overrules every explorer rather than refining them: someone naming
+// a figure is overruling the judgement, not adjusting it.
+//
 // Validated rather than coerced, and before any work is done: `Number("20s")`
 // is NaN, and a NaN delay would silently skip every wait - removing the
-// protection while looking configured.
-const submitDelayMs = ((raw): number => {
-  if (raw === undefined) {
-    return 20_000;
+// protection while looking configured. Blank is the other coercion to refuse,
+// since `Number("")` is 0, which would read as "no wait" rather than as the
+// unset variable it almost certainly is.
+const submitDelayMs = ((raw): number | undefined => {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
   }
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0) {
@@ -223,9 +261,13 @@ for (const contract of contracts) {
   const argsFlag = constructorArgs(contract.address, contractName);
 
   for (const explorer of explorers) {
-    if (attempted > 0 && submitDelayMs > 0) {
-      console.log(`\nWaiting ${Math.round(submitDelayMs / 1000)}s before the next submission...`);
-      pause(submitDelayMs);
+    // The wait belongs to the explorer about to be submitted to, not to the
+    // run: limits are per host, so Blockscout's twenty seconds must not be
+    // charged to Sourcify. Naming it makes a long wait attributable.
+    const waitMs = submitDelayMs ?? explorer.delayMs;
+    if (attempted > 0 && waitMs > 0) {
+      console.log(`\nWaiting ${Math.round(waitMs / 1000)}s before submitting to ${explorer.label}...`);
+      pause(waitMs);
     }
     attempted += 1;
     const cmd = [
@@ -244,7 +286,17 @@ for (const contract of contracts) {
     try {
       // The nightly banner would repeat once per submission and bury the
       // result it precedes.
-      execSync(cmd, { stdio: "inherit", env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1" } });
+      //
+      // ETHERSCAN_API_KEY is blanked rather than left alone: forge falls back
+      // to it for ANY verifier's key flag - from the environment, or from the
+      // env file forge loads on its own, which is why deleting the variable is
+      // not enough - so a keyless Blockscout submission would carry the
+      // Etherscan key to Blockscout. Each explorer is handed its own key by
+      // argument above, and an explicit empty value is what stops the fallback.
+      execSync(cmd, {
+        stdio: "inherit",
+        env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1", ETHERSCAN_API_KEY: "" },
+      });
     } catch {
       console.log(`FAILED: ${contract.name} at ${contract.address} on ${explorer.label}`);
       failed.push(`${contract.name} (${contract.address}) on ${explorer.label}`);
