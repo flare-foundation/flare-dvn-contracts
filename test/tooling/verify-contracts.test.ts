@@ -1,0 +1,495 @@
+/**
+ * The explorer submission, run as an operator runs it: the real script in a scratch working
+ * directory, with `forge` replaced by a stub that records the time of every call, the whole
+ * argument vector, and the environment that mattered.
+ *
+ * What is pinned, and why each was worth pinning:
+ *   - no key reaches an explorer it does not belong to. forge falls back to ETHERSCAN_API_KEY for
+ *     any verifier's key flag, so before this was fixed every keyless Blockscout submission
+ *     carried the Etherscan key to Blockscout;
+ *   - the argument vector of every submission on every supported network, including which
+ *     verifiers each chain gets;
+ *   - the RPC URL arrives as one argument whatever characters it holds, which a shell string
+ *     could not promise;
+ *   - the spacing between submissions belongs to the explorer about to be submitted to, and the
+ *     override that replaces it is validated;
+ *   - a refused submission is reported and named, the rest of the batch still runs, and the exit
+ *     code carries the failure - a run that reported a clean verification while submissions had
+ *     failed would be the worst of the failures available to it.
+ */
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import { createServer, type Server } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// This package is ESM, so the CommonJS directory globals do not exist here.
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "../..");
+const SCRIPT = path.join(repoRoot, "deployment/scripts/verify-contracts.ts");
+// Node runs the TypeScript through tsx's import hook rather than the tsx CLI, which would launch a
+// second process: killing the launcher would leave that one alive to finish its wait and submit
+// again after the test ended. An absolute URL because a run's working directory is a scratch
+// directory with no node_modules to resolve a bare specifier against.
+const TSX_HOOK = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+const DVN = "0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583";
+const FEE_LIB = "0x183eD74cF750266aE48b7cA2921d29628C6f6fD4";
+const SOURCE = "contracts/dvn/implementation/FdcVerifierDVN.sol";
+const FEE_LIB_SOURCE = "contracts/dvn/implementation/FdcDVNFeeLib.sol";
+
+interface Call {
+  at: number;
+  argv: string[];
+  etherscanKeyInEnv: string | null;
+}
+
+/** The chain each network's RPC must answer, as the script knows them. */
+const CHAIN_IDS: Record<string, number> = {
+  coston2: 114,
+  coston: 16,
+  flare: 14,
+  songbird: 19,
+  sepolia: 11155111,
+  "base-sepolia": 84532,
+};
+
+/**
+ * A fake RPC answering `eth_chainId` and nothing else. The script asks before its first
+ * submission, so every case needs one - and a case can hand over the wrong chain to watch the run
+ * stop.
+ */
+async function startRpc(chainId: number): Promise<{ url: string; close: () => Promise<void> }> {
+  const server: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
+    req.on("end", () => {
+      const id = (JSON.parse(body || "{}") as { id?: number }).id ?? 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: `0x${chainId.toString(16)}` }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  // Unreferenced so a listening server cannot hold the event loop open after the cases finish: it
+  // still answers while they run, and a case that forgets to close one stalls nothing.
+  server.unref();
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("the fake RPC did not bind a port");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/**
+ * A working directory holding a two-contract record with their sources, and the forge stub. The
+ * stub is node rather than shell so it can stamp each call with a millisecond clock: the spacing
+ * cases compare submission times, which total runtime cannot distinguish from a wait in the wrong
+ * place.
+ */
+function scratch(network: string): { dir: string; log: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-contracts-"));
+  fs.mkdirSync(path.join(dir, "bin"));
+  fs.mkdirSync(path.join(dir, "deployment/deploys"), { recursive: true });
+  for (const source of [SOURCE, FEE_LIB_SOURCE]) {
+    fs.mkdirSync(path.dirname(path.join(dir, source)), { recursive: true });
+    fs.writeFileSync(path.join(dir, source), "");
+  }
+  fs.writeFileSync(
+    path.join(dir, `deployment/deploys/${network}.json`),
+    JSON.stringify([
+      { name: "FdcVerifierDVN", contractName: "FdcVerifierDVN.sol", address: DVN },
+      { name: "FdcDVNFeeLib", contractName: "FdcDVNFeeLib.sol", address: FEE_LIB },
+    ])
+  );
+  const log = path.join(dir, "forge.log");
+  fs.writeFileSync(
+    path.join(dir, "bin/forge"),
+    [
+      "#!/usr/bin/env node",
+      'const fs = require("node:fs");',
+      // The key forge would fall back to is recorded as the stub sees it, so a case can prove the
+      // runner blanked it: what reaches an explorer must come through the arguments alone.
+      `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({`,
+      "  at: Date.now(),",
+      "  argv: process.argv.slice(2),",
+      "  etherscanKeyInEnv: process.env.ETHERSCAN_API_KEY ?? null,",
+      '}) + "\\n");',
+      // A call carrying the argument named in FORGE_FAIL_WHEN exits non-zero, so a case can stage
+      // one explorer refusing while the rest answer.
+      "const failWhen = process.env.FORGE_FAIL_WHEN;",
+      "process.exit(failWhen && process.argv.includes(failWhen) ? 1 : 0);",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return { dir, log };
+}
+
+function calls(log: string): Call[] {
+  if (!fs.existsSync(log)) {
+    return [];
+  }
+  return fs
+    .readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Call);
+}
+
+function childEnvironment(dir: string, env: Record<string, string>): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env["PATH"] ?? ""}`,
+    ...env,
+  };
+  // A variable the case did not name must be absent, not inherited from whoever ran the suite:
+  // the whole point of several cases is what happens when a key is missing.
+  for (const name of ["ETHERSCAN_API_KEY", "BLOCKSCOUT_API_KEY", "VERIFY_SUBMIT_DELAY_MS", "FORGE_FAIL_WHEN"]) {
+    if (!(name in env)) {
+      delete childEnv[name];
+    }
+  }
+  return childEnv;
+}
+
+function spawnScript(dir: string, network: string, env: Record<string, string>, quiet = false): ChildProcess {
+  return spawn(process.execPath, ["--import", TSX_HOOK, SCRIPT, network], {
+    cwd: dir,
+    env: childEnvironment(dir, env),
+    stdio: quiet ? "ignore" : ["ignore", "pipe", "pipe"],
+  });
+}
+
+function run(
+  dir: string,
+  network: string,
+  env: Record<string, string>
+): Promise<{ status: number | null; output: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawnScript(dir, network, env);
+    let output = "";
+    child.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+    child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, output }));
+  });
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Starts a run, waits for its first submission, then watches for `windowMs` and kills the child,
+ * answering how many submissions landed in that window. Waiting out Blockscout's twenty seconds
+ * would make the suite unusable, and the announcement cannot be observed either: the wait blocks
+ * the child's event loop before the line reaches the pipe.
+ */
+async function submissionsWithin(
+  dir: string,
+  network: string,
+  env: Record<string, string>,
+  log: string,
+  windowMs: number
+): Promise<number> {
+  const child = spawnScript(dir, network, env, true);
+  const ended = new Promise<void>((resolve) => child.on("close", () => resolve()));
+  try {
+    const deadline = Date.now() + 30_000;
+    while (calls(log).length === 0) {
+      if (Date.now() > deadline || child.exitCode !== null) {
+        throw new Error("the run made no submission at all");
+      }
+      await sleep(25);
+    }
+    await sleep(windowMs);
+    return calls(log).length;
+  } finally {
+    child.kill("SIGKILL");
+    await ended;
+  }
+}
+
+/** The verifier each call named, in order; `default` when forge was given none. */
+function verifiers(log: string): string[] {
+  return calls(log).map((call) => {
+    const at = call.argv.indexOf("--verifier");
+    return at === -1 ? "default" : (call.argv[at + 1] ?? "default");
+  });
+}
+
+/** The value of a flag in one call's vector, or null when the flag is absent. */
+function flag(call: Call, name: string): string | null {
+  const at = call.argv.indexOf(name);
+  return at === -1 ? null : (call.argv[at + 1] ?? null);
+}
+
+void test("no key reaches an explorer it does not belong to", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  const { status } = await run(dir, "sepolia", {
+    SEPOLIA_RPC_URL: rpc.url,
+    ETHERSCAN_API_KEY: "etherscan-key",
+    BLOCKSCOUT_API_KEY: "blockscout-key",
+    VERIFY_SUBMIT_DELAY_MS: "0",
+  });
+  assert.equal(status, 0);
+
+  const recorded = calls(log);
+  assert.equal(recorded.length, 6, "two contracts on three verifiers");
+
+  for (const call of recorded) {
+    // The regression this suite exists for: forge must not be able to fall back to the variable.
+    assert.equal(call.etherscanKeyInEnv, "", "ETHERSCAN_API_KEY must be blank in forge's environment");
+  }
+  for (const call of recorded) {
+    const verifier = flag(call, "--verifier") ?? "default";
+    const key = flag(call, "--etherscan-api-key");
+    if (verifier === "blockscout") {
+      assert.equal(key, "blockscout-key");
+    } else if (verifier === "sourcify") {
+      assert.equal(key, null, "Sourcify takes no key");
+    } else {
+      assert.equal(key, "etherscan-key");
+    }
+  }
+});
+
+void test("a keyless Blockscout submission carries no key flag at all", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  const { status, output } = await run(dir, "coston2", {
+    COSTON2_RPC_URL: rpc.url,
+    VERIFY_SUBMIT_DELAY_MS: "0",
+  });
+  assert.equal(status, 0);
+  assert.match(output, /no BLOCKSCOUT_API_KEY/);
+  for (const call of calls(log)) {
+    assert.equal(flag(call, "--etherscan-api-key"), null);
+    assert.equal(call.etherscanKeyInEnv, "");
+  }
+});
+
+void test("without an Etherscan key that explorer is skipped, the others still submit", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  const { status, output } = await run(dir, "sepolia", {
+    SEPOLIA_RPC_URL: rpc.url,
+    VERIFY_SUBMIT_DELAY_MS: "0",
+  });
+  assert.equal(status, 0);
+  assert.match(output, /no ETHERSCAN_API_KEY - skipping Etherscan/);
+  assert.deepEqual(verifiers(log), ["blockscout", "sourcify", "blockscout", "sourcify"]);
+});
+
+void test("each chain gets the verifiers it has", async () => {
+  const expected: Record<string, string[]> = {
+    coston2: ["blockscout", "sourcify"],
+    flare: ["blockscout", "sourcify"],
+    songbird: ["blockscout", "sourcify"],
+    // Sourcify does not list chain 16, so Coston's source lives in one database.
+    coston: ["blockscout"],
+    sepolia: ["blockscout", "default", "sourcify"],
+    "base-sepolia": ["blockscout", "default", "sourcify"],
+  };
+  for (const [network, want] of Object.entries(expected)) {
+    const { dir, log } = scratch(network);
+    const rpc = await startRpc(CHAIN_IDS[network]!);
+    const rpcVar = `${network.toUpperCase().replace(/-/g, "_")}_RPC_URL`;
+    const { status } = await run(dir, network, {
+      [rpcVar]: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.equal(status, 0, network);
+    // Two contracts, so the per-contract sequence repeats.
+    assert.deepEqual(verifiers(log), [...want, ...want], network);
+  }
+});
+
+void test("the RPC URL arrives as one argument whatever it holds", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  // A shell string would split on the ampersand and run the rest as its own command.
+  const hostile = `${rpc.url}/?a=1&b=2;touch%20pwned`;
+  try {
+    const { status } = await run(dir, "coston2", {
+      COSTON2_RPC_URL: hostile,
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.equal(status, 0);
+    for (const call of calls(log)) {
+      assert.equal(flag(call, "--rpc-url"), hostile);
+    }
+    assert.ok(!fs.existsSync(path.join(dir, "pwned")), "nothing in the URL may run");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("an RPC answering another chain stops the run before any submission", async () => {
+  const { dir, log } = scratch("coston2");
+  // Sepolia's id where Coston2's belongs: naming the variable after the network cannot stop this.
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    const { status, output } = await run(dir, "coston2", {
+      COSTON2_RPC_URL: rpc.url,
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.notEqual(status, 0);
+    assert.match(output, /answers chain 11155111, but coston2 is chain 114/);
+    assert.equal(calls(log).length, 0, "nothing may be submitted against the wrong chain");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the wait belongs to the explorer about to be submitted to", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  // Per contract the order is blockscout, etherscan, sourcify. Only the first carries a long
+  // wait, so one contract's three submissions land close together and the next contract's first
+  // is held back. Seeing exactly three proves both halves: Blockscout's figure is applied, and it
+  // is not charged to the other two.
+  const landed = await submissionsWithin(
+    dir,
+    "sepolia",
+    {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+    },
+    log,
+    4_000
+  );
+  assert.equal(landed, 3);
+});
+
+void test("the override replaces every explorer's figure", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  const landed = await submissionsWithin(
+    dir,
+    "sepolia",
+    {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    },
+    log,
+    1_500
+  );
+  assert.equal(landed, 6, "with the wait disabled every submission lands at once");
+});
+
+void test("an unusable override is refused before anything is submitted", async () => {
+  for (const value of ["20s", "-5"]) {
+    const { dir, log } = scratch("coston2");
+    const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+    const { status, output } = await run(dir, "coston2", {
+      COSTON2_RPC_URL: rpc.url,
+      VERIFY_SUBMIT_DELAY_MS: value,
+    });
+    assert.notEqual(status, 0, value);
+    assert.match(output, /VERIFY_SUBMIT_DELAY_MS must be a non-negative number/);
+    assert.equal(calls(log).length, 0, "nothing may be submitted before the configuration is refused");
+  }
+});
+
+void test("a blank override reads as unset rather than as no wait", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  const landed = await submissionsWithin(
+    dir,
+    "sepolia",
+    {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "  ",
+    },
+    log,
+    4_000
+  );
+  assert.equal(landed, 3, "blank must leave each explorer's own figure in place");
+});
+
+void test("a refused submission is reported, the others still run, and the exit code says so", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Sourcify refuses; the two explorers either side of it must be unaffected.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      FORGE_FAIL_WHEN: "sourcify",
+    });
+
+    // A batch that stopped at the first refusal would leave the rest unattempted, and a run that
+    // swallowed the code would report a clean verification while two submissions had failed.
+    assert.equal(calls(log).length, 6, "every submission is attempted regardless");
+    assert.notEqual(status, 0, "the exit code must carry the failure");
+    assert.match(output, /2 of 6 submission\(s\) failed/);
+    assert.doesNotMatch(output, /All 6 submission\(s\) succeeded/);
+    // Named individually, so an operator knows which explorer to re-run rather than the whole set.
+    assert.match(output, new RegExp(`${DVN}\\) on sourcify`));
+    assert.match(output, new RegExp(`${FEE_LIB}\\) on sourcify`));
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the wait still falls between submissions when one is refused", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Blockscout refuses this time. Its wait precedes the attempt, so a refusal must not let the
+    // next contract's Blockscout submission follow immediately - which is exactly what would
+    // happen if the spacing had been hung off a successful call.
+    const landed = await submissionsWithin(
+      dir,
+      "sepolia",
+      {
+        SEPOLIA_RPC_URL: rpc.url,
+        ETHERSCAN_API_KEY: "etherscan-key",
+        FORGE_FAIL_WHEN: "blockscout",
+      },
+      log,
+      4_000
+    );
+    assert.equal(landed, 3, "one contract's three, then the wait, refusal or not");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a recorded contract with no source in this repo is skipped, not failed", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // A record may name something this repo does not build - a dependency deployed alongside.
+    fs.writeFileSync(
+      path.join(dir, "deployment/deploys/coston2.json"),
+      JSON.stringify([
+        { name: "FdcVerifierDVN", contractName: "FdcVerifierDVN.sol", address: DVN },
+        { name: "SomeoneElses", contractName: "SomeoneElses.sol", address: FEE_LIB },
+      ])
+    );
+    const { status, output } = await run(dir, "coston2", {
+      COSTON2_RPC_URL: rpc.url,
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.equal(status, 0, "an absent source is not a failure");
+    assert.match(output, /Skipping .*no source in this repo/);
+    // Only the contract that has source is submitted, on both of Coston2's verifiers.
+    assert.equal(calls(log).length, 2);
+    for (const call of calls(log)) {
+      assert.ok(call.argv.includes(DVN), "the skipped address must not be submitted");
+    }
+  } finally {
+    await rpc.close();
+  }
+});

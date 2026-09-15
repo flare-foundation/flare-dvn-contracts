@@ -47,6 +47,11 @@ holds the classification — every spelling forge accepts, and short clusters
 parsed as forge parses them, so `-lv` is treated exactly like `--ledger` —
 and `check-wrapper-flags.sh` exercises it directly.
 
+Both this and the explorer submission have tests outside Solidity, which
+`forge test` cannot reach — `test/tooling/verify-contracts.test.ts` runs the
+real submission script against a `forge` stub that records the arguments and
+environment of every call. `pnpm test:tooling` runs them, as CI does.
+
 ## What one run does
 
 Reads `deployment/chain-config/<network>.json`, then deploys the fee lib
