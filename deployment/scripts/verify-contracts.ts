@@ -191,9 +191,12 @@ if (answeredChainId !== chainId) {
 // Returns no flag when the contract takes no arguments or the record is
 // absent, in which case forge is left to decide.
 function constructorArgs(address: string, contractName: string): string[] {
-  const broadcastPath = `broadcast/DeployDvnStack.s.sol/${chainId}/run-latest.json`;
-  if (!fs.existsSync(broadcastPath)) {
-    console.log(`  (no broadcast record at ${broadcastPath} - letting forge guess)`);
+  // Every script's record for this chain, not one script's: a contract may have
+  // been deployed by any of them, and a record that does not name it is simply
+  // the wrong one to look in.
+  const records = globSync(`broadcast/*/${chainId}/run-latest.json`);
+  if (records.length === 0) {
+    console.log(`  (no broadcast record for chain ${chainId} - letting forge guess)`);
     return ["--guess-constructor-args"];
   }
   const artifactPath = `artifacts/${contractName}.sol/${contractName}.json`;
@@ -202,30 +205,56 @@ function constructorArgs(address: string, contractName: string): string[] {
   };
   const creationCode = artifact.bytecode.object.toLowerCase();
 
-  const broadcast = JSON.parse(fs.readFileSync(broadcastPath, "utf8")) as {
-    transactions: { additionalContracts?: { address?: string; initCode?: string }[] }[];
-  };
-  for (const tx of broadcast.transactions) {
-    for (const created of tx.additionalContracts ?? []) {
-      if (created.address?.toLowerCase() !== address.toLowerCase() || !created.initCode) {
-        continue;
+  interface Created {
+    address?: string | undefined;
+    initCode?: string | undefined;
+  }
+  interface BroadcastTx {
+    transactionType?: string;
+    contractAddress?: string;
+    transaction?: { input?: string; data?: string };
+    additionalContracts?: Created[];
+  }
+
+  for (const record of records) {
+    const broadcast = JSON.parse(fs.readFileSync(record, "utf8")) as { transactions: BroadcastTx[] };
+    for (const tx of broadcast.transactions) {
+      // Two shapes, both of which occur in one run: a contract the script
+      // deployed itself is the transaction's own CREATE, while one deployed by
+      // another contract - anything through the CREATE3 factory - is listed
+      // under additionalContracts. Only a CREATE carries initcode in `input`;
+      // a CALL sets contractAddress too, and its input is calldata.
+      const candidates: Created[] = [
+        ...(tx.transactionType === "CREATE"
+          ? [{ address: tx.contractAddress, initCode: tx.transaction?.input ?? tx.transaction?.data }]
+          : []),
+        ...(tx.additionalContracts ?? []),
+      ];
+      for (const created of candidates) {
+        if (created.address?.toLowerCase() !== address.toLowerCase() || !created.initCode) {
+          continue;
+        }
+        const initCode = created.initCode.toLowerCase();
+        if (!initCode.startsWith(creationCode)) {
+          throw new Error(
+            `${contractName} at ${address}: broadcast initcode does not start with the compiled ` +
+              `creation code - rebuild, or the record is from a different build`
+          );
+        }
+        const encoded = initCode.slice(creationCode.length);
+        if (encoded.length === 0) {
+          return [];
+        }
+        console.log(`  constructor args from ${record}: ${encoded.length / 2} bytes`);
+        return ["--constructor-args", `0x${encoded}`];
       }
-      const initCode = created.initCode.toLowerCase();
-      if (!initCode.startsWith(creationCode)) {
-        throw new Error(
-          `${contractName} at ${address}: broadcast initcode does not start with the compiled ` +
-            `creation code - rebuild, or the record is from a different build`
-        );
-      }
-      const encoded = initCode.slice(creationCode.length);
-      if (encoded.length === 0) {
-        return [];
-      }
-      console.log(`  constructor args from broadcast: ${encoded.length / 2} bytes`);
-      return ["--constructor-args", `0x${encoded}`];
     }
   }
-  return [];
+  // Named in the record but in no broadcast we hold: guessing is a better
+  // answer than submitting no arguments, which silently fails for anything
+  // whose constructor takes some.
+  console.log(`  (${address} is in no broadcast record for chain ${chainId} - letting forge guess)`);
+  return ["--guess-constructor-args"];
 }
 
 const recordPath = `deployment/deploys/${network}.json`;
