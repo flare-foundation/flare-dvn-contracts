@@ -47,6 +47,12 @@ holds the classification — every spelling forge accepts, and short clusters
 parsed as forge parses them, so `-lv` is treated exactly like `--ledger` —
 and `check-wrapper-flags.sh` exercises it directly.
 
+The mock OFT used for end-to-end runs has its own wrapper, `pnpm deploy_myoft
+<network> <owner>`, which shares this signer handling and the address recorder
+but none of the DVN's checks — it deploys nothing the DVN depends on. The owner
+argument is required because that account, and only it, can later call
+`setPeer` on the token and `setConfig` for it on the endpoint.
+
 Both this and the explorer submission have tests outside Solidity, which
 `forge test` cannot reach — `test/tooling/verify-contracts.test.ts` runs the
 real submission script against a `forge` stub that records the arguments and

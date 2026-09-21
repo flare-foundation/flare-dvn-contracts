@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Properties of deploy-dvn.sh that no Foundry test can reach, because they live
-# in the wrapper rather than in the script it runs. Each is one deletion away
-# from disappearing silently, and each is load-bearing for the documented
-# recovery runbook or for deploying from the account the caller named.
+# Properties of the deploy wrappers that no Foundry test can reach, because
+# they live in the wrapper rather than in the script it runs. Each is one
+# deletion away from disappearing silently, and each is load-bearing for the
+# documented recovery runbook or for deploying from the account the caller
+# named.
 
 WRAPPER="deployment/scripts/deploy-dvn.sh"
+MOCK_WRAPPER="deployment/scripts/deploy-myoft.sh"
 failed=0
 
-check() { # description, grep pattern
-  if grep -qE "$2" "$WRAPPER"; then
+check() { # description, grep pattern, [file]
+  if grep -qE "$2" "${3:-$WRAPPER}"; then
     echo "ok    $1"
   else
     echo "FAIL  $1" >&2
@@ -34,6 +36,15 @@ check "the --resume rejection exits nonzero" 'exit 2'
 # The wrapper must actually consult the classifier, or the cases below prove
 # nothing about a real run.
 check "deploy-dvn.sh runs the signer preflight" '^signer_preflight '
+
+# The mock's wrapper is a second front door to a deploy, with no
+# canonical-deployer check behind it to catch a wrong signer after the fact -
+# so the same classification has to run, and --resume has to be refused for the
+# same reason: it logs nothing, and the recorder would re-read the last run's
+# output and record that instead.
+check "deploy-myoft.sh runs the signer preflight" '^signer_preflight ' "$MOCK_WRAPPER"
+# shellcheck disable=SC2016
+check "deploy-myoft.sh rejects --resume" '"\$arg"[[:space:]]*==[[:space:]]*--resume\*' "$MOCK_WRAPPER"
 
 # ── Signer classification, executed rather than grepped ─────────────────────
 #
@@ -151,7 +162,7 @@ case_is "-Dnotes alone is not a signer" "0:0" -- -Dnotes
 
 if [[ $failed -ne 0 ]]; then
   echo "" >&2
-  echo "$WRAPPER lost a guarantee the deploy runbook depends on." >&2
+  echo "A deploy wrapper lost a guarantee the runbook depends on." >&2
   echo "Restore it, or update this check together with the runbook in AGENTS.md." >&2
   exit 1
 fi
