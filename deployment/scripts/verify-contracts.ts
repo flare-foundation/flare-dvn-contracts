@@ -190,19 +190,51 @@ if (answeredChainId !== chainId) {
 // no padding to trim, unlike reading them out of the factory's calldata.
 // Returns no flag when the contract takes no arguments or the record is
 // absent, in which case forge is left to decide.
+interface Artifact {
+  abi: { type?: string; inputs?: unknown[] }[];
+  bytecode: { object: string };
+}
+
+/** The compiled artifact, or undefined when this contract has not been built here. */
+function artifactFor(contractName: string): Artifact | undefined {
+  const path = `artifacts/${contractName}.sol/${contractName}.json`;
+  return fs.existsSync(path) ? (JSON.parse(fs.readFileSync(path, "utf8")) as Artifact) : undefined;
+}
+
+/**
+ * The arguments to verify with, recovered from a forge broadcast: a deployment's
+ * initcode is the compiled creation code followed by its encoded arguments.
+ *
+ * Only confirmed deployments count. A record also holds transactions that were
+ * never mined - an interrupted run leaves them - and a later run can reuse that
+ * nonce for a different contract at the same address, so an unconfirmed entry
+ * can carry arguments that were never real.
+ */
 function constructorArgs(address: string, contractName: string): string[] {
+  const guess = ["--guess-constructor-args"];
+
+  // Without a local build there is nothing to measure the initcode against, and
+  // forge compiles for itself when it verifies, so a missing artifact is a
+  // reason to let it guess rather than to stop.
+  const artifact = artifactFor(contractName);
+  if (artifact === undefined) {
+    console.log(`  (no local artifact for ${contractName} - letting forge guess)`);
+    return guess;
+  }
+  // No arguments to find, so nothing can be got wrong by looking: neither a
+  // record lookup nor a guess is worth the request.
+  const constructorAbi = artifact.abi.find((entry) => entry.type === "constructor");
+  if ((constructorAbi?.inputs?.length ?? 0) === 0) {
+    return [];
+  }
+
   // Every script's record for this chain, not one script's: a contract may have
-  // been deployed by any of them, and a record that does not name it is simply
-  // the wrong one to look in.
+  // been deployed by any of them.
   const records = globSync(`broadcast/*/${chainId}/run-latest.json`);
   if (records.length === 0) {
     console.log(`  (no broadcast record for chain ${chainId} - letting forge guess)`);
-    return ["--guess-constructor-args"];
+    return guess;
   }
-  const artifactPath = `artifacts/${contractName}.sol/${contractName}.json`;
-  const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8")) as {
-    bytecode: { object: string };
-  };
   const creationCode = artifact.bytecode.object.toLowerCase();
 
   interface Created {
@@ -210,23 +242,45 @@ function constructorArgs(address: string, contractName: string): string[] {
     initCode?: string | undefined;
   }
   interface BroadcastTx {
+    hash?: string;
     transactionType?: string;
     contractAddress?: string;
     transaction?: { input?: string; data?: string };
     additionalContracts?: Created[];
   }
+  interface Broadcast {
+    chain?: number;
+    transactions: BroadcastTx[];
+    receipts?: { transactionHash?: string; status?: string }[];
+  }
+
+  const found = new Set<string>();
+  let sawAddressUnmatched = false;
 
   for (const record of records) {
-    const broadcast = JSON.parse(fs.readFileSync(record, "utf8")) as { transactions: BroadcastTx[] };
+    const broadcast = JSON.parse(fs.readFileSync(record, "utf8")) as Broadcast;
+    if (broadcast.chain !== undefined && broadcast.chain !== chainId) {
+      continue; // a record filed under the wrong chain is not evidence about this one
+    }
+    const mined = new Set(
+      (broadcast.receipts ?? [])
+        .filter((receipt) => receipt.status === "0x1")
+        .map((receipt) => (receipt.transactionHash ?? "").toLowerCase())
+    );
     for (const tx of broadcast.transactions) {
-      // Two shapes, both of which occur in one run: a contract the script
-      // deployed itself is the transaction's own CREATE, while one deployed by
-      // another contract - anything through the CREATE3 factory - is listed
-      // under additionalContracts. Only a CREATE carries initcode in `input`;
-      // a CALL sets contractAddress too, and its input is calldata.
+      if (!tx.hash || !mined.has(tx.hash.toLowerCase())) {
+        continue; // never mined, or reverted
+      }
+      // A contract the script deployed itself is the transaction's own CREATE
+      // or CREATE2; one deployed by another contract - anything through the
+      // CREATE3 factory - is listed under additionalContracts. A CREATE2's
+      // input carries the 32-byte salt first. A CALL sets contractAddress too,
+      // and its input is calldata, so it is not a deployment at all.
+      const own = tx.transaction?.input ?? tx.transaction?.data;
       const candidates: Created[] = [
-        ...(tx.transactionType === "CREATE"
-          ? [{ address: tx.contractAddress, initCode: tx.transaction?.input ?? tx.transaction?.data }]
+        ...(tx.transactionType === "CREATE" ? [{ address: tx.contractAddress, initCode: own }] : []),
+        ...(tx.transactionType === "CREATE2" && own
+          ? [{ address: tx.contractAddress, initCode: `0x${own.replace(/^0x/, "").slice(64)}` }]
           : []),
         ...(tx.additionalContracts ?? []),
       ];
@@ -236,25 +290,33 @@ function constructorArgs(address: string, contractName: string): string[] {
         }
         const initCode = created.initCode.toLowerCase();
         if (!initCode.startsWith(creationCode)) {
-          throw new Error(
-            `${contractName} at ${address}: broadcast initcode does not start with the compiled ` +
-              `creation code - rebuild, or the record is from a different build`
-          );
+          // The build moved since this was deployed - a source, settings or
+          // remapping change is enough, since the metadata hash ends the
+          // creation code. Not fatal and not this contract's arguments, so
+          // note it and keep looking rather than abort the whole batch.
+          sawAddressUnmatched = true;
+          continue;
         }
-        const encoded = initCode.slice(creationCode.length);
-        if (encoded.length === 0) {
-          return [];
-        }
-        console.log(`  constructor args from ${record}: ${encoded.length / 2} bytes`);
-        return ["--constructor-args", `0x${encoded}`];
+        found.add(initCode.slice(creationCode.length));
       }
     }
   }
-  // Named in the record but in no broadcast we hold: guessing is a better
-  // answer than submitting no arguments, which silently fails for anything
-  // whose constructor takes some.
-  console.log(`  (${address} is in no broadcast record for chain ${chainId} - letting forge guess)`);
-  return ["--guess-constructor-args"];
+
+  if (found.size === 1) {
+    const [encoded] = [...found];
+    console.log(`  constructor args from broadcast: ${(encoded?.length ?? 0) / 2} bytes`);
+    return encoded ? ["--constructor-args", `0x${encoded}`] : [];
+  }
+  if (found.size > 1) {
+    console.log(`  (${address} has ${found.size} different recorded deployments - letting forge guess)`);
+    return guess;
+  }
+  console.log(
+    sawAddressUnmatched
+      ? `  (${address} was deployed from a different build than the current artifacts - letting forge guess)`
+      : `  (${address} is in no broadcast record for chain ${chainId} - letting forge guess)`
+  );
+  return guess;
 }
 
 const recordPath = `deployment/deploys/${network}.json`;

@@ -493,3 +493,158 @@ void test("a recorded contract with no source in this repo is skipped, not faile
     await rpc.close();
   }
 });
+
+// ── Constructor arguments ──────────────────────────────────────────────────
+//
+// Recovering them means finding a contract's initcode in a forge broadcast and
+// stripping the compiled creation code off the front. Every case below is a way
+// that can go wrong, and each was a real defect before it was a test.
+
+const CREATION = "0x60806040";
+const ARGS = "00".repeat(32);
+
+/** An artifact with the given creation code and constructor arity. */
+function writeArtifact(dir: string, contractName: string, creation: string, inputs: number): void {
+  const at = path.join(dir, `artifacts/${contractName}.sol`);
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(
+    path.join(at, `${contractName}.json`),
+    JSON.stringify({
+      abi: [{ type: "constructor", inputs: Array.from({ length: inputs }, () => ({ type: "address" })) }],
+      bytecode: { object: creation },
+    })
+  );
+}
+
+/** A broadcast record under a named script, with the transactions given. */
+function writeBroadcast(dir: string, script: string, chainId: number, transactions: unknown[]): void {
+  const at = path.join(dir, `broadcast/${script}/${chainId}`);
+  fs.mkdirSync(at, { recursive: true });
+  const receipts = (transactions as { hash?: string; mined?: boolean }[])
+    .filter((tx) => tx.hash !== undefined && tx.mined !== false)
+    .map((tx) => ({ transactionHash: tx.hash, status: "0x1" }));
+  fs.writeFileSync(path.join(at, "run-latest.json"), JSON.stringify({ chain: chainId, transactions, receipts }));
+}
+
+const created = (hash: string, type: string, address: string, input: string, mined = true) => ({
+  hash,
+  mined,
+  transactionType: type,
+  contractAddress: address,
+  transaction: { input },
+});
+
+/** The arguments the runner handed forge for one contract, from the stub's log. */
+function argsFor(log: string, contractName: string): string {
+  const call = calls(log).find((c) => c.argv.some((a) => a.endsWith(`:${contractName}`)));
+  if (call === undefined) {
+    return "not submitted";
+  }
+  const at = call.argv.indexOf("--constructor-args");
+  if (at !== -1) {
+    return call.argv[at + 1] ?? "";
+  }
+  return call.argv.includes("--guess-constructor-args") ? "guess" : "none";
+}
+
+void test("a constructor taking nothing is submitted with no arguments and no guess", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // No inputs in the ABI, so there is nothing to look up and nothing to guess.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 0);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "none");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("arguments come from a direct CREATE in any script's record", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // A record from a differently named script: the lookup must not be tied to one.
+    writeBroadcast(dir, "SomeOtherScript.s.sol", 114, [created("0xaa", "CREATE", DVN, CREATION + ARGS)]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a CREATE2's salt is not mistaken for its arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // forge puts the 32-byte salt in front of the initcode for a CREATE2.
+    const salt = "11".repeat(32);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      created("0xbb", "CREATE2", DVN, `0x${salt}${CREATION.slice(2)}${ARGS}`),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a transaction that was never mined supplies no arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // An interrupted run leaves this behind; a later run can put a different
+    // contract at the same address, so its arguments were never real.
+    const wrong = "ff".repeat(32);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xcc", "CREATE", DVN, CREATION + wrong, false)]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a build that has moved since the deployment guesses rather than aborting", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // The recorded initcode was built from different settings - a remapping
+    // change is enough, since the metadata hash ends the creation code. Both
+    // contracts must still be submitted.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeArtifact(dir, "FdcDVNFeeLib", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xdd", "CREATE", DVN, `0xdeadbeef${ARGS}`)]);
+    const { status, output } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0, "a moved build must not abort the batch");
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+    assert.match(output, /deployed from a different build than the current artifacts/);
+    assert.equal(calls(log).length, 4, "both contracts still reach both verifiers");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("two different recorded deployments of one address are not chosen between", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xee", "CREATE", DVN, CREATION + ARGS)]);
+    writeBroadcast(dir, "Redeploy.s.sol", 114, [created("0xef", "CREATE", DVN, CREATION + "22".repeat(32))]);
+    const { status, output } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess", "ambiguity must not be resolved by record order");
+    // The reason is the diagnosis: an operator reading this needs to know the
+    // records disagree, not that none was found.
+    assert.match(output, /2 different recorded deployments/);
+  } finally {
+    await rpc.close();
+  }
+});
