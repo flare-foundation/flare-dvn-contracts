@@ -103,9 +103,6 @@ contract DeployMyOFT is Script {
         if (chainId == 11155111) {
             return "sepolia";
         }
-        if (chainId == 84532) {
-            return "base-sepolia";
-        }
         if (chainId == 31337) {
             return "local";
         }

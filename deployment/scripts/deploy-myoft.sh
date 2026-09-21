@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Usage: deployment/scripts/deploy-myoft.sh <network> <owner> [forge args...]
-# Networks: coston2 | sepolia | base-sepolia | local
+# Networks: coston2 | sepolia | local
 #
 # Examples:
 #   deployment/scripts/deploy-myoft.sh coston2 0xOwner --gcp --sender 0xDeployer

@@ -23,7 +23,6 @@ const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076c
 const CHAIN_IDS: Record<string, number> = {
   coston2: 114,
   sepolia: 11155111,
-  "base-sepolia": 84532,
   local: 31337,
 };
 
@@ -264,8 +263,7 @@ async function main(): Promise<void> {
   // deployer keeps it at an address the config never states, so only
   // nonzero is checkable. keepDeployerAsOwner does not imply that: the two
   // deployed configs, coston2 and sepolia, name the deployer explicitly and
-  // are checked like any other named owner. base-sepolia is tracked with a
-  // zero owner and no flag, so it does not deploy at all.
+  // are checked like any other named owner.
   for (const [name, address] of [
     ["DVN", dvn],
     ["fee lib", feeLib],

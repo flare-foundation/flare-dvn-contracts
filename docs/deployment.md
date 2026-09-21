@@ -5,7 +5,7 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | local
 ```
 
 Arguments after `<network>` pass through to `forge script`, so a keystore
@@ -104,20 +104,20 @@ warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). `base-sepolia` has none, so it ships `"sendLibs": []` and is
-receive-only: no DVN could verify a packet that left it. Should FDC gain a
-source for it, re-enabling the send side takes **both** halves — restore
-its `sendLibs` entry *and* add `srcEid: 40245` sources carrying the new
-`fdcSourceId` to every chain meant to receive from it. Allowlisting a send
-library on its own would sell jobs for a route nothing can verify.
+(Coston2). A chain FDC cannot attest ships `"sendLibs": []` and is
+receive-only: no DVN could verify a packet that left it. Every chain tracked
+today is a source, so nothing is in that shape at the moment — but it is the
+shape a new chain arrives in, before FDC covers it. Enabling the send side
+later takes **both** halves — give it a `sendLibs` entry *and* add `srcEid`
+sources carrying its new `fdcSourceId` to every chain meant to receive from
+it. Allowlisting a send library on its own would sell jobs for a route
+nothing can verify.
 
 ## Current readiness
 
 `coston2` and `sepolia` are deployed and their configs describe what is
-running. `base-sepolia` and `local` are not:
+running. `local` is not:
 
-- `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
-  so it stops at the governance gate.
 - Both meshes have their canonical account. The mainnet mesh's
   `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
   they deploy at the rehearsal-salt address and claim nothing

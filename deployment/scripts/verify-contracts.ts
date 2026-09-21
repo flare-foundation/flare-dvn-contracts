@@ -59,9 +59,9 @@ function sourcify(): Explorer {
   return { label: "sourcify", args: ["--verifier", "sourcify"], delayMs: DEFAULT_SUBMIT_DELAY_MS };
 }
 
-// One Etherscan V2 key covers every chain they support, so the same variable
-// serves Sepolia and Base Sepolia alike. Absent, that explorer is skipped
-// with a note rather than failing the run.
+// One Etherscan V2 key covers every chain they support, so one variable serves
+// every Etherscan chain. Absent, that explorer is skipped with a note rather
+// than failing the run.
 function etherscan(chain: string): Explorer | undefined {
   const key = process.env["ETHERSCAN_API_KEY"];
   if (!key) {
@@ -95,8 +95,6 @@ function explorersFor(name: string): (Explorer | undefined)[] {
     // fallback below is exactly the kind of change that would silently end it.
     case "sepolia":
       return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia"), sourcify()];
-    case "base-sepolia":
-      return [blockscout("https://base-sepolia.blockscout.com/api/"), etherscan("base-sepolia"), sourcify()];
     default:
       return [];
   }
@@ -116,7 +114,6 @@ const CHAIN_IDS: Record<string, number> = {
   flare: 14,
   songbird: 19,
   sepolia: 11155111,
-  "base-sepolia": 84532,
 };
 
 // Public Blockscout instances rate-limit hard: eight submissions back to back

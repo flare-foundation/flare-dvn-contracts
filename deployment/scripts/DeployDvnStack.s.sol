@@ -757,8 +757,6 @@ contract DeployDvnStack is Script {
             return "coston2";
         } else if (chainId == 11155111) {
             return "sepolia";
-        } else if (chainId == 84532) {
-            return "base-sepolia";
         } else if (chainId == 31337) {
             return "local";
         }

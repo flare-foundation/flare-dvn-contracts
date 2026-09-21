@@ -55,7 +55,6 @@ const CHAIN_IDS: Record<string, number> = {
   flare: 14,
   songbird: 19,
   sepolia: 11155111,
-  "base-sepolia": 84532,
 };
 
 /**
@@ -294,7 +293,6 @@ void test("each chain gets the verifiers it has", async () => {
     // Sourcify does not list chain 16, so Coston's source lives in one database.
     coston: ["blockscout"],
     sepolia: ["blockscout", "default", "sourcify"],
-    "base-sepolia": ["blockscout", "default", "sourcify"],
   };
   for (const [network, want] of Object.entries(expected)) {
     const { dir, log } = scratch(network);
