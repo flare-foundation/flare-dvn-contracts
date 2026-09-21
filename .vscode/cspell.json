@@ -17,6 +17,7 @@
   ],
   "words": [
     "allowlist",
+    "apikey",
     "Blockscout",
     "calldata",
     "Cancun",
@@ -52,6 +53,7 @@
     "Foundryup",
     "Ftso",
     "gasleft",
+    "getsourcecode",
     "gwei",
     "IEVM",
     "Immunefi",
@@ -82,6 +84,7 @@
     "nilifying",
     "nonce",
     "nonces",
+    "NOTOK",
     "OApp",
     "OFT",
     "OpenZeppelin",

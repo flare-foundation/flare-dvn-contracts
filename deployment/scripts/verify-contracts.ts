@@ -22,6 +22,87 @@ interface Explorer {
   // host, so the wait that matters is the one the next submission is about to
   // meet, not one figure for the whole run.
   delayMs: number;
+  /** Whether this explorer already holds source for an address. */
+  status: (address: string) => Promise<SourceStatus>;
+}
+
+/**
+ * What an explorer answered about one address.
+ *
+ * `unknown` is deliberately not folded into `absent`. What follows a missing
+ * answer is a submission, so reading a throttled or unreachable explorer as
+ * "no source here" would turn a burst of refused queries into a burst of
+ * submissions - rebuilding the rate-limiting the spacing below exists to
+ * avoid. Unknown therefore submits, but pays the full wait first.
+ */
+type SourceStatus = { state: "published"; detail: string } | { state: "absent" } | { state: "unknown"; why: string };
+
+// A status query answers in a second or dies; an explorer that hangs must not
+// hold the run, since submitting anyway is a perfectly good answer.
+const STATUS_TIMEOUT_MS = 10_000;
+
+// Honoured from Retry-After, but not unboundedly: an explorer asking for ten
+// minutes is telling us to give up and submit, not to sit there.
+const STATUS_RETRY_CAP_MS = 30_000;
+
+/**
+ * One GET, retried once when the explorer says it is overloaded.
+ *
+ * Returns the parsed body and the code beside it, because the two are read
+ * together everywhere below: a 404 and a 200 carrying an empty source field
+ * are both "no source", while a 429 is not.
+ */
+async function ask(url: string): Promise<{ code: number; body: unknown } | { why: string }> {
+  let lastWhy = "no answer";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let answer: Awaited<ReturnType<typeof fetch>>;
+    try {
+      answer = await fetch(url, { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
+    } catch (error) {
+      lastWhy = error instanceof Error ? error.message : "unreachable";
+      pause(attempt === 0 ? 1_000 : 0);
+      continue;
+    }
+    if (answer.status === 429 || answer.status === 503) {
+      lastWhy = `${answer.status} from the explorer`;
+      pause(attempt === 0 ? retryAfterMs(answer.headers.get("retry-after")) : 0);
+      continue;
+    }
+    // Parsed rather than trusted: Blockscout answers 200 with an HTML error
+    // page often enough that `answer.ok` alone would read a failure as source.
+    let body: unknown;
+    try {
+      body = await answer.json();
+    } catch {
+      return { why: `${answer.status} with a body that is not JSON` };
+    }
+    // `null` parses, and every reader below reaches straight into the object
+    // it expects. Caught here rather than three times over, because the throw
+    // would not fail one query - it would abandon the whole batch.
+    //
+    // An array is the quieter half of the same problem: `typeof []` is
+    // "object", so it survives that check, and the field each reader wants is
+    // simply undefined - which reads as "no source here" rather than as an
+    // answer nobody understood.
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      return { why: `${answer.status} with a body that is not an object` };
+    }
+    return { code: answer.status, body };
+  }
+  return { why: lastWhy };
+}
+
+/** Seconds or an HTTP date, as the header is allowed to carry either. */
+function retryAfterMs(header: string | null): number {
+  if (header === null) {
+    return 1_000;
+  }
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(header) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return 1_000;
+  }
+  return Math.min(ms, STATUS_RETRY_CAP_MS);
 }
 
 // Blockscout's is the figure that forced spacing on the run at all. A key does
@@ -33,6 +114,13 @@ const BLOCKSCOUT_DELAY_MS = 20_000;
 // Etherscan's free tier allows several calls a second and Sourcify is
 // generous; paying Blockscout's figure for them was most of a run's waiting.
 const DEFAULT_SUBMIT_DELAY_MS = 1_000;
+
+// A status query costs an explorer far less than a submission, but not
+// nothing. Skipping a submission skips its wait too, so without a figure of
+// its own a run that publishes nothing would put every query to one host back
+// to back - and a refused query submits, which is the work the skip exists to
+// avoid.
+const STATUS_QUERY_DELAY_MS = 1_000;
 
 // Blockscout's API is Etherscan-compatible, so its key travels in the flag
 // forge names for Etherscan. Limits vary by instance: the public Sepolia one
@@ -46,7 +134,37 @@ function blockscout(url: string): Explorer {
   } else {
     console.log(`  (no BLOCKSCOUT_API_KEY - keyless submissions may be rate-limited on some instances)`);
   }
-  return { label: `blockscout (${new URL(url).host})`, args, delayMs: BLOCKSCOUT_DELAY_MS };
+  return {
+    label: `blockscout (${new URL(url).host})`,
+    args,
+    delayMs: BLOCKSCOUT_DELAY_MS,
+    status: (address) => blockscoutStatus(url, address),
+  };
+}
+
+/**
+ * Blockscout's own v2 resource rather than its Etherscan-compatible endpoint:
+ * that one answers `status: "0"` both for a contract it has no source for and
+ * for a caller it is refusing, which is the one distinction worth having here.
+ * This resource exists only where there is source, so 404 is the answer.
+ */
+async function blockscoutStatus(apiBase: string, address: string): Promise<SourceStatus> {
+  const base = apiBase.endsWith("/") ? apiBase : `${apiBase}/`;
+  const answer = await ask(new URL(`v2/smart-contracts/${address}`, base).toString());
+  if ("why" in answer) {
+    return { state: "unknown", why: answer.why };
+  }
+  if (answer.code === 404) {
+    return { state: "absent" };
+  }
+  if (answer.code !== 200) {
+    return { state: "unknown", why: `HTTP ${answer.code}` };
+  }
+  const body = answer.body as { is_verified?: boolean; is_partially_verified?: boolean };
+  if (body.is_verified !== true) {
+    return { state: "absent" };
+  }
+  return { state: "published", detail: body.is_partially_verified === true ? "partial match" : "full match" };
 }
 
 // Chain-agnostic, keyless, and owned by no explorer, so the record outlives
@@ -55,14 +173,43 @@ function blockscout(url: string): Explorer {
 // verifier and no Etherscan key are given, which is neither path here.
 // Only for chains Sourcify lists; submitting to one it does not support would
 // fail the run for nothing.
-function sourcify(): Explorer {
-  return { label: "sourcify", args: ["--verifier", "sourcify"], delayMs: DEFAULT_SUBMIT_DELAY_MS };
+function sourcify(id: number): Explorer {
+  return {
+    label: "sourcify",
+    args: ["--verifier", "sourcify"],
+    delayMs: DEFAULT_SUBMIT_DELAY_MS,
+    status: (address) => sourcifyStatus(id, address),
+  };
+}
+
+// The server forge submits to, so the question and the answer concern one
+// database.
+const SOURCIFY_SERVER = "https://sourcify.dev/server";
+
+/**
+ * A partial match counts as published: it verifies the bytecode and differs
+ * only in metadata, and nothing here could improve it anyway - a resubmission
+ * would have to come from the build that produced the deployment.
+ */
+async function sourcifyStatus(id: number, address: string): Promise<SourceStatus> {
+  const answer = await ask(`${SOURCIFY_SERVER}/v2/contract/${id}/${address}`);
+  if ("why" in answer) {
+    return { state: "unknown", why: answer.why };
+  }
+  if (answer.code === 404) {
+    return { state: "absent" };
+  }
+  if (answer.code !== 200) {
+    return { state: "unknown", why: `HTTP ${answer.code}` };
+  }
+  const match = (answer.body as { match?: string | null }).match;
+  return match ? { state: "published", detail: match } : { state: "absent" };
 }
 
 // One Etherscan V2 key covers every chain they support, so one variable serves
 // every Etherscan chain. Absent, that explorer is skipped with a note rather
 // than failing the run.
-function etherscan(chain: string): Explorer | undefined {
+function etherscan(chain: string, id: number): Explorer | undefined {
   const key = process.env["ETHERSCAN_API_KEY"];
   if (!key) {
     console.log(`  (no ETHERSCAN_API_KEY - skipping Etherscan for ${chain})`);
@@ -72,29 +219,56 @@ function etherscan(chain: string): Explorer | undefined {
     label: "etherscan",
     args: ["--chain", chain, "--etherscan-api-key", key],
     delayMs: DEFAULT_SUBMIT_DELAY_MS,
+    status: (address) => etherscanStatus(key, id, address),
   };
 }
 
-function explorersFor(name: string): (Explorer | undefined)[] {
+/**
+ * Etherscan answers `status: "1"` with an empty `SourceCode` for a contract it
+ * has no source for, and reserves `status: "0"` for refusing the question - a
+ * spent rate limit, a rejected key - so the two never have to be told apart by
+ * reading the message.
+ */
+async function etherscanStatus(key: string, id: number, address: string): Promise<SourceStatus> {
+  const url = new URL("https://api.etherscan.io/v2/api");
+  url.searchParams.set("chainid", String(id));
+  url.searchParams.set("module", "contract");
+  url.searchParams.set("action", "getsourcecode");
+  url.searchParams.set("address", address);
+  url.searchParams.set("apikey", key);
+
+  const answer = await ask(url.toString());
+  if ("why" in answer) {
+    return { state: "unknown", why: answer.why };
+  }
+  const body = answer.body as { status?: string; message?: string; result?: unknown };
+  if (body.status !== "1" || !Array.isArray(body.result)) {
+    return { state: "unknown", why: typeof body.result === "string" ? body.result : (body.message ?? "refused") };
+  }
+  const source = (body.result[0] as { SourceCode?: string } | undefined)?.SourceCode;
+  return source ? { state: "published", detail: "source published" } : { state: "absent" };
+}
+
+function explorersFor(name: string, id: number): (Explorer | undefined)[] {
   switch (name) {
     // Flare chains have no Etherscan instance: Blockscout at a predictable
     // host and no key, plus Sourcify wherever it lists the chain. Coston is
     // the exception - Sourcify does not list chain 16 - so it stays Blockscout
     // only, and its source lives in one database.
     case "coston2":
-      return [blockscout("https://coston2-explorer.flare.network/api/"), sourcify()];
+      return [blockscout("https://coston2-explorer.flare.network/api/"), sourcify(id)];
     case "coston":
       return [blockscout("https://coston-explorer.flare.network/api/")];
     case "flare":
-      return [blockscout("https://flare-explorer.flare.network/api/"), sourcify()];
+      return [blockscout("https://flare-explorer.flare.network/api/"), sourcify(id)];
     case "songbird":
-      return [blockscout("https://songbird-explorer.flare.network/api/"), sourcify()];
+      return [blockscout("https://songbird-explorer.flare.network/api/"), sourcify(id)];
     // Sourcify is named here too. It has been reached on these chains without
     // asking, because forge submits there when given no verifier - but that is
     // a side effect of the Etherscan path's shape, and blanking the key
     // fallback below is exactly the kind of change that would silently end it.
     case "sepolia":
-      return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia"), sourcify()];
+      return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia", id), sourcify(id)];
     default:
       return [];
   }
@@ -159,7 +333,7 @@ const chainId = CHAIN_IDS[network];
 if (chainId === undefined) {
   throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")})`);
 }
-const explorers = explorersFor(network).filter((e): e is Explorer => e !== undefined);
+const explorers = explorersFor(network, chainId).filter((e): e is Explorer => e !== undefined);
 if (explorers.length === 0) {
   throw new Error(`No explorer available for ${network}`);
 }
@@ -336,7 +510,13 @@ const contracts: DeployedContract[] = raw.map((item) => {
 console.log(`Verifying ${contracts.length} contract(s) on ${network} at: ${explorers.map((e) => e.label).join(", ")}`);
 
 const failed: string[] = [];
+
+// When each explorer was last spoken to, of either kind. Only the queries are
+// paced from it - a submission's own wait already spaces what follows it.
+const lastContactAt = new Map<string, number>();
+
 let attempted = 0;
+let skipped = 0;
 for (const contract of contracts) {
   const contractName = contract.contractName.replace(/\.sol$/, "");
   const matches = globSync(`contracts/**/${contract.contractName}`);
@@ -353,16 +533,53 @@ for (const contract of contracts) {
   // the CREATE3 factory, and an explorer answers "fetching of constructor
   // arguments is not supported for contracts created by contracts". The
   // broadcast record carries the initcode the factory was handed, so the
-  // arguments are recovered exactly instead of guessed. Resolved once and
-  // reused across explorers.
-  const argsFlag = constructorArgs(contract.address, contractName);
+  // arguments are recovered exactly instead of guessed.
+  //
+  // Resolved on first use and reused across explorers, so a contract every
+  // explorer already has costs neither the record search nor a note about a
+  // build that has moved on - neither of which concerns a run that submits
+  // nothing.
+  let argsFlag: string[] | undefined;
 
   for (const explorer of explorers) {
+    // Asked before submitting, because most runs have nothing to do: the
+    // record is re-verified far more often than it changes, and a submission
+    // that republishes what is already there costs the wait below and can
+    // fail outright once the build has moved on from the deployment.
+    const sinceContact = lastContactAt.get(explorer.label);
+    if (sinceContact !== undefined) {
+      pause(sinceContact + (submitDelayMs ?? STATUS_QUERY_DELAY_MS) - Date.now());
+    }
+    const status = await explorer.status(contract.address);
+    // Stamped when the query finished rather than when it began: one that
+    // retried inside itself has already gone to the host twice, and pacing the
+    // next from the first request would let it follow the retry immediately.
+    lastContactAt.set(explorer.label, Date.now());
+
+    if (status.state === "published") {
+      // Not "verified": what is published there is source someone submitted,
+      // which is not itself proof that this address holds the deployment we
+      // mean. That is verify-deployment.ts's question, and it stays there.
+      console.log(
+        `\n${contract.name} at ${contract.address} already has source on ${explorer.label} (${status.detail})`
+      );
+      skipped += 1;
+      continue;
+    }
+    if (status.state === "unknown") {
+      console.log(`\n${explorer.label} would not say whether ${contract.address} has source: ${status.why}`);
+    }
+
     // The wait belongs to the explorer about to be submitted to, not to the
     // run: limits are per host, so Blockscout's twenty seconds must not be
     // charged to Sourcify. Naming it makes a long wait attributable.
+    // The first submission of a run has nothing to space itself from, so it
+    // goes immediately - unless the explorer would not answer, which is the
+    // one thing it has said about its willingness to be asked. Submitting into
+    // that without a pause is how a run spends a window it was already at the
+    // edge of.
     const waitMs = submitDelayMs ?? explorer.delayMs;
-    if (attempted > 0 && waitMs > 0) {
+    if ((attempted > 0 || status.state === "unknown") && waitMs > 0) {
       console.log(`\nWaiting ${Math.round(waitMs / 1000)}s before submitting to ${explorer.label}...`);
       pause(waitMs);
     }
@@ -370,6 +587,7 @@ for (const contract of contracts) {
     // An argument vector, not a shell string: an RPC URL or a key carrying a
     // space or a shell metacharacter would otherwise split, or run. It also
     // keeps both keys off the command line other processes can read.
+    argsFlag ??= constructorArgs(contract.address, contractName);
     const args = [
       "verify-contract",
       contract.address,
@@ -400,13 +618,22 @@ for (const contract of contracts) {
     } catch {
       console.log(`FAILED: ${contract.name} at ${contract.address} on ${explorer.label}`);
       failed.push(`${contract.name} (${contract.address}) on ${explorer.label}`);
+    } finally {
+      lastContactAt.set(explorer.label, Date.now());
     }
   }
 }
 
+if (skipped > 0) {
+  console.log(`\n${skipped} submission(s) skipped: that explorer already has source`);
+}
 if (failed.length > 0) {
   console.log(`\n${failed.length} of ${attempted} submission(s) failed:`);
   failed.forEach((entry) => console.log(`  ${entry}`));
   process.exit(1);
 }
-console.log(`\nAll ${attempted} submission(s) succeeded on ${network}`);
+if (attempted === 0) {
+  console.log(`\nNothing to submit on ${network}: every explorer already has source for every contract`);
+} else {
+  console.log(`\nAll ${attempted} submission(s) succeeded on ${network}`);
+}

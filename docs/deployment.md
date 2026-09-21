@@ -344,6 +344,14 @@ compilation and commit. Tying it to *reviewed source* in public is the
 separate step `pnpm verify_contracts <network>` performs — source
 verification on each explorer.
 
+Each explorer is asked before it is submitted to, so a re-run publishes
+only what is missing. An explorer that already holds source for an
+address is left alone, which is what lets the command be re-run freely:
+the record is re-checked far more often than it changes, and a run with
+nothing to publish finishes in seconds instead of paying Blockscout's
+spacing per contract. An explorer that will not answer — throttled, or
+unreachable — is submitted to rather than assumed empty.
+
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
 VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
