@@ -53,6 +53,10 @@ but none of the DVN's checks — it deploys nothing the DVN depends on. The owne
 argument is required because that account, and only it, can later call
 `setPeer` on the token and `setConfig` for it on the endpoint.
 
+Its `mint` is open to anyone, so a tester funds themselves rather than
+waiting on whoever holds the owner's key. The constructor's supply goes to
+the owner only as a starting balance.
+
 Both this and the explorer submission have tests outside Solidity, which
 `forge test` cannot reach — `test/tooling/verify-contracts.test.ts` runs the
 real submission script against a `forge` stub that records the arguments and

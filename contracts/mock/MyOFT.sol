@@ -10,14 +10,12 @@ import {OFT} from "@layerzerolabs/oft-evm/contracts/OFT.sol";
  *         chains and peered, a send burns here and mints there, and the packet
  *         it emits is what `FdcVerifierDVN` verifies.
  * @dev Testnet only, and not part of the DVN's trust surface - nothing in
- *      `contracts/dvn` references it. The whole supply is minted to the
- *      delegate at construction - the same address that owns the token and
- *      configures it on the endpoint - so one account owns it, wires it and
- *      hands out test balances. A test token needs no issuance policy, and a
- *      mint function would be one more thing to govern.
+ *      `contracts/dvn` references it. Supply here stands for nothing, so
+ *      `mint` is open to anyone: a tester who needs a balance should not have
+ *      to wait on whoever holds the keys.
  */
 contract MyOFT is OFT {
-    /// Enough to fund a long test campaign without a faucet.
+    /// A starting balance for the account that wires the mesh.
     uint256 public constant INITIAL_SUPPLY = 100_000 ether;
 
     /**
@@ -37,5 +35,21 @@ contract MyOFT is OFT {
         Ownable(_delegate)
     {
         _mint(_delegate, INITIAL_SUPPLY);
+    }
+
+    /**
+     * @notice Mints to any address, for anyone who asks.
+     * @dev Ungoverned on purpose. An owner-only mint would keep the bottleneck
+     *      this exists to remove, and a cap would only mean asking twice.
+     * @param _to Recipient.
+     * @param _amount Amount, in the token's 18 decimals.
+     */
+    function mint(
+        address _to,
+        uint256 _amount
+    )
+        external
+    {
+        _mint(_to, _amount);
     }
 }
