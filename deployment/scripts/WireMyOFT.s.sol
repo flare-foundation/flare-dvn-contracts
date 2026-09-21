@@ -112,7 +112,12 @@ contract WireMyOFT is Script {
     )
         internal
     {
-        if (_endpoint.getSendLibrary(_token, _remoteEid) == _sendLib) {
+        // `getSendLibrary` answers with the library in effect, which is the
+        // endpoint's default when the OApp has set none - so matching it is not
+        // the same as having chosen it, and a chain left on the default follows
+        // LayerZero the day they change theirs.
+        bool sendChosen = !_endpoint.isDefaultSendLibrary(_token, _remoteEid);
+        if (sendChosen && _endpoint.getSendLibrary(_token, _remoteEid) == _sendLib) {
             console2.log("  send library already set");
         } else {
             _endpoint.setSendLibrary(_token, _remoteEid, _sendLib);
