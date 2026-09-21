@@ -45,6 +45,10 @@ check "deploy-dvn.sh runs the signer preflight" '^signer_preflight '
 check "deploy-myoft.sh runs the signer preflight" '^signer_preflight ' "$MOCK_WRAPPER"
 # shellcheck disable=SC2016
 check "deploy-myoft.sh rejects --resume" '"\$arg"[[:space:]]*==[[:space:]]*--resume\*' "$MOCK_WRAPPER"
+# Wiring sends from the token's owner, so the same signer hazard applies: a
+# keystore variable outranking an explicit flag would sign these as the wrong
+# account, and the script's own owner check would then stop it - after asking.
+check "wire-myoft.sh runs the signer preflight" '^signer_preflight ' "deployment/scripts/wire-myoft.sh"
 
 # ── Signer classification, executed rather than grepped ─────────────────────
 #
