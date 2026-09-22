@@ -55,7 +55,10 @@ argument is required because that account, and only it, can later call
 
 Its `mint` is open to anyone, so a tester funds themselves rather than
 waiting on whoever holds the owner's key. The constructor's supply goes to
-the owner only as a starting balance.
+the owner only as a starting balance. The per-call cap is not about who may
+mint: minting the remaining headroom in one call would make every later
+`_mint` revert, and an arriving packet is credited by minting, so the chain
+could never receive again.
 
 Both this and the explorer submission have tests outside Solidity, which
 `forge test` cannot reach — `test/tooling/verify-contracts.test.ts` runs the
