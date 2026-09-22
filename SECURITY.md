@@ -14,14 +14,28 @@ issues. Please refer to our
 [Immunefi](https://immunefi.com/bug-bounty/flarenetwork/information/) page for
 scope, rules, and submission guidelines.
 
+## Vulnerability disclosures
+
+Critical vulnerabilities will be disclosed via GitHub's
+[security advisory](https://github.com/flare-foundation/flare-dvn-contracts/security)
+system.
+
 ## Review scope and audits
 
 ### In scope
 
-- `contracts/**/*`
+- `contracts/dvn/**/*`
+- `contracts/userInterfaces/**/*`
+- `contracts/utils/**/*`
 
 ### Out of scope
 
+- `contracts/mock/**/*`
+
 ### Previous audits
 
-No independent third-party audit has been completed for this repository.
+All audit reports are available in the [`audit/`](./audit/) folder.
+
+| Report | Auditor | Date |
+| ------ | ------- | ---- |
+| [Flare DVN Contracts Audit](./audit/2026-09-22-OpenZeppelin-Flare_DVN_Contracts_Audit.pdf) | OpenZeppelin | September 2026 |
