@@ -15,7 +15,11 @@
  *     override that replaces it is validated;
  *   - a refused submission is reported and named, the rest of the batch still runs, and the exit
  *     code carries the failure - a run that reported a clean verification while submissions had
- *     failed would be the worst of the failures available to it.
+ *     failed would be the worst of the failures available to it;
+ *   - source an explorer already holds is not submitted again, and an explorer that will not say
+ *     is not read as having none: the fallback is to submit, at the explorer's own spacing, since
+ *     a burst of refused queries turning into a burst of submissions is the failure the spacing
+ *     exists to prevent.
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -36,6 +40,9 @@ const SCRIPT = path.join(repoRoot, "deployment/scripts/verify-contracts.ts");
 // again after the test ended. An absolute URL because a run's working directory is a scratch
 // directory with no node_modules to resolve a bare specifier against.
 const TSX_HOOK = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+// Replaces `fetch` in the child before the script runs, so the status queries never leave the
+// machine. Imported after the tsx hook, which is what lets it be TypeScript at all.
+const FAKE_EXPLORERS = pathToFileURL(path.join(here, "fake-explorers.ts")).href;
 
 const DVN = "0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583";
 const FEE_LIB = "0x183eD74cF750266aE48b7cA2921d29628C6f6fD4";
@@ -55,7 +62,6 @@ const CHAIN_IDS: Record<string, number> = {
   flare: 14,
   songbird: 19,
   sepolia: 11155111,
-  "base-sepolia": 84532,
 };
 
 /**
@@ -150,7 +156,14 @@ function childEnvironment(dir: string, env: Record<string, string>): NodeJS.Proc
   };
   // A variable the case did not name must be absent, not inherited from whoever ran the suite:
   // the whole point of several cases is what happens when a key is missing.
-  for (const name of ["ETHERSCAN_API_KEY", "BLOCKSCOUT_API_KEY", "VERIFY_SUBMIT_DELAY_MS", "FORGE_FAIL_WHEN"]) {
+  for (const name of [
+    "ETHERSCAN_API_KEY",
+    "BLOCKSCOUT_API_KEY",
+    "VERIFY_SUBMIT_DELAY_MS",
+    "FORGE_FAIL_WHEN",
+    "FAKE_EXPLORER_STATUS",
+    "FAKE_EXPLORER_LOG",
+  ]) {
     if (!(name in env)) {
       delete childEnv[name];
     }
@@ -159,7 +172,7 @@ function childEnvironment(dir: string, env: Record<string, string>): NodeJS.Proc
 }
 
 function spawnScript(dir: string, network: string, env: Record<string, string>, quiet = false): ChildProcess {
-  return spawn(process.execPath, ["--import", TSX_HOOK, SCRIPT, network], {
+  return spawn(process.execPath, ["--import", TSX_HOOK, "--import", FAKE_EXPLORERS, SCRIPT, network], {
     cwd: dir,
     env: childEnvironment(dir, env),
     stdio: quiet ? "ignore" : ["ignore", "pipe", "pipe"],
@@ -212,6 +225,34 @@ async function submissionsWithin(
     child.kill("SIGKILL");
     await ended;
   }
+}
+
+interface Query {
+  explorer: string;
+  address: string;
+  mode: string;
+  at: number;
+}
+
+/** Every status query the run made, in order. */
+function queries(dir: string): Query[] {
+  const log = path.join(dir, "explorer.log");
+  if (!fs.existsSync(log)) {
+    return [];
+  }
+  return fs
+    .readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Query);
+}
+
+/** The environment a case needs to drive the fake: its status map, and the log to record in. */
+function asking(dir: string, status: Record<string, string>): Record<string, string> {
+  return {
+    FAKE_EXPLORER_STATUS: JSON.stringify(status),
+    FAKE_EXPLORER_LOG: path.join(dir, "explorer.log"),
+  };
 }
 
 /** The verifier each call named, in order; `default` when forge was given none. */
@@ -294,7 +335,6 @@ void test("each chain gets the verifiers it has", async () => {
     // Sourcify does not list chain 16, so Coston's source lives in one database.
     coston: ["blockscout"],
     sepolia: ["blockscout", "default", "sourcify"],
-    "base-sepolia": ["blockscout", "default", "sourcify"],
   };
   for (const [network, want] of Object.entries(expected)) {
     const { dir, log } = scratch(network);
@@ -489,6 +529,425 @@ void test("a recorded contract with no source in this repo is skipped, not faile
     for (const call of calls(log)) {
       assert.ok(call.argv.includes(DVN), "the skipped address must not be submitted");
     }
+  } finally {
+    await rpc.close();
+  }
+});
+
+// ── Constructor arguments ──────────────────────────────────────────────────
+//
+// Recovering them means finding a contract's initcode in a forge broadcast and
+// stripping the compiled creation code off the front. Every case below is a way
+// that can go wrong, and each was a real defect before it was a test.
+
+const CREATION = "0x60806040";
+const ARGS = "00".repeat(32);
+
+/** An artifact with the given creation code and constructor arity. */
+function writeArtifact(dir: string, contractName: string, creation: string, inputs: number): void {
+  const at = path.join(dir, `artifacts/${contractName}.sol`);
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(
+    path.join(at, `${contractName}.json`),
+    JSON.stringify({
+      abi: [{ type: "constructor", inputs: Array.from({ length: inputs }, () => ({ type: "address" })) }],
+      bytecode: { object: creation },
+    })
+  );
+}
+
+/** A broadcast record under a named script, with the transactions given. */
+function writeBroadcast(dir: string, script: string, chainId: number, transactions: unknown[]): void {
+  const at = path.join(dir, `broadcast/${script}/${chainId}`);
+  fs.mkdirSync(at, { recursive: true });
+  const receipts = (transactions as { hash?: string; mined?: boolean }[])
+    .filter((tx) => tx.hash !== undefined && tx.mined !== false)
+    .map((tx) => ({ transactionHash: tx.hash, status: "0x1" }));
+  fs.writeFileSync(path.join(at, "run-latest.json"), JSON.stringify({ chain: chainId, transactions, receipts }));
+}
+
+const created = (hash: string, type: string, address: string, input: string, mined = true) => ({
+  hash,
+  mined,
+  transactionType: type,
+  contractAddress: address,
+  transaction: { input },
+});
+
+/** The arguments the runner handed forge for one contract, from the stub's log. */
+function argsFor(log: string, contractName: string): string {
+  const call = calls(log).find((c) => c.argv.some((a) => a.endsWith(`:${contractName}`)));
+  if (call === undefined) {
+    return "not submitted";
+  }
+  const at = call.argv.indexOf("--constructor-args");
+  if (at !== -1) {
+    return call.argv[at + 1] ?? "";
+  }
+  return call.argv.includes("--guess-constructor-args") ? "guess" : "none";
+}
+
+void test("a constructor taking nothing is submitted with no arguments and no guess", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // No inputs in the ABI, so there is nothing to look up and nothing to guess.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 0);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "none");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("arguments come from a direct CREATE in any script's record", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // A record from a differently named script: the lookup must not be tied to one.
+    writeBroadcast(dir, "SomeOtherScript.s.sol", 114, [created("0xaa", "CREATE", DVN, CREATION + ARGS)]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a CREATE2's salt is not mistaken for its arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // forge puts the 32-byte salt in front of the initcode for a CREATE2.
+    const salt = "11".repeat(32);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      created("0xbb", "CREATE2", DVN, `0x${salt}${CREATION.slice(2)}${ARGS}`),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a transaction that was never mined supplies no arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // An interrupted run leaves this behind; a later run can put a different
+    // contract at the same address, so its arguments were never real.
+    const wrong = "ff".repeat(32);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xcc", "CREATE", DVN, CREATION + wrong, false)]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a build that has moved since the deployment guesses rather than aborting", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // The recorded initcode was built from different settings - a remapping
+    // change is enough, since the metadata hash ends the creation code. Both
+    // contracts must still be submitted.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeArtifact(dir, "FdcDVNFeeLib", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xdd", "CREATE", DVN, `0xdeadbeef${ARGS}`)]);
+    const { status, output } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0, "a moved build must not abort the batch");
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+    assert.match(output, /deployed from a different build than the current artifacts/);
+    assert.equal(calls(log).length, 4, "both contracts still reach both verifiers");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("two different recorded deployments of one address are not chosen between", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xee", "CREATE", DVN, CREATION + ARGS)]);
+    writeBroadcast(dir, "Redeploy.s.sol", 114, [created("0xef", "CREATE", DVN, CREATION + "22".repeat(32))]);
+    const { status, output } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess", "ambiguity must not be resolved by record order");
+    // The reason is the diagnosis: an operator reading this needs to know the
+    // records disagree, not that none was found.
+    assert.match(output, /2 different recorded deployments/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("source an explorer already holds is not submitted again", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    const started = Date.now();
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      ...asking(dir, { default: "published" }),
+    });
+
+    assert.equal(calls(log).length, 0, "nothing may be submitted when every explorer already has it");
+    assert.equal(queries(dir).length, 6, "both contracts are asked about on all three explorers");
+    assert.equal(status, 0, "a run with nothing to do has succeeded, not failed");
+    assert.match(output, /6 submission\(s\) skipped/);
+    assert.match(output, /already has source on blockscout \(eth-sepolia\.blockscout\.com\) \(full match\)/);
+    assert.doesNotMatch(output, /submission\(s\) succeeded/, "no submission was made to succeed");
+
+    // The skip has to skip the wait too, or it saves nothing: Blockscout's own figure is twenty
+    // seconds, and a run that still paid it per contract would be slower than it is useful.
+    assert.ok(Date.now() - started < 10_000, "a fully published run must not pay the submission waits");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the skip is per explorer, not per contract", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // The case the record is full of: Sourcify holds everything, Etherscan and Blockscout do not.
+    // Skipping the contract outright would leave the two that need it unpublished.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { sourcify: "published", default: "absent" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(
+      verifiers(log),
+      // forge is given no --verifier for Etherscan, so its submissions read as the default.
+      ["blockscout", "default", "blockscout", "default"],
+      "every explorer missing it is submitted to, and only Sourcify is spared"
+    );
+    assert.match(output, /2 submission\(s\) skipped/);
+    assert.match(output, /All 4 submission\(s\) succeeded/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a partial match counts as source and is left alone", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // It verifies the bytecode and differs only in metadata, and nothing here could improve it:
+    // a resubmission would have to come from the build that produced the deployment.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      ...asking(dir, { default: "partial" }),
+    });
+
+    assert.equal(calls(log).length, 0);
+    assert.equal(status, 0);
+    assert.match(output, /already has source on blockscout \(eth-sepolia\.blockscout\.com\) \(partial match\)/);
+    assert.match(output, /already has source on sourcify \(match\)/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("an explorer refusing the question is not read as having no source", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Etherscan refuses with a 200 carrying `status: "0"`, which is why the body is read rather
+    // than the code. Submitting anyway is the safe direction - the wrong one is silently deciding
+    // there is no source and reporting a clean run.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { etherscan: "throttled", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(verifiers(log), ["default", "default"], "the refusal submits, the answers do not");
+    assert.match(output, /would not say whether .* has source: Max rate limit reached/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a 200 that is not JSON is not read as source", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Blockscout serves an HTML error page with a 200 often enough that trusting the code alone
+    // would skip a contract that has nothing published at all.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { blockscout: "garbage", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(verifiers(log), ["blockscout", "blockscout"]);
+    assert.match(output, /would not say whether .* has source: 200 with a body that is not JSON/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("an unreachable explorer is retried once, then submitted to", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { sourcify: "offline", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(verifiers(log), ["sourcify", "sourcify"]);
+    // Two queries per contract: an explorer that drops one request is usually still there for the
+    // next, and giving up on the first would submit far more often than it needs to.
+    assert.equal(queries(dir).filter((query) => query.explorer === "sourcify").length, 4);
+    assert.match(output, /would not say whether .* has source: fetch failed/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the queries are spaced even when nothing is submitted", async () => {
+  const { dir } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // A submission's own wait usually spaces what follows it. When every submission is skipped
+    // there is no such wait, and firing every query at one host back to back is how a run gets
+    // itself throttled - at which point it submits, which is the work the skip exists to avoid.
+    await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      ...asking(dir, { default: "published" }),
+    });
+
+    const blockscout = queries(dir).filter((query) => query.explorer === "blockscout");
+    assert.equal(blockscout.length, 2);
+    assert.ok(
+      blockscout[1]!.at - blockscout[0]!.at >= 900,
+      `two queries to one host landed ${blockscout[1]!.at - blockscout[0]!.at}ms apart`
+    );
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a body that parses but is not an object submits rather than ending the run", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // `null` is valid JSON, and every reader goes straight into the object it expects. Left
+    // unguarded the throw would not fail one query - it would abandon the whole batch, after the
+    // earlier contracts had already been submitted.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { blockscout: "null-body", default: "published" }),
+    });
+
+    assert.equal(status, 0, "the run must finish, not die on the reply");
+    assert.deepEqual(verifiers(log), ["blockscout", "blockscout"]);
+    assert.match(output, /would not say whether .* has source: 200 with a body that is not an object/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a refusal is spaced before it is submitted into, even as the run's first submission", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // The first submission of a run has nothing to space itself from, so it normally goes
+    // immediately. An explorer that just refused the query is the exception: submitting into a
+    // window it is already at the edge of is how the throttling gets worse, not better.
+    const { status } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "2000",
+      ...asking(dir, { blockscout: "throttled", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    // Measured from the query rather than from the process, which also carries node's startup.
+    const firstQuery = queries(dir)[0]!.at;
+    const firstSubmission = calls(log)[0]!.at;
+    assert.ok(
+      firstSubmission - firstQuery >= 1_800,
+      `the first submission followed the refusal after ${firstSubmission - firstQuery}ms`
+    );
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a query that retried inside itself still spaces the next one", async () => {
+  const { dir } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // The retry has already gone to the host a second time. Pacing the next query from when the
+    // first request left would let it follow that retry with no gap at all - the burst the
+    // spacing exists to prevent, arriving by the path meant to survive it.
+    await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      ...asking(dir, { blockscout: "throttled-once", default: "published" }),
+    });
+
+    // The mode refuses each address once, so both contracts cost two requests. The gap that
+    // matters is between the first contract's retry and the second contract's first request.
+    const blockscout = queries(dir).filter((query) => query.explorer === "blockscout");
+    assert.equal(blockscout.length, 4);
+    assert.ok(
+      blockscout[2]!.at - blockscout[1]!.at >= 900,
+      `the retry was followed after ${blockscout[2]!.at - blockscout[1]!.at}ms`
+    );
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("an array body is not read as an answer either", async () => {
+  const { dir, log } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // The quieter half of the same problem: `typeof []` is "object", so it survives that check,
+    // and the field each reader wants is simply missing - which would read as "no source here"
+    // rather than as a reply nobody understood, and submit without the wait a refusal earns.
+    const started = Date.now();
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "2000",
+      ...asking(dir, { blockscout: "array-body", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(verifiers(log), ["blockscout", "blockscout"]);
+    assert.match(output, /would not say whether .* has source: 200 with a body that is not an object/);
+    // Classified as absent it would have submitted at once, the run's first submission having
+    // nothing to space itself from.
+    assert.ok(calls(log)[0]!.at - started >= 1_800, "an unreadable reply must still buy the wait");
   } finally {
     await rpc.close();
   }

@@ -17,6 +17,8 @@
     "lint-sol-test": "solhint \"test/**/*.sol\"",
     "lint-sol-deployment": "solhint \"deployment/**/*.sol\"",
     "deploy_dvn": "bash deployment/scripts/deploy-dvn.sh",
+    "deploy_myoft": "bash deployment/scripts/deploy-myoft.sh",
+    "wire_myoft": "bash deployment/scripts/wire-myoft.sh",
     "verify_dvn": "tsx deployment/scripts/verify-deployment.ts",
     "verify_contracts": "tsx --env-file-if-exists=.env deployment/scripts/verify-contracts.ts",
     "build:upgrade-info": "FOUNDRY_PROFILE=upgrade_validation forge clean && FOUNDRY_PROFILE=upgrade_validation forge build --skip test --skip script",

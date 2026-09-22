@@ -737,7 +737,7 @@ contract DeployDvnStackTest is Test {
 
         // Songbird (19) sits with the testnets deliberately: LayerZero has no
         // endpoint there yet, so it is not in the mainnet mesh.
-        uint256[5] memory testnets = [uint256(114), 11155111, 84532, 31337, 19];
+        uint256[4] memory testnets = [uint256(114), 11155111, 31337, 19];
         for (uint256 i = 0; i < testnets.length; i++) {
             vm.chainId(testnets[i]);
             assertFalse(harness.isMainnetChain(), "testnet chain id read as mainnet");
@@ -1137,8 +1137,8 @@ contract DeployDvnStackTest is Test {
     }
 
     function testEmptySendLibsDeploysReceiveOnly() public {
-        // base-sepolia ships this: no FDC source id exists for it, so it may
-        // only receive. The DVN must still come up, with assignJob shut.
+        // What a chain FDC cannot attest ships: no source id exists for it, so
+        // it may only receive. The DVN must still come up, with assignJob shut.
         MockRelay relay = _relayForStack();
         string memory json = vm.replace(
             _fullConfig(address(relay)),
@@ -1183,8 +1183,6 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.network(), "coston2");
         vm.chainId(11155111);
         assertEq(harness.network(), "sepolia");
-        vm.chainId(84532);
-        assertEq(harness.network(), "base-sepolia");
         vm.chainId(31337);
         assertEq(harness.network(), "local");
     }

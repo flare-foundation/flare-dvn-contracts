@@ -5,7 +5,7 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | base-sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | local
 ```
 
 Arguments after `<network>` pass through to `forge script`, so a keystore
@@ -46,6 +46,19 @@ the variable from `.env` and re-run. `deployment/scripts/signer-preflight.sh`
 holds the classification — every spelling forge accepts, and short clusters
 parsed as forge parses them, so `-lv` is treated exactly like `--ledger` —
 and `check-wrapper-flags.sh` exercises it directly.
+
+The mock OFT used for end-to-end runs has its own wrapper, `pnpm deploy_myoft
+<network> <owner>`, which shares this signer handling and the address recorder
+but none of the DVN's checks — it deploys nothing the DVN depends on. The owner
+argument is required because that account, and only it, can later call
+`setPeer` on the token and `setConfig` for it on the endpoint.
+
+Its `mint` is open to anyone, so a tester funds themselves rather than
+waiting on whoever holds the owner's key. The constructor's supply goes to
+the owner only as a starting balance. The per-call cap is not about who may
+mint: minting the remaining headroom in one call would make every later
+`_mint` revert, and an arriving packet is credited by minting, so the chain
+could never receive again.
 
 Both this and the explorer submission have tests outside Solidity, which
 `forge test` cannot reach — `test/tooling/verify-contracts.test.ts` runs the
@@ -98,20 +111,20 @@ warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). `base-sepolia` has none, so it ships `"sendLibs": []` and is
-receive-only: no DVN could verify a packet that left it. Should FDC gain a
-source for it, re-enabling the send side takes **both** halves — restore
-its `sendLibs` entry *and* add `srcEid: 40245` sources carrying the new
-`fdcSourceId` to every chain meant to receive from it. Allowlisting a send
-library on its own would sell jobs for a route nothing can verify.
+(Coston2). A chain FDC cannot attest ships `"sendLibs": []` and is
+receive-only: no DVN could verify a packet that left it. Every chain tracked
+today is a source, so nothing is in that shape at the moment — but it is the
+shape a new chain arrives in, before FDC covers it. Enabling the send side
+later takes **both** halves — give it a `sendLibs` entry *and* add `srcEid`
+sources carrying its new `fdcSourceId` to every chain meant to receive from
+it. Allowlisting a send library on its own would sell jobs for a route
+nothing can verify.
 
 ## Current readiness
 
 `coston2` and `sepolia` are deployed and their configs describe what is
-running. `base-sepolia` and `local` are not:
+running. `local` is not:
 
-- `base-sepolia` has a zero `owner` and does not set `keepDeployerAsOwner`,
-  so it stops at the governance gate.
 - Both meshes have their canonical account. The mainnet mesh's
   `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
   they deploy at the rehearsal-salt address and claim nothing
@@ -337,6 +350,14 @@ That reference-build match ties the deployed bytecode to a recorded
 compilation and commit. Tying it to *reviewed source* in public is the
 separate step `pnpm verify_contracts <network>` performs — source
 verification on each explorer.
+
+Each explorer is asked before it is submitted to, so a re-run publishes
+only what is missing. An explorer that already holds source for an
+address is left alone, which is what lets the command be re-run freely:
+the record is re-checked far more often than it changes, and a run with
+nothing to publish finishes in seconds instead of paying Blockscout's
+spacing per contract. An explorer that will not answer — throttled, or
+unreachable — is submitted to rather than assumed empty.
 
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
