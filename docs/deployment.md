@@ -123,17 +123,14 @@ piece would sell jobs for a route nothing can verify; leaving out
 
 ## Current readiness
 
-`coston2` and `sepolia` are deployed and their configs describe what is
-running. `arbitrum-sepolia` and `local` are not:
+`coston2`, `sepolia` and `arbitrum-sepolia` are deployed and their configs
+describe what is running. `local` is not:
 
-- `arbitrum-sepolia` names the same 3-of-9 Safe as `sepolia`, which exists
-  on Arbitrum Sepolia at the same address with the same owners. Nothing
-  flows to or from it until `coston2` and `sepolia` each carry eid `40231`
-  in both `srcConfigs` and `dstConfigs` — both setters are timelocked, so
-  each Safe queues them and anyone executes after the hour — and sending
-  *from* it also needs FDC to attest `testARB` transactions, a pair its fee
-  registry already accepts. Their config files gain those entries once
-  they are on chain, since `verify_dvn` compares the two.
+- The three testnets send to and receive from one another. Sending *from*
+  `arbitrum-sepolia` also needs FDC to attest `testARB` transactions, a
+  pair FDC's fee registry accepts. `arbitrum-sepolia` names the same 3-of-9
+  Safe as `sepolia`, which exists on Arbitrum Sepolia at the same address
+  with the same owners.
 - Both meshes have their canonical account. The mainnet mesh's
   `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
   they deploy at the rehearsal-salt address and claim nothing
@@ -213,11 +210,11 @@ neither it nor anything else:
   A wrong value charges the genuinely exempt destination for a relay that
   never happens, and silently exempts whichever chain was named if anyone
   later prices it. For the tracked configs that chain is Coston2, whose
-  Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while both
-  testnet mirrors return zero (checked 2026-07-30). It is one value per
-  mesh, not per chain: every fee lib in
-  a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base
-  Sepolia whose own endpoint ids differ.
+  Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while the
+  Sepolia and Arbitrum Sepolia mirrors return zero (checked 2026-09-29). It
+  is one value per mesh, not per chain: every fee lib in a Coston2-FDC mesh
+  carries `40294`, including those on Sepolia and Arbitrum Sepolia whose
+  own endpoint ids differ.
 - **A counterfeit CREATE3 factory**, checked by pinned runtime code hash
   rather than by address alone. The keyless CREATE2 deployer is hash-checked
   only when the factory is absent and has to be placed; on a chain that
