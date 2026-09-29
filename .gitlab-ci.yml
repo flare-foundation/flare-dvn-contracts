@@ -23,20 +23,7 @@ stages:
 ##
 
 .partials:
-  # Pinned Foundry, one place to bump. The exact tag matters: this repo uses
-  # solc 0.8.35's `erc7201` builtin, which forge's own Solidity front end
-  # (solar) only understands from v0.2.0 - first shipped in the 2026-07-08
-  # nightly. An older forge reports "unresolved symbol erc7201" from `forge
-  # build` and `forge coverage` while solc compiles the contracts fine. The
-  # bare `nightly` tag is not enough; it resolved to a 2026-04-28 build when
-  # this was written. Retire the nightly for `stable` once a stable release
-  # past v1.7.1 carries solar 0.2.0.
-  #
-  # The official image sets ENTRYPOINT ["/bin/sh","-c"], which GitLab needs
-  # cleared, and runs as the non-root `foundry` user.
-  foundry-image:
-    name: ghcr.io/foundry-rs/foundry:nightly-160b60260db63ce6204f2ee15764aca3e9ef04fe
-    entrypoint: [ "" ]
+  foundry-image: flarefoundation/foundry-custom:latest
 
   cache-nodejs:
     key:
@@ -265,16 +252,12 @@ test:
 ## STATIC ANALYSIS
 ##
 
-# The one job not on the pinned upstream image: slither compiles through
-# forge, and the org image carries a forge that understands solc 0.8.35's
-# `erc7201` builtin along with the Node the parser needs.
-#
 # Findings are printed by severity and the job fails only on High impact
 # (`scripts/slither-parse.js` exits with the High count), so Medium and below
 # are advisory rather than a merge gate.
 slither:
   stage: test
-  image: flarefoundation/foundry-custom:latest
+  image: !reference [ .partials, foundry-image ]
   tags: [ flarenetwork-md ]
   timeout: 15 minutes
   needs: []
