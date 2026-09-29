@@ -1,0 +1,22 @@
+[
+  {
+    "name": "FdcDVNFeeLibImplementation",
+    "contractName": "FdcDVNFeeLib.sol",
+    "address": "0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b"
+  },
+  {
+    "name": "FdcDVNFeeLib",
+    "contractName": "FdcDVNFeeLibProxy.sol",
+    "address": "0x183eD74cF750266aE48b7cA2921d29628C6f6fD4"
+  },
+  {
+    "name": "FdcVerifierDVNImplementation",
+    "contractName": "FdcVerifierDVN.sol",
+    "address": "0x2270698292072081dd8b1B6583E504beA5a53C42"
+  },
+  {
+    "name": "FdcVerifierDVN",
+    "contractName": "FdcVerifierDVNProxy.sol",
+    "address": "0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583"
+  }
+]
