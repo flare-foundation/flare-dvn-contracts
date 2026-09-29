@@ -5,7 +5,7 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
 ```
 
 Arguments after `<network>` pass through to `forge script`, so a keystore
@@ -110,21 +110,30 @@ numbers. An empty `dstConfigs` is legitimate — a receive-only chain — and
 warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
-exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). A chain FDC cannot attest ships `"sendLibs": []` and is
-receive-only: no DVN could verify a packet that left it. Every chain tracked
-today is a source, so nothing is in that shape at the moment — but it is the
-shape a new chain arrives in, before FDC covers it. Enabling the send side
-later takes **both** halves — give it a `sendLibs` entry *and* add `srcEid`
-sources carrying its new `fdcSourceId` to every chain meant to receive from
-it. Allowlisting a send library on its own would sell jobs for a route
-nothing can verify.
+exists for it; the tracked configs use `testETH` (Sepolia), `testFLR`
+(Coston2) and `testARB` (Arbitrum Sepolia). A chain FDC cannot attest ships
+`"sendLibs": []` and is receive-only: no DVN could verify a packet that left
+it. Every tracked chain is a source today, but that is the shape a new chain
+arrives in until FDC covers it. Enabling its send side takes three pieces:
+a `sendLibs` entry and a `dstConfigs` entry per destination on the new
+chain, and a `srcEid` source carrying its `fdcSourceId` on every chain
+meant to receive from it. Allowlisting a send library without that last
+piece would sell jobs for a route nothing can verify; leaving out
+`dstConfigs` fails safe, since the quote reverts `UnknownDst`.
 
 ## Current readiness
 
 `coston2` and `sepolia` are deployed and their configs describe what is
-running. `local` is not:
+running. `arbitrum-sepolia` and `local` are not:
 
+- `arbitrum-sepolia` names the same 3-of-9 Safe as `sepolia`, which exists
+  on Arbitrum Sepolia at the same address with the same owners. Nothing
+  flows to or from it until `coston2` and `sepolia` each carry eid `40231`
+  in both `srcConfigs` and `dstConfigs` — both setters are timelocked, so
+  each Safe queues them and anyone executes after the hour — and sending
+  *from* it also needs FDC to attest `testARB` transactions, a pair its fee
+  registry already accepts. Their config files gain those entries once
+  they are on chain, since `verify_dvn` compares the two.
 - Both meshes have their canonical account. The mainnet mesh's
   `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
   they deploy at the rehearsal-salt address and claim nothing
@@ -133,8 +142,8 @@ running. `local` is not:
   the address its canonical account reaches with the production salt — so
   its runs land there or abort. The addresses in `deployment/deploys/`
   predate that and are rehearsal stacks from the mesh's previous account.
-- Both testnet configs name a governance multisig as `owner` and no longer
-  declare `keepDeployerAsOwner`, so the run arms a one-hour timelock and
+- All three testnet configs name a governance multisig as `owner` and none
+  declares `keepDeployerAsOwner`, so the run arms a one-hour timelock and
   then hands every proxy over as its last step. The duration is set while
   the deployer still owns the proxy and the delay is still zero, so it
   applies at once; every owner call after the transfer waits. The pauser and

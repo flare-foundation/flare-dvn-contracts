@@ -24,6 +24,7 @@ const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076c
 const CHAIN_IDS: Record<string, number> = {
   coston2: 114,
   sepolia: 11155111,
+  "arbitrum-sepolia": 421614,
   local: 31337,
 };
 

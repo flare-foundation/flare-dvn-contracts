@@ -108,7 +108,7 @@ pnpm typecheck
 ### Deployment
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
 ```
 
 The [deployment guide](docs/deployment.md) is the reference: what a run does,

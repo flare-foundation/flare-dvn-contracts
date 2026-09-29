@@ -37,7 +37,7 @@ if (network === "unknown") {
   throw new Error("Network name not found in output");
 }
 
-const allowedNetworks = ["coston2", "sepolia", "local"];
+const allowedNetworks = ["coston2", "sepolia", "arbitrum-sepolia", "local"];
 if (!allowedNetworks.includes(network)) {
   throw new Error(`Invalid network: ${network}`);
 }

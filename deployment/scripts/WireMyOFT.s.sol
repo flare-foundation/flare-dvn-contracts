@@ -191,6 +191,9 @@ contract WireMyOFT is Script {
         if (chainId == 11155111) {
             return "sepolia";
         }
+        if (chainId == 421614) {
+            return "arbitrum-sepolia";
+        }
         revert("unsupported chain id");
     }
 }

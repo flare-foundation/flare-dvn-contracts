@@ -269,6 +269,12 @@ function explorersFor(name: string, id: number): (Explorer | undefined)[] {
     // fallback below is exactly the kind of change that would silently end it.
     case "sepolia":
       return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia", id), sourcify(id)];
+    case "arbitrum-sepolia":
+      return [
+        blockscout("https://arbitrum-sepolia.blockscout.com/api/"),
+        etherscan("arbitrum-sepolia", id),
+        sourcify(id),
+      ];
     default:
       return [];
   }
@@ -288,6 +294,7 @@ const CHAIN_IDS: Record<string, number> = {
   flare: 14,
   songbird: 19,
   sepolia: 11155111,
+  "arbitrum-sepolia": 421614,
 };
 
 // Public Blockscout instances rate-limit hard: eight submissions back to back
