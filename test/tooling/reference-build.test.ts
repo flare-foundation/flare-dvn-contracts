@@ -9,10 +9,16 @@
  *   - a shorter runtime is skipped, not thrown on - the __self check must run before any masking;
  *   - a tail without solc's key is not metadata, however plausible its length field;
  *   - a length field longer than the code does not reach back past the start.
+ *
+ * isExactBuild is stricter - whether this build produced the code, not only whether it runs the
+ * same - so there the metadata counts:
+ *   - the exact build, immutables aside, is the exact build;
+ *   - a metadata-only difference is not;
+ *   - a runtime too short for the immutable offsets is not, and is not thrown on.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isCompiledRuntime, withoutMetadata } from "../../deployment/scripts/reference-build.js";
+import { isCompiledRuntime, isExactBuild, withoutMetadata } from "../../deployment/scripts/reference-build.js";
 
 const IMPLEMENTATION = "0x1111111111111111111111111111111111111111";
 const SELF = `${"00".repeat(12)}${"11".repeat(20)}`;
@@ -74,4 +80,18 @@ void test("a length field longer than the code leaves it whole", () => {
   // A negative start would clamp to zero and pass the code off as all metadata.
   const code = Buffer.from("64736f6c6300ffff", "hex");
   assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("the exact build is identical outside its immutables, metadata included", () => {
+  assert.equal(isExactBuild(compiled(metadata("aa")), runtime(SELF, BODY, metadata("aa"))), true);
+});
+
+void test("a build that differs only in metadata is not the exact build", () => {
+  // Where isCompiledRuntime says the same build, since the same code runs: this asks who built it.
+  assert.equal(isExactBuild(compiled(metadata("aa")), runtime(SELF, BODY, metadata("bb"))), false);
+});
+
+void test("a runtime too short for the immutable offsets is not the exact build, and is not thrown on", () => {
+  // Masking at byte 4 onward would run past these four bytes and throw.
+  assert.equal(isExactBuild(compiled(metadata("aa")), Buffer.from(HEAD, "hex")), false);
 });

@@ -37,6 +37,22 @@ function masked(bytes: Buffer, ranges: { start: number; length: number }[]): Buf
 }
 
 /**
+ * Whether `deployed` is this compiled runtime byte for byte, metadata
+ * included, outside its immutables. Stricter than `isCompiledRuntime`: it asks
+ * whether this build produced the code, not only whether the code runs the
+ * same. Lengths are compared first, since masking at offsets past a shorter
+ * runtime throws.
+ */
+export function isExactBuild(compiled: CompiledRuntime, deployed: Buffer): boolean {
+  const object = Buffer.from(compiled.object.replace(/^0x/, ""), "hex");
+  if (object.length !== deployed.length) {
+    return false;
+  }
+  const ranges = Object.values(compiled.immutableReferences ?? {}).flat();
+  return masked(object, ranges).equals(masked(deployed, ranges));
+}
+
+/**
  * Whether `deployed` runs exactly the code of this compiled runtime.
  *
  * The only immutable is UUPS's __self, which must hold the implementation's own

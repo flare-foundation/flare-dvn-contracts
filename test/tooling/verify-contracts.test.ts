@@ -19,7 +19,10 @@
  *   - source an explorer already holds is not submitted again, and an explorer that will not say
  *     is not read as having none: the fallback is to submit, at the explorer's own spacing, since
  *     a burst of refused queries turning into a burst of submissions is the failure the spacing
- *     exists to prevent.
+ *     exists to prevent;
+ *   - except a partial match this very tree built, which is resubmitted: explorers attach one to
+ *     every new deployment of these contracts, and only a submission from the exact build
+ *     replaces it. A partial match from any other build, and any full match, stays.
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -66,18 +69,28 @@ const CHAIN_IDS: Record<string, number> = {
 };
 
 /**
- * A fake RPC answering `eth_chainId` and nothing else. The script asks before its first
- * submission, so every case needs one - and a case can hand over the wrong chain to watch the run
- * stop.
+ * A fake RPC answering `eth_chainId`, and `eth_getCode` from `code` for the cases that need
+ * deployed bytes. The script asks the chain id before its first submission, so every case needs
+ * one - and a case can hand over the wrong chain to watch the run stop. Any other address has no
+ * code, and the reads are counted.
  */
-async function startRpc(chainId: number): Promise<{ url: string; close: () => Promise<void> }> {
+async function startRpc(
+  chainId: number,
+  code: Record<string, string> = {}
+): Promise<{ url: string; close: () => Promise<void>; codeReads: () => number }> {
+  let codeReads = 0;
   const server: Server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
     req.on("end", () => {
-      const id = (JSON.parse(body || "{}") as { id?: number }).id ?? 1;
+      const call = JSON.parse(body || "{}") as { id?: number; method?: string; params?: string[] };
+      let result = `0x${chainId.toString(16)}`;
+      if (call.method === "eth_getCode") {
+        codeReads += 1;
+        result = code[(call.params?.[0] ?? "").toLowerCase()] ?? "0x";
+      }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: `0x${chainId.toString(16)}` }));
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: call.id ?? 1, result }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -91,6 +104,7 @@ async function startRpc(chainId: number): Promise<{ url: string; close: () => Pr
   return {
     url: `http://127.0.0.1:${address.port}`,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    codeReads: () => codeReads,
   };
 }
 
@@ -950,6 +964,115 @@ void test("an array body is not read as an answer either", async () => {
     // Classified as absent it would have submitted at once, the run's first submission having
     // nothing to space itself from.
     assert.ok(calls(log)[0]!.at - started >= 1_800, "an unreadable reply must still buy the wait");
+  } finally {
+    await rpc.close();
+  }
+});
+
+/** A runtime ending in metadata shaped as solc writes it, so a build differs by its hash alone. */
+function runtimeCode(hashByte: string): string {
+  return `0x60806040${"5b".repeat(8)}a26469706673 5822${hashByte.repeat(34)}64736f6c6343000823 0033`.replace(/ /g, "");
+}
+
+/** An artifact carrying the runtime this tree compiled, with no constructor to look up. */
+function writeRuntime(dir: string, contractName: string, runtime: string): void {
+  const at = path.join(dir, `artifacts/${contractName}.sol`);
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(
+    path.join(at, `${contractName}.json`),
+    JSON.stringify({
+      abi: [],
+      bytecode: { object: "0x00" },
+      deployedBytecode: { object: runtime, immutableReferences: {} },
+    })
+  );
+}
+
+/** The submissions made for one address, by verifier. */
+function submittedFor(log: string, address: string): string[] {
+  return calls(log)
+    .filter((call) => call.argv[1]?.toLowerCase() === address.toLowerCase())
+    .map((call) => {
+      const at = call.argv.indexOf("--verifier");
+      return at === -1 ? "default" : (call.argv[at + 1] ?? "default");
+    });
+}
+
+void test("a partial match this tree built is resubmitted to each explorer holding one", async () => {
+  const { dir, log } = scratch("sepolia");
+  // The DVN's deployed code is the local build byte for byte; the fee lib has no artifact here, so
+  // whether this tree built it cannot be known.
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
+  try {
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(submittedFor(log, DVN), ["blockscout", "sourcify"], "each partial match is upgraded");
+    assert.deepEqual(submittedFor(log, FEE_LIB), [], "without its artifact, a partial match is left alone");
+    assert.match(output, /has only a partial match on blockscout .* and this tree built it - resubmitting/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a partial match is kept when this tree did not build the deployment", async () => {
+  const { dir, log } = scratch("sepolia");
+  // The same code with another build's metadata: resubmitting could not do better than partial.
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("bb") });
+  try {
+    const { status } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.equal(calls(log).length, 0);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a full match is never resubmitted, even from the very build that made it", async () => {
+  const { dir, log } = scratch("sepolia");
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
+  try {
+    const { status } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { default: "published" }),
+    });
+
+    assert.equal(status, 0);
+    assert.equal(calls(log).length, 0);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the chain is asked about a contract once, however many explorers hold a partial match", async () => {
+  const { dir } = scratch("sepolia");
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
+  try {
+    await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { default: "partial" }),
+    });
+    // Three explorers answer partial for the DVN; the fee lib, with no artifact, is never read.
+    assert.equal(rpc.codeReads(), 1);
   } finally {
     await rpc.close();
   }

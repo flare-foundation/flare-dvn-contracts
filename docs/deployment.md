@@ -366,6 +366,14 @@ nothing to publish finishes in seconds instead of paying Blockscout's
 spacing per contract. An explorer that will not answer — throttled, or
 unreachable — is submitted to rather than assumed empty.
 
+The exception is a partial match, which explorers attach to a new deployment
+by themselves, matching it against source verified elsewhere — for a proxy,
+possibly someone else's. When the deployed code is byte for byte what this
+tree builds, metadata included, the partial match is resubmitted and becomes
+a full one, so a fresh deployment should be verified from the tree that
+deployed it. Otherwise it is left as it is, since nothing here could do
+better.
+
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
 VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
