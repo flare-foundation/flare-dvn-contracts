@@ -33,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { keccak256, stringToBytes } from "viem";
 
 // This package is ESM, so the CommonJS directory globals do not exist here.
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,7 +91,14 @@ async function startRpc(
         result = code[(call.params?.[0] ?? "").toLowerCase()] ?? "0x";
       }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: call.id ?? 1, result }));
+      // "ERROR" in the code map stands for a node that fails the read.
+      res.end(
+        JSON.stringify(
+          result === "ERROR"
+            ? { jsonrpc: "2.0", id: call.id ?? 1, error: { code: -32603, message: "internal error" } }
+            : { jsonrpc: "2.0", id: call.id ?? 1, result }
+        )
+      );
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -984,11 +992,30 @@ function runtimeCode(hashByte: string): string {
 }
 
 /** An artifact carrying the runtime this tree compiled, with no constructor to look up. */
-/** Compiler inputs as a build records them, and as forge would submit them when it reproduces it. */
-const INPUTS = {
-  settings: { remappings: ["forge-std/=dependencies/forge-std/src/", "dep/=dependencies/dep/"] },
-  sources: { "contracts/dvn/implementation/FdcVerifierDVN.sol": {}, "dependencies/dep/Lib.sol": {} },
+/** The source files and remappings a build saw. */
+const SOURCES: Record<string, string> = {
+  "contracts/dvn/implementation/FdcVerifierDVN.sol": "contract FdcVerifierDVN {}",
+  "dependencies/dep/Lib.sol": "library Lib {}",
 };
+const REMAPPINGS = ["forge-std/=dependencies/forge-std/src/", "dep/=dependencies/dep/"];
+
+/** Compiler inputs as a build's metadata records them: each source by its hash. */
+function recordedInputs(sources = SOURCES, remappings = REMAPPINGS): unknown {
+  const hashed = Object.entries(sources).map(([file, content]) => [
+    file,
+    { keccak256: keccak256(stringToBytes(content)) },
+  ]);
+  return { settings: { remappings }, sources: Object.fromEntries(hashed) };
+}
+
+/** The same inputs as forge would submit them: each source by its content. */
+function submittedInputs(sources = SOURCES, remappings = REMAPPINGS): unknown {
+  const shown = Object.entries(sources).map(([file, content]) => [file, { content }]);
+  return { settings: { remappings }, sources: Object.fromEntries(shown) };
+}
+
+const INPUTS = recordedInputs();
+const SUBMITTED = submittedInputs();
 
 /** The environment that makes the forge stub answer with these inputs. */
 function forgeShows(inputs: unknown): Record<string, string> {
@@ -1037,7 +1064,7 @@ void test("a partial match this tree built is resubmitted to each explorer holdi
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
-      ...forgeShows(INPUTS),
+      ...forgeShows(SUBMITTED),
       ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
     });
 
@@ -1079,7 +1106,7 @@ void test("a full match is never resubmitted, even from the very build that made
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
-      ...forgeShows(INPUTS),
+      ...forgeShows(SUBMITTED),
       ...asking(dir, { default: "published" }),
     });
 
@@ -1102,7 +1129,7 @@ void test("the chain and forge are asked about a contract once, however many exp
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
-      ...forgeShows(INPUTS),
+      ...forgeShows(SUBMITTED),
       ...asking(dir, { default: "partial" }),
     });
     // Three explorers answer partial for the DVN; the fee lib, with no artifact, is never read.
@@ -1211,15 +1238,19 @@ async function keptOrResubmitted(
 
 void test("a partial match this tree built is kept when forge would submit other remappings", async () => {
   // What this repository's build does today: remappings recorded context-prefixed, submitted bare.
-  const built = { ...INPUTS, settings: { remappings: INPUTS.settings.remappings.map((r) => `:${r}`) } };
-  const { status, output, submitted } = await keptOrResubmitted(built, forgeShows(INPUTS));
+  const built = recordedInputs(
+    SOURCES,
+    REMAPPINGS.map((r) => `:${r}`)
+  );
+  const { status, output, submitted } = await keptOrResubmitted(built, forgeShows(SUBMITTED));
   assert.equal(status, 0, "a kept partial match is not a failure");
   assert.deepEqual(submitted, [], "a submission that cannot reproduce the build could only fail");
   assert.match(output, /Partial matches kept for: FdcVerifierDVN\./);
 });
 
 void test("a partial match this tree built is kept when forge would submit other sources", async () => {
-  const shown = { ...INPUTS, sources: { "contracts/dvn/implementation/FdcVerifierDVN.sol": {} } };
+  const [first] = Object.entries(SOURCES);
+  const shown = submittedInputs(Object.fromEntries([first!]));
   const { submitted } = await keptOrResubmitted(INPUTS, forgeShows(shown));
   assert.deepEqual(submitted, []);
 });
@@ -1232,13 +1263,42 @@ void test("a partial match this tree built is kept when forge will not say what 
 });
 
 void test("the same remappings in another order still reproduce the build", async () => {
-  const shown = { ...INPUTS, settings: { remappings: [...INPUTS.settings.remappings].reverse() } };
+  const shown = submittedInputs(SOURCES, [...REMAPPINGS].reverse());
   const { submitted } = await keptOrResubmitted(INPUTS, forgeShows(shown));
   assert.deepEqual(submitted, ["blockscout", "sourcify"]);
 });
 
 void test("a partial match this tree built is kept when its artifact records no metadata", async () => {
   // Nothing to compare forge's input against, so no way to know a submission would help.
-  const { submitted } = await keptOrResubmitted(null, forgeShows(INPUTS));
+  const { submitted } = await keptOrResubmitted(null, forgeShows(SUBMITTED));
   assert.deepEqual(submitted, []);
+});
+
+void test("a partial match this tree built is kept when a source has changed since the build", async () => {
+  // The same files at the same paths, one edited after the artifacts were written: the artifacts
+  // still match the deployment, but forge would submit the edit.
+  const edited = submittedInputs({ ...SOURCES, "dependencies/dep/Lib.sol": "library Lib { uint256 x; }" });
+  const { submitted } = await keptOrResubmitted(INPUTS, forgeShows(edited));
+  assert.deepEqual(submitted, []);
+});
+
+void test("a failing code read is unknown, and the rest of the batch still runs", async () => {
+  const { dir, log } = scratch("sepolia");
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: "ERROR" });
+  try {
+    // The DVN comes first and its read fails; the fee lib after it still has a submission due.
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { [`blockscout@${FEE_LIB}`]: "absent", default: "partial" }),
+    });
+    assert.equal(status, 0, "one failed read must not end the run");
+    assert.deepEqual(submittedFor(log, FEE_LIB), ["blockscout"], "the contract after it was still handled");
+    assert.deepEqual(submittedFor(log, DVN), [], "not knowing the build is not a reason to resubmit");
+    assert.doesNotMatch(output, /local build is not what was deployed/, "nor evidence of another build");
+  } finally {
+    await rpc.close();
+  }
 });

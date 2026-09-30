@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { globSync } from "node:fs";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, http, keccak256, stringToBytes } from "viem";
 import { type CompiledRuntime, isExactBuild } from "./reference-build.js";
 
 // Source verification on the block explorers, driven by the curated record
@@ -379,11 +379,12 @@ interface Artifact {
   rawMetadata?: string;
 }
 
-// The parts of compiler input that have been seen to differ between what forge
-// builds with and what it submits for verification.
+// The parts of compiler input that can differ between what forge built with and
+// what it would submit: metadata records each source's hash, a submission its
+// content.
 interface CompilerInputs {
   settings?: { remappings?: string[] };
-  sources?: Record<string, unknown>;
+  sources?: Record<string, { keccak256?: string; content?: string }>;
 }
 
 // Contracts whose local build was found to differ from what was deployed. Not
@@ -406,8 +407,15 @@ async function deployedBuild(address: string, contractName: string): Promise<"th
   if (runtime === undefined) {
     return "unknown";
   }
+  let code: `0x${string}` | undefined;
+  try {
+    code = await client.getCode({ address: address as `0x${string}` });
+  } catch {
+    // A failed read says nothing about which build is deployed, and must not
+    // end the batch: the contracts after this one still need their run.
+    return "unknown";
+  }
   // viem answers undefined for an address with no code.
-  const code = await client.getCode({ address: address as `0x${string}` });
   if (code === undefined) {
     return "unknown";
   }
@@ -443,9 +451,17 @@ function forgeWouldReproduce(address: string, sourcePath: string, contractName: 
   // Order-insensitive: the strings are what solc records.
   const same = (a: string[], b: string[]): boolean =>
     a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const builtSources = built.sources ?? {};
+  const sentSources = submitted.sources ?? {};
   return (
     same(built.settings?.remappings ?? [], submitted.settings?.remappings ?? []) &&
-    same(Object.keys(built.sources ?? {}), Object.keys(submitted.sources ?? {}))
+    same(Object.keys(builtSources), Object.keys(sentSources)) &&
+    // By content: a source edited since the build keeps its path.
+    Object.entries(sentSources).every(
+      ([path, source]) =>
+        source.content !== undefined &&
+        keccak256(stringToBytes(source.content)).toLowerCase() === (builtSources[path]?.keccak256 ?? "").toLowerCase()
+    )
   );
 }
 

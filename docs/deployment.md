@@ -372,8 +372,8 @@ possibly someone else's. When the deployed code is byte for byte what this
 tree builds, metadata included, only a submission from this tree could
 replace it, and only if forge submits that build's inputs exactly. So the run
 first asks forge what it would send (`--show-standard-json-input`) and
-compares its remappings and source files with the build's own metadata,
-resubmitting only when they agree. Here they currently do not: the build
+compares its remappings, and its source files by content hash, with the
+build's own metadata, resubmitting only when they agree. Here they currently do not: the build
 passes remappings with their contexts expanded to absolute paths, and the
 submission passes them unexpanded. Such partial matches are kept, and the run
 names them.
