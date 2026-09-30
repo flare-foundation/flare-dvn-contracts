@@ -7,9 +7,6 @@ export interface CompiledRuntime {
   immutableReferences?: Record<string, { start: number; length: number }[]>;
 }
 
-// CBOR text string "solc": solc writes this key into every metadata block.
-const SOLC_KEY = Buffer.from("64736f6c63", "hex");
-
 /**
  * The code without the CBOR metadata solc appends, or unchanged when it
  * carries none. The metadata hashes sources and settings - remappings
@@ -19,11 +16,62 @@ export function withoutMetadata(code: Buffer): Buffer {
   if (code.length < 2) {
     return code;
   }
-  const start = code.length - 2 - code.readUInt16BE(code.length - 2);
-  if (start < 0 || !code.subarray(start, code.length - 2).includes(SOLC_KEY)) {
-    return code;
+  const end = code.length - 2;
+  const start = end - code.readUInt16BE(end);
+  return isSolcMetadata(code, start, end) ? code.subarray(0, start) : code;
+}
+
+/**
+ * Whether `code[start, end)` is the metadata map solc writes - {ipfs, bzzr0 or
+ * bzzr1: bytes; solc: bytes or text; experimental?: bool} - decoded to its last
+ * byte. Decoded rather than searched: a plausible length and the bytes of
+ * "solc" can both occur in code, and taking them for metadata would strip code
+ * that runs.
+ */
+function isSolcMetadata(code: Buffer, start: number, end: number): boolean {
+  const header = code[start];
+  // The short form only, which counts up to 23 entries in the header itself:
+  // solc writes three at most, and a longer form read as short miscounts.
+  if (header === undefined || header >> 5 !== 5 || (header & 0x1f) >= 24) {
+    return false;
   }
-  return code.subarray(0, start);
+  let at = start + 1;
+  let sawSolc = false;
+  for (let entries = header & 0x1f; entries > 0; entries -= 1) {
+    const key = cborString(code, at, 3);
+    if (key === undefined) {
+      return false;
+    }
+    sawSolc ||= code.subarray(key.from, key.to).toString("latin1") === "solc";
+    at = key.to;
+    if (code[at] === 0xf4 || code[at] === 0xf5) {
+      at += 1;
+      continue;
+    }
+    const value = cborString(code, at, 2) ?? cborString(code, at, 3);
+    if (value === undefined) {
+      return false;
+    }
+    at = value.to;
+  }
+  return sawSolc && at === end;
+}
+
+/** The content of a CBOR byte (2) or text (3) string at `at`, in the short forms solc uses. */
+function cborString(code: Buffer, at: number, major: 2 | 3): { from: number; to: number } | undefined {
+  const head = code[at];
+  if (head === undefined || head >> 5 !== major) {
+    return undefined;
+  }
+  const info = head & 0x1f;
+  if (info < 24) {
+    return { from: at + 1, to: at + 1 + info };
+  }
+  const length = code[at + 1];
+  if (info > 24 || length === undefined) {
+    return undefined;
+  }
+  return { from: at + 2, to: at + 2 + length };
 }
 
 // A copy with the immutable ranges zeroed; the input is shared across

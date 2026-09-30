@@ -8,7 +8,10 @@
  *   - an immutable not holding the implementation's own address is not, however identical the rest;
  *   - a shorter runtime is skipped, not thrown on - the __self check must run before any masking;
  *   - a tail without solc's key is not metadata, however plausible its length field;
- *   - a length field longer than the code does not reach back past the start.
+ *   - a length field longer than the code does not reach back past the start;
+ *   - the tail is metadata only if it decodes as solc's map to its last byte - a map header, text
+ *     keys, a "solc" key, byte, text or boolean values, nothing after - so code that merely
+ *     contains the bytes of "solc" ahead of a plausible length is never stripped.
  *
  * isExactBuild is stricter - whether this build produced the code, not only whether it runs the
  * same - so there the metadata counts:
@@ -94,4 +97,69 @@ void test("a build that differs only in metadata is not the exact build", () => 
 void test("a runtime too short for the immutable offsets is not the exact build, and is not thrown on", () => {
   // Masking at byte 4 onward would run past these four bytes and throw.
   assert.equal(isExactBuild(compiled(metadata("aa")), Buffer.from(HEAD, "hex")), false);
+});
+
+/** `hex` followed by its length, as solc appends metadata: the tail withoutMetadata inspects. */
+function withLength(hex: string): string {
+  const clean = hex.replace(/ /g, "");
+  return clean + (clean.length / 2).toString(16).padStart(4, "0");
+}
+
+const CODE = `${HEAD}${BODY}`;
+const SOLC = "64736f6c63 43000823"; // "solc": bytes(3)
+
+void test("two programs without metadata that differ are not the same build", () => {
+  // Each contains the bytes of "solc" ahead of a length that reaches back to its first byte:
+  // searching for the key alone stripped both to nothing and called them equal.
+  const answers42 = Buffer.from("602a60005260206000f364736f6c63000f", "hex");
+  const answers43 = Buffer.from("602b60005260206000f364736f6c63000f", "hex");
+  assert.equal(isCompiledRuntime({ object: answers42.toString("hex") }, answers43, IMPLEMENTATION), false);
+});
+
+void test("under two bytes is returned as it is", () => {
+  const one = Buffer.from("00", "hex");
+  assert.deepEqual(withoutMetadata(one), one);
+});
+
+void test("a tail that does not open with a map header is not metadata", () => {
+  const code = Buffer.from(CODE + withLength(`02 6469706673 5822 ${"aa".repeat(34)} ${SOLC}`), "hex");
+  assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("a well-formed map without a solc key is not metadata", () => {
+  const code = Buffer.from(CODE + withLength(`a1 6469706673 5822 ${"aa".repeat(34)}`), "hex");
+  assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("a map whose key is not text is not metadata", () => {
+  const code = Buffer.from(CODE + withLength("a1 44736f6c63 43000823"), "hex");
+  assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("bytes left over after the map are not metadata", () => {
+  const code = Buffer.from(CODE + withLength(`a1 ${SOLC} 00`), "hex");
+  assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("a boolean entry, as solc writes for experimental features, is still metadata", () => {
+  const code = Buffer.from(CODE + withLength(`a2 6c6578706572696d656e74616c f5 ${SOLC}`), "hex");
+  assert.deepEqual(withoutMetadata(code), Buffer.from(CODE, "hex"));
+});
+
+void test("a compiler version written as text, as prereleases are, is still metadata", () => {
+  const code = Buffer.from(CODE + withLength("a1 64736f6c63 65 302e382e33"), "hex");
+  assert.deepEqual(withoutMetadata(code), Buffer.from(CODE, "hex"));
+});
+
+void test("a string with a two-byte length is not read as one with a one-byte length", () => {
+  // Read as a one-byte length this would decode cleanly; solc never writes the longer form.
+  const code = Buffer.from(CODE + withLength("a1 64736f6c63 59 03 000823"), "hex");
+  assert.deepEqual(withoutMetadata(code), code);
+});
+
+void test("a map header that carries its count in the next byte is not read as a count of 24", () => {
+  // b8 means "count follows"; read as short it counts 24, and one solc entry plus 23 empty ones
+  // decode cleanly to the length field. solc never writes the long form.
+  const code = Buffer.from("6000b864736f6c6343000823" + "6060".repeat(23) + "0038", "hex");
+  assert.deepEqual(withoutMetadata(code), code);
 });

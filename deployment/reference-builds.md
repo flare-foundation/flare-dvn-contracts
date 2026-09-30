@@ -33,7 +33,9 @@ matches and proves nothing.
 It can also differ in the metadata solc appends, which hashes the sources and
 settings - remappings included - and so moves when a dependency is added for
 an unrelated contract without a byte that runs changing. The comparison
-therefore zeroes the immutable ranges and strips the metadata, and ties a
+therefore zeroes the immutable ranges and strips the metadata - recognized by
+decoding it as the map solc writes, never by searching for it, since the bytes
+it contains can occur in code - and ties a
 deployed implementation's *executable code* to this snapshot: the code that
 runs, and with it the storage layout the upgrade gate guards. The hashes above
 are of the compiled object as built; an implementation built with other
