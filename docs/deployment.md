@@ -5,7 +5,7 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
 ```
 
 Arguments after `<network>` pass through to `forge script`, so a keystore
@@ -110,21 +110,27 @@ numbers. An empty `dstConfigs` is legitimate — a receive-only chain — and
 warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
-exists for it; the tracked configs use `testETH` (Sepolia) and `testFLR`
-(Coston2). A chain FDC cannot attest ships `"sendLibs": []` and is
-receive-only: no DVN could verify a packet that left it. Every chain tracked
-today is a source, so nothing is in that shape at the moment — but it is the
-shape a new chain arrives in, before FDC covers it. Enabling the send side
-later takes **both** halves — give it a `sendLibs` entry *and* add `srcEid`
-sources carrying its new `fdcSourceId` to every chain meant to receive from
-it. Allowlisting a send library on its own would sell jobs for a route
-nothing can verify.
+exists for it; the tracked configs use `testETH` (Sepolia), `testFLR`
+(Coston2) and `testARB` (Arbitrum Sepolia). A chain FDC cannot attest ships
+`"sendLibs": []` and is receive-only: no DVN could verify a packet that left
+it. Every tracked chain is a source today, but that is the shape a new chain
+arrives in until FDC covers it. Enabling its send side takes three pieces:
+a `sendLibs` entry and a `dstConfigs` entry per destination on the new
+chain, and a `srcEid` source carrying its `fdcSourceId` on every chain
+meant to receive from it. Allowlisting a send library without that last
+piece would sell jobs for a route nothing can verify; leaving out
+`dstConfigs` fails safe, since the quote reverts `UnknownDst`.
 
 ## Current readiness
 
-`coston2` and `sepolia` are deployed and their configs describe what is
-running. `local` is not:
+`coston2`, `sepolia` and `arbitrum-sepolia` are deployed and their configs
+describe what is running. `local` is not:
 
+- The three testnets send to and receive from one another. Sending *from*
+  `arbitrum-sepolia` also needs FDC to attest `testARB` transactions, a
+  pair FDC's fee registry accepts. `arbitrum-sepolia` names the same 3-of-9
+  Safe as `sepolia`, which exists on Arbitrum Sepolia at the same address
+  with the same owners.
 - Both meshes have their canonical account. The mainnet mesh's
   `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
   they deploy at the rehearsal-salt address and claim nothing
@@ -133,8 +139,8 @@ running. `local` is not:
   the address its canonical account reaches with the production salt — so
   its runs land there or abort. The addresses in `deployment/deploys/`
   predate that and are rehearsal stacks from the mesh's previous account.
-- Both testnet configs name a governance multisig as `owner` and no longer
-  declare `keepDeployerAsOwner`, so the run arms a one-hour timelock and
+- All three testnet configs name a governance multisig as `owner` and none
+  declares `keepDeployerAsOwner`, so the run arms a one-hour timelock and
   then hands every proxy over as its last step. The duration is set while
   the deployer still owns the proxy and the delay is still zero, so it
   applies at once; every owner call after the transfer waits. The pauser and
@@ -204,11 +210,11 @@ neither it nor anything else:
   A wrong value charges the genuinely exempt destination for a relay that
   never happens, and silently exempts whichever chain was named if anyone
   later prices it. For the tracked configs that chain is Coston2, whose
-  Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while both
-  testnet mirrors return zero (checked 2026-07-30). It is one value per
-  mesh, not per chain: every fee lib in
-  a Coston2-FDC mesh carries `40294`, including those on Sepolia and Base
-  Sepolia whose own endpoint ids differ.
+  Relay returns `0xA90Db6D10F856799b10ef2A77EBCbF460aC71e52` while the
+  Sepolia and Arbitrum Sepolia mirrors return zero (checked 2026-09-29). It
+  is one value per mesh, not per chain: every fee lib in a Coston2-FDC mesh
+  carries `40294`, including those on Sepolia and Arbitrum Sepolia whose
+  own endpoint ids differ.
 - **A counterfeit CREATE3 factory**, checked by pinned runtime code hash
   rather than by address alone. The keyless CREATE2 deployer is hash-checked
   only when the factory is absent and has to be placed; on a chain that
@@ -338,8 +344,9 @@ and checks what actually landed:
   **present**, that each ERC-1967 slot points at this run's implementation,
   and that each implementation **is one of the frozen reference builds**
   under `deployment/build-info-v*/` — compared with the UUPS `__self`
-  immutable masked on both sides, since a raw codehash can never match
-  (see `deployment/reference-builds.md`);
+  immutable masked on both sides, since a raw codehash can never match, and
+  solc's metadata stripped, since a remapping moves it without changing a
+  byte that runs (see `deployment/reference-builds.md`);
 - owner and timelock state, the DVN's wiring and message libraries, and
   the complete enumerable source and destination configuration.
 
@@ -358,6 +365,26 @@ the record is re-checked far more often than it changes, and a run with
 nothing to publish finishes in seconds instead of paying Blockscout's
 spacing per contract. An explorer that will not answer — throttled, or
 unreachable — is submitted to rather than assumed empty.
+
+The exception is a partial match, which explorers attach to a new deployment
+by themselves, matching it against source verified elsewhere — for a proxy,
+possibly someone else's. When the deployed code is byte for byte what this
+tree builds, metadata included, only a submission from this tree could
+replace it, and only if forge submits that build's inputs exactly. So the run
+first asks forge what it would send (`--show-standard-json-input`) and
+compares its remappings, and its source files by content hash, with the
+build's own metadata, resubmitting only when they agree. Here they currently do not: the build
+passes remappings with their contexts expanded to absolute paths, and the
+submission passes them unexpanded. Such partial matches are kept, and the run
+names them.
+
+Otherwise the partial match is left as it is, and the run ends by naming the
+contract. Either the artifacts are stale — forge's cache can keep artifacts
+that a fresh build would change, and `forge build --force` rebuilds them — or
+the tree has moved on since the deploy, and only the commit that deployed can
+do better.
+The same summary covers constructor arguments that had to be guessed
+because the recorded initcode is another build's.
 
 ```bash
 pnpm verify_dvn <network>                             # re-run verification

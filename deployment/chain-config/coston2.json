@@ -15,6 +15,12 @@
       "fdcSourceId": "0x7465737445544800000000000000000000000000000000000000000000000000",
       "srcEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
       "requiredConfirmations": 2
+    },
+    {
+      "srcEid": 40231,
+      "fdcSourceId": "0x7465737441524200000000000000000000000000000000000000000000000000",
+      "srcEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
+      "requiredConfirmations": 2
     }
   ],
   "feeLib": {
@@ -29,6 +35,11 @@
   "dstConfigs": [
     {
       "dstEid": 40161,
+      "fixedUsd": "1000000000000",
+      "minFeeWei": "1000000000000"
+    },
+    {
+      "dstEid": 40231,
       "fixedUsd": "1000000000000",
       "minFeeWei": "1000000000000"
     }

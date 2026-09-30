@@ -1,0 +1,47 @@
+{
+  "relay": "0x5017728F117501A24EF9C3756C07f0d564598596",
+  "receiveUln302": "0x75Db67CDab2824970131D5aa9CECfC9F69c69636",
+  "localEid": 40231,
+  "owner": "0x7F40b5B310c6CCfd6025D9bFc1FE6dB30aa0741b",
+  "timelockDurationSeconds": 3600,
+  "pausers": [],
+  "unpausers": [],
+  "sendLibs": [
+    "0x4f7cd4DA19ABB31b0eC98b9066B9e857B1bf9C0E"
+  ],
+  "srcConfigs": [
+    {
+      "srcEid": 40294,
+      "fdcSourceId": "0x74657374464c5200000000000000000000000000000000000000000000000000",
+      "srcEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
+      "requiredConfirmations": 2
+    },
+    {
+      "srcEid": 40161,
+      "fdcSourceId": "0x7465737445544800000000000000000000000000000000000000000000000000",
+      "srcEndpointV2": "0x6EDCE65403992e310A62460808c4b910D972f10f",
+      "requiredConfirmations": 2
+    }
+  ],
+  "feeLib": {
+    "priceFeed": "0x2cA20802fd1Fd9649bA8Aa7E50F0C82b479f35fe",
+    "srcNativeDecimals": 18,
+    "verifyGasUnits": 350000,
+    "verifyCallDataSize": 8000,
+    "rootRelayGasUnits": 100000,
+    "rootRelayCallDataSize": 800,
+    "fdcHomeEid": 40294
+  },
+  "dstConfigs": [
+    {
+      "dstEid": 40294,
+      "fixedUsd": "1000000000000",
+      "minFeeWei": "0"
+    },
+    {
+      "dstEid": 40161,
+      "fixedUsd": "1000000000000",
+      "minFeeWei": "0"
+    }
+  ]
+}

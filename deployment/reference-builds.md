@@ -25,16 +25,25 @@ Compiled runtime bytecode, read from the snapshot:
 | `FdcVerifierDVN` | `0xa3bab0d6ddec6acaf296ef1982eee459b797a4c16bcbf769cec51d8f96eed3c5` | (4411, 32), (4597, 32) |
 | `FdcDVNFeeLib` | `0xf8067a3346b26d698864ead5a0bcc75ef9ba3200f3d69747cb67c0ab3cf102fa` | (2584, 32), (2768, 32) |
 
-On-chain code differs from the compiled bytes only inside the immutable ranges:
+On-chain code differs from the compiled bytes inside the immutable ranges:
 UUPS's `__self`, filled with the implementation's own address at construction.
-The compiled object holds zeros there, so the hashes above are what on-chain
-code hashes to once those ranges are zeroed. A raw codehash comparison never
-matches and proves nothing; the masked one ties a deployed implementation to
-this exact compilation.
+The compiled object holds zeros there, so a raw codehash comparison never
+matches and proves nothing.
+
+It can also differ in the metadata solc appends, which hashes the sources and
+settings - remappings included - and so moves when a dependency is added for
+an unrelated contract without a byte that runs changing. The comparison
+therefore zeroes the immutable ranges and strips the metadata - recognized by
+decoding it as the map solc writes, never by searching for it, since the bytes
+it contains can occur in code - and ties a
+deployed implementation's *executable code* to this snapshot: the code that
+runs, and with it the storage layout the upgrade gate guards. The hashes above
+are of the compiled object as built; an implementation built with other
+remappings matches without hashing to them.
 
 ### Deployments
 
-`pnpm verify_dvn <network>` performs the masked comparison against every
+`pnpm verify_dvn <network>` performs that comparison against every
 `build-info-v*/` and names the one it matched, so these rows are re-checkable
 rather than a claim recorded once.
 
@@ -44,10 +53,19 @@ rather than a claim recorded once.
 | Coston2 | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 36/36 |
 | Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 37/37 |
 | Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 37/37 |
+| Arbitrum Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-29, 42/42 |
+| Arbitrum Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-29, 42/42 |
 
-Each implementation carries the same address on both chains. Only the DVN
-proxy is deterministic by construction; the implementations and the fee-lib
-proxy are nonce deployments that coincided because the canonical account ran
-the same sequence on both chains. Nothing preserves that, so do not treat a
-shared implementation address as an invariant - the masked comparison above is
-what ties code to this snapshot.
+Each implementation carries the same address on all three chains. Only the
+DVN proxy is deterministic by construction; the implementations and the
+fee-lib proxy are nonce deployments that coincided because the canonical
+account ran the same sequence on each. Nothing preserves that, so do not treat
+a shared implementation address as an invariant - the comparison above is what
+ties code to this snapshot. Arbitrum Sepolia shows how thin the coincidence is:
+rehearsed with no destinations configured, its run skipped one transaction and
+the DVN implementation came out one nonce earlier, at another address.
+
+Arbitrum Sepolia's implementations match this snapshot's executable code but
+not its metadata. They were built from a tree whose remappings had since
+changed, which moves every contract's metadata without changing a byte that
+runs.

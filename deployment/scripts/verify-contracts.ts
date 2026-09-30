@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { globSync } from "node:fs";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, http, keccak256, stringToBytes } from "viem";
+import { type CompiledRuntime, isExactBuild } from "./reference-build.js";
 
 // Source verification on the block explorers, driven by the curated record
 // save-deployed-addresses.ts writes. Separate from verify-deployment.ts,
@@ -34,8 +35,13 @@ interface Explorer {
  * "no source here" would turn a burst of refused queries into a burst of
  * submissions - rebuilding the rate-limiting the spacing below exists to
  * avoid. Unknown therefore submits, but pays the full wait first.
+ *
+ * `partial` marks source that matches the code but not its metadata - the
+ * kind an explorer attaches by itself, matching a new deployment against
+ * source already verified elsewhere.
  */
-type SourceStatus = { state: "published"; detail: string } | { state: "absent" } | { state: "unknown"; why: string };
+type SourceStatus =
+  { state: "published"; detail: string; partial: boolean } | { state: "absent" } | { state: "unknown"; why: string };
 
 // A status query answers in a second or dies; an explorer that hangs must not
 // hold the run, since submitting anyway is a perfectly good answer.
@@ -164,7 +170,8 @@ async function blockscoutStatus(apiBase: string, address: string): Promise<Sourc
   if (body.is_verified !== true) {
     return { state: "absent" };
   }
-  return { state: "published", detail: body.is_partially_verified === true ? "partial match" : "full match" };
+  const partial = body.is_partially_verified === true;
+  return { state: "published", detail: partial ? "partial match" : "full match", partial };
 }
 
 // Chain-agnostic, keyless, and owned by no explorer, so the record outlives
@@ -186,11 +193,7 @@ function sourcify(id: number): Explorer {
 // database.
 const SOURCIFY_SERVER = "https://sourcify.dev/server";
 
-/**
- * A partial match counts as published: it verifies the bytecode and differs
- * only in metadata, and nothing here could improve it anyway - a resubmission
- * would have to come from the build that produced the deployment.
- */
+/** `match` is Sourcify's partial match; only `exact_match` covers the metadata. */
 async function sourcifyStatus(id: number, address: string): Promise<SourceStatus> {
   const answer = await ask(`${SOURCIFY_SERVER}/v2/contract/${id}/${address}`);
   if ("why" in answer) {
@@ -203,7 +206,7 @@ async function sourcifyStatus(id: number, address: string): Promise<SourceStatus
     return { state: "unknown", why: `HTTP ${answer.code}` };
   }
   const match = (answer.body as { match?: string | null }).match;
-  return match ? { state: "published", detail: match } : { state: "absent" };
+  return match ? { state: "published", detail: match, partial: match !== "exact_match" } : { state: "absent" };
 }
 
 // One Etherscan V2 key covers every chain they support, so one variable serves
@@ -246,7 +249,7 @@ async function etherscanStatus(key: string, id: number, address: string): Promis
     return { state: "unknown", why: typeof body.result === "string" ? body.result : (body.message ?? "refused") };
   }
   const source = (body.result[0] as { SourceCode?: string } | undefined)?.SourceCode;
-  return source ? { state: "published", detail: "source published" } : { state: "absent" };
+  return source ? { state: "published", detail: "source published", partial: false } : { state: "absent" };
 }
 
 function explorersFor(name: string, id: number): (Explorer | undefined)[] {
@@ -269,6 +272,12 @@ function explorersFor(name: string, id: number): (Explorer | undefined)[] {
     // fallback below is exactly the kind of change that would silently end it.
     case "sepolia":
       return [blockscout("https://eth-sepolia.blockscout.com/api/"), etherscan("sepolia", id), sourcify(id)];
+    case "arbitrum-sepolia":
+      return [
+        blockscout("https://arbitrum-sepolia.blockscout.com/api/"),
+        etherscan("arbitrum-sepolia", id),
+        sourcify(id),
+      ];
     default:
       return [];
   }
@@ -288,6 +297,7 @@ const CHAIN_IDS: Record<string, number> = {
   flare: 14,
   songbird: 19,
   sepolia: 11155111,
+  "arbitrum-sepolia": 421614,
 };
 
 // Public Blockscout instances rate-limit hard: eight submissions back to back
@@ -349,7 +359,8 @@ if (!rpcUrl) {
 // another chain's URL. forge reads the deployed bytecode through this RPC to
 // match it against the source, so a wrong chain fails as if the source were
 // wrong. Asked before the first submission, as verify-deployment.ts asks it.
-const answeredChainId = await createPublicClient({ transport: http(rpcUrl) }).getChainId();
+const client = createPublicClient({ transport: http(rpcUrl) });
+const answeredChainId = await client.getChainId();
 if (answeredChainId !== chainId) {
   throw new Error(`${rpcEnvVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
 }
@@ -364,6 +375,94 @@ if (answeredChainId !== chainId) {
 interface Artifact {
   abi: { type?: string; inputs?: unknown[] }[];
   bytecode: { object: string };
+  deployedBytecode?: CompiledRuntime;
+  rawMetadata?: string;
+}
+
+// The parts of compiler input that can differ between what forge built with and
+// what it would submit: metadata records each source's hash, a submission its
+// content.
+interface CompilerInputs {
+  settings?: { remappings?: string[] };
+  sources?: Record<string, { keccak256?: string; content?: string }>;
+}
+
+// Contracts whose local build was found to differ from what was deployed. Not
+// a failure, but the reason a partial match was kept or constructor arguments
+// guessed, and the remedy lies outside this script - so the run names them.
+const unlikeTheDeployment = new Set<string>();
+
+// Contracts this tree built whose partial matches were kept anyway, because
+// forge would not submit the build's own inputs. Named for the same reason.
+const unreproducible = new Set<string>();
+
+/**
+ * Which build produced the code at `address`: "this" when its runtime matches
+ * the local artifact byte for byte, metadata included - the only case in which
+ * a resubmission can upgrade a partial match. "unknown" when there is nothing
+ * to compare, no artifact or no code, which is not evidence of another build.
+ */
+async function deployedBuild(address: string, contractName: string): Promise<"this" | "other" | "unknown"> {
+  const runtime = artifactFor(contractName)?.deployedBytecode;
+  if (runtime === undefined) {
+    return "unknown";
+  }
+  let code: `0x${string}` | undefined;
+  try {
+    code = await client.getCode({ address: address as `0x${string}` });
+  } catch {
+    // A failed read says nothing about which build is deployed, and must not
+    // end the batch: the contracts after this one still need their run.
+    return "unknown";
+  }
+  // viem answers undefined for an address with no code.
+  if (code === undefined) {
+    return "unknown";
+  }
+  return isExactBuild(runtime, Buffer.from(code.slice(2), "hex")) ? "this" : "other";
+}
+
+/**
+ * Whether forge's own verification input would reproduce this build: it would
+ * submit the remappings and the source files the build's metadata records.
+ * They can differ even for the exact build - forge can build with remapping
+ * contexts expanded to absolute paths and submit them unexpanded - and then an
+ * explorer compiling the submission gets other metadata, so a partial match
+ * could never become exact. Anything uncertain answers no.
+ */
+function forgeWouldReproduce(address: string, sourcePath: string, contractName: string): boolean {
+  const recorded = artifactFor(contractName)?.rawMetadata;
+  if (recorded === undefined) {
+    return false;
+  }
+  let built: CompilerInputs;
+  let submitted: CompilerInputs;
+  try {
+    built = JSON.parse(recorded) as CompilerInputs;
+    const shown = execFileSync(
+      "forge",
+      ["verify-contract", address, `${sourcePath}:${contractName}`, "--show-standard-json-input"],
+      { stdio: ["ignore", "pipe", "ignore"] }
+    );
+    submitted = JSON.parse(shown.toString()) as CompilerInputs;
+  } catch {
+    return false;
+  }
+  // Order-insensitive: the strings are what solc records.
+  const same = (a: string[], b: string[]): boolean =>
+    a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const builtSources = built.sources ?? {};
+  const sentSources = submitted.sources ?? {};
+  return (
+    same(built.settings?.remappings ?? [], submitted.settings?.remappings ?? []) &&
+    same(Object.keys(builtSources), Object.keys(sentSources)) &&
+    // By content: a source edited since the build keeps its path.
+    Object.entries(sentSources).every(
+      ([path, source]) =>
+        source.content !== undefined &&
+        keccak256(stringToBytes(source.content)).toLowerCase() === (builtSources[path]?.keccak256 ?? "").toLowerCase()
+    )
+  );
 }
 
 /** The compiled artifact, or undefined when this contract has not been built here. */
@@ -482,6 +581,9 @@ function constructorArgs(address: string, contractName: string): string[] {
     console.log(`  (${address} has ${found.size} different recorded deployments - letting forge guess)`);
     return guess;
   }
+  if (sawAddressUnmatched) {
+    unlikeTheDeployment.add(contractName);
+  }
   console.log(
     sawAddressUnmatched
       ? `  (${address} was deployed from a different build than the current artifacts - letting forge guess)`
@@ -540,6 +642,10 @@ for (const contract of contracts) {
   // build that has moved on - neither of which concerns a run that submits
   // nothing.
   let argsFlag: string[] | undefined;
+  // Asked once per contract, and only if some explorer holds a partial match.
+  let build: "this" | "other" | "unknown" | undefined;
+  // Asked once per contract, and only for a partial match this tree built.
+  let reproducible: boolean | undefined;
 
   for (const explorer of explorers) {
     // Asked before submitting, because most runs have nothing to do: the
@@ -557,14 +663,37 @@ for (const contract of contracts) {
     lastContactAt.set(explorer.label, Date.now());
 
     if (status.state === "published") {
-      // Not "verified": what is published there is source someone submitted,
-      // which is not itself proof that this address holds the deployment we
-      // mean. That is verify-deployment.ts's question, and it stays there.
-      console.log(
-        `\n${contract.name} at ${contract.address} already has source on ${explorer.label} (${status.detail})`
-      );
-      skipped += 1;
-      continue;
+      // A partial match from this very build is upgraded rather than kept:
+      // explorers attach one to every new deployment of these contracts,
+      // matching against source verified elsewhere - for a proxy, even a
+      // stranger's - and only a submission from the exact build replaces it.
+      if (status.partial) {
+        build ??= await deployedBuild(contract.address, contractName);
+      }
+      if (
+        build === "this" &&
+        status.partial &&
+        (reproducible ??= forgeWouldReproduce(contract.address, matches[0] ?? "", contractName))
+      ) {
+        console.log(
+          `\n${contract.name} at ${contract.address} has only a partial match on ${explorer.label}, and this tree built it - resubmitting`
+        );
+      } else {
+        // Not "verified": what is published there is source someone submitted,
+        // which is not itself proof that this address holds the deployment we
+        // mean. That is verify-deployment.ts's question, and it stays there.
+        console.log(
+          `\n${contract.name} at ${contract.address} already has source on ${explorer.label} (${status.detail})`
+        );
+        if (build === "other") {
+          unlikeTheDeployment.add(contractName);
+        }
+        if (status.partial && build === "this" && reproducible === false) {
+          unreproducible.add(contractName);
+        }
+        skipped += 1;
+        continue;
+      }
     }
     if (status.state === "unknown") {
       console.log(`\n${explorer.label} would not say whether ${contract.address} has source: ${status.why}`);
@@ -626,6 +755,18 @@ for (const contract of contracts) {
 
 if (skipped > 0) {
   console.log(`\n${skipped} submission(s) skipped: that explorer already has source`);
+}
+// Before the exit code, since a failed run is the one most likely to need it.
+if (unlikeTheDeployment.size > 0) {
+  console.log(`\nThe local build is not what was deployed for: ${[...unlikeTheDeployment].join(", ")}.`);
+  console.log("  If nothing has changed since the deploy, the artifacts are probably stale - forge's cache can");
+  console.log("  keep artifacts that a fresh build would change - so rebuild with `forge build --force` and run");
+  console.log("  this again. If the tree has moved on since, verify from the commit that deployed.");
+}
+if (unreproducible.size > 0) {
+  console.log(`\nPartial matches kept for: ${[...unreproducible].join(", ")}.`);
+  console.log("  This tree built them, but forge would not submit the build's own remappings or sources,");
+  console.log("  so no explorer compiling the submission could reach an exact match.");
 }
 if (failed.length > 0) {
   console.log(`\n${failed.length} of ${attempted} submission(s) failed:`);

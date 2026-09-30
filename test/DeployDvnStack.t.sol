@@ -737,7 +737,7 @@ contract DeployDvnStackTest is Test {
 
         // Songbird (19) sits with the testnets deliberately: LayerZero has no
         // endpoint there yet, so it is not in the mainnet mesh.
-        uint256[4] memory testnets = [uint256(114), 11155111, 31337, 19];
+        uint256[5] memory testnets = [uint256(114), 11155111, 421614, 31337, 19];
         for (uint256 i = 0; i < testnets.length; i++) {
             vm.chainId(testnets[i]);
             assertFalse(harness.isMainnetChain(), "testnet chain id read as mainnet");
@@ -1183,6 +1183,8 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.network(), "coston2");
         vm.chainId(11155111);
         assertEq(harness.network(), "sepolia");
+        vm.chainId(421614);
+        assertEq(harness.network(), "arbitrum-sepolia");
         vm.chainId(31337);
         assertEq(harness.network(), "local");
     }

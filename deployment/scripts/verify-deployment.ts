@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { Abi } from "viem";
 import { createPublicClient, getAddress, http, keccak256 } from "viem";
+import { isCompiledRuntime } from "./reference-build.js";
 
 // Post-broadcast verification: reads the target chain and compares what
 // actually landed against the chain config and the pinned constants, before
@@ -23,6 +24,7 @@ const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076c
 const CHAIN_IDS: Record<string, number> = {
   coston2: 114,
   sepolia: 11155111,
+  "arbitrum-sepolia": 421614,
   local: 31337,
 };
 
@@ -94,9 +96,10 @@ function deployedAddress(output: string, name: string): `0x${string}` {
 // The frozen reference builds under deployment/build-info-v*/, which the
 // upgrade gate validates against. A deployed implementation must be one of
 // them - otherwise the gate is guarding a layout that is not what is live.
-// On-chain code differs from the compiled runtime only inside the immutable
-// ranges (UUPS's __self, filled at construction), so both sides are compared
-// with those ranges zeroed; a raw codehash can never match.
+// On-chain code differs from the compiled runtime inside the immutable ranges
+// (UUPS's __self, filled at construction) and, once a remapping or setting has
+// moved, in the metadata tail - so both sides are compared with the one zeroed
+// and the other stripped; a raw codehash can never match.
 type BuildInfo = {
   output: {
     contracts: Record<
@@ -123,25 +126,8 @@ function referenceBuildDirs(): string[] {
     .sort((a, b) => Number(a.slice("build-info-v".length)) - Number(b.slice("build-info-v".length)));
 }
 
-// A copy with the immutable ranges zeroed; the input is shared across
-// candidates and must not be touched.
-function masked(bytes: Buffer, ranges: { start: number; length: number }[]): Buffer {
-  const out = Buffer.from(bytes);
-  for (const { start, length } of ranges) {
-    out.fill(0, start, start + length);
-  }
-  return out;
-}
-
 // Returns the reference directory whose compiled runtime the deployed code
-// matches, or undefined. Lengths are compared before any offset is applied:
-// an older reference's immutable offsets can lie beyond a shorter runtime, and
-// that candidate must be skipped rather than abort the run. The only immutable
-// is UUPS's __self, which must hold the implementation's own address, so every
-// occurrence is checked for exactly that before it is masked - a runtime with
-// a wrong __self would refuse every upgrade and must not read as a match. An
-// immutable of any other shape fails the same test, so a future version that
-// adds one has to extend this check deliberately.
+// matches, or undefined.
 function matchingReferenceBuild(
   contractName: string,
   implementation: `0x${string}`,
@@ -149,23 +135,11 @@ function matchingReferenceBuild(
 ): string | undefined {
   const sourcePath = `contracts/dvn/implementation/${contractName}.sol`;
   const deployed = Buffer.from(deployedCode.replace(/^0x/, ""), "hex");
-  const self = Buffer.from(implementation.slice(2).toLowerCase().padStart(64, "0"), "hex");
   for (const dir of referenceBuildDirs()) {
     for (const file of fs.readdirSync(`deployment/${dir}`).filter((f) => f.endsWith(".json"))) {
       const info = JSON.parse(fs.readFileSync(`deployment/${dir}/${file}`, "utf8")) as BuildInfo;
       const compiled = info.output.contracts[sourcePath]?.[contractName]?.evm.deployedBytecode;
-      if (!compiled) {
-        continue;
-      }
-      const object = Buffer.from(compiled.object, "hex");
-      if (object.length !== deployed.length) {
-        continue;
-      }
-      const ranges = Object.values(compiled.immutableReferences ?? {}).flat();
-      if (!ranges.every(({ start, length }) => deployed.subarray(start, start + length).equals(self))) {
-        continue;
-      }
-      if (masked(object, ranges).equals(masked(deployed, ranges))) {
+      if (compiled && isCompiledRuntime(compiled, deployed, implementation)) {
         return dir;
       }
     }

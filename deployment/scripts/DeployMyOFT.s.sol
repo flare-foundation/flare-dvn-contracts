@@ -78,7 +78,7 @@ contract DeployMyOFT is Script {
     ///      catches a chain where it does not hold.
     function _endpointV2() internal view returns (address) {
         uint256 chainId = block.chainid;
-        if (chainId == 114 || chainId == 11155111) {
+        if (chainId == 114 || chainId == 11155111 || chainId == 421614) {
             return 0x6EDCE65403992e310A62460808c4b910D972f10f;
         }
         revert("no EndpointV2 recorded for this chain");
@@ -102,6 +102,9 @@ contract DeployMyOFT is Script {
         }
         if (chainId == 11155111) {
             return "sepolia";
+        }
+        if (chainId == 421614) {
+            return "arbitrum-sepolia";
         }
         if (chainId == 31337) {
             return "local";
