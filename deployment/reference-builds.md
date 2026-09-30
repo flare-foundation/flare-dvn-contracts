@@ -51,10 +51,19 @@ rather than a claim recorded once.
 | Coston2 | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 36/36 |
 | Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 37/37 |
 | Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 37/37 |
+| Arbitrum Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-29, 42/42 |
+| Arbitrum Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-29, 42/42 |
 
-Each implementation carries the same address on both chains. Only the DVN
-proxy is deterministic by construction; the implementations and the fee-lib
-proxy are nonce deployments that coincided because the canonical account ran
-the same sequence on both chains. Nothing preserves that, so do not treat a
-shared implementation address as an invariant - the comparison above is what
-ties code to this snapshot.
+Each implementation carries the same address on all three chains. Only the
+DVN proxy is deterministic by construction; the implementations and the
+fee-lib proxy are nonce deployments that coincided because the canonical
+account ran the same sequence on each. Nothing preserves that, so do not treat
+a shared implementation address as an invariant - the comparison above is what
+ties code to this snapshot. Arbitrum Sepolia shows how thin the coincidence is:
+rehearsed with no destinations configured, its run skipped one transaction and
+the DVN implementation came out one nonce earlier, at another address.
+
+Arbitrum Sepolia's implementations match this snapshot's executable code but
+not its metadata. They were built from a tree whose remappings had since
+changed, which moves every contract's metadata without changing a byte that
+runs.
