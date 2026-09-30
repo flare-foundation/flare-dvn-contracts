@@ -135,6 +135,14 @@ function scratch(network: string): { dir: string; log: string } {
     [
       "#!/usr/bin/env node",
       'const fs = require("node:fs");',
+      // Asked what it would submit, the stub prints FORGE_STANDARD_JSON - or fails, as forge can,
+      // when a case gives none. Counted apart from submissions, which the cases count exactly.
+      'if (process.argv.includes("--show-standard-json-input")) {',
+      `  fs.appendFileSync(${JSON.stringify(path.join(dir, "inputs.log"))}, "asked\\n");`,
+      "  if (process.env.FORGE_STANDARD_JSON === undefined) process.exit(1);",
+      "  process.stdout.write(process.env.FORGE_STANDARD_JSON);",
+      "  process.exit(0);",
+      "}",
       // The key forge would fall back to is recorded as the stub sees it, so a case can prove the
       // runner blanked it: what reaches an explorer must come through the arguments alone.
       `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({`,
@@ -178,6 +186,7 @@ function childEnvironment(dir: string, env: Record<string, string>): NodeJS.Proc
     "FORGE_FAIL_WHEN",
     "FAKE_EXPLORER_STATUS",
     "FAKE_EXPLORER_LOG",
+    "FORGE_STANDARD_JSON",
   ]) {
     if (!(name in env)) {
       delete childEnv[name];
@@ -975,7 +984,25 @@ function runtimeCode(hashByte: string): string {
 }
 
 /** An artifact carrying the runtime this tree compiled, with no constructor to look up. */
-function writeRuntime(dir: string, contractName: string, runtime: string): void {
+/** Compiler inputs as a build records them, and as forge would submit them when it reproduces it. */
+const INPUTS = {
+  settings: { remappings: ["forge-std/=dependencies/forge-std/src/", "dep/=dependencies/dep/"] },
+  sources: { "contracts/dvn/implementation/FdcVerifierDVN.sol": {}, "dependencies/dep/Lib.sol": {} },
+};
+
+/** The environment that makes the forge stub answer with these inputs. */
+function forgeShows(inputs: unknown): Record<string, string> {
+  return { FORGE_STANDARD_JSON: JSON.stringify(inputs) };
+}
+
+/** How many times the run asked forge what it would submit. */
+function inputsAsked(dir: string): number {
+  const log = path.join(dir, "inputs.log");
+  return fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+}
+
+/** `inputs` null writes an artifact with no recorded metadata at all. */
+function writeRuntime(dir: string, contractName: string, runtime: string, inputs: unknown = INPUTS): void {
   const at = path.join(dir, `artifacts/${contractName}.sol`);
   fs.mkdirSync(at, { recursive: true });
   fs.writeFileSync(
@@ -984,6 +1011,7 @@ function writeRuntime(dir: string, contractName: string, runtime: string): void 
       abi: [],
       bytecode: { object: "0x00" },
       deployedBytecode: { object: runtime, immutableReferences: {} },
+      ...(inputs === null ? {} : { rawMetadata: JSON.stringify(inputs) }),
     })
   );
 }
@@ -1000,8 +1028,8 @@ function submittedFor(log: string, address: string): string[] {
 
 void test("a partial match this tree built is resubmitted to each explorer holding one", async () => {
   const { dir, log } = scratch("sepolia");
-  // The DVN's deployed code is the local build byte for byte; the fee lib has no artifact here, so
-  // whether this tree built it cannot be known.
+  // The DVN's deployed code is the local build byte for byte, and forge would submit that build's
+  // own inputs; the fee lib has no artifact here, so whether this tree built it cannot be known.
   writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
   const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
   try {
@@ -1009,6 +1037,7 @@ void test("a partial match this tree built is resubmitted to each explorer holdi
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
+      ...forgeShows(INPUTS),
       ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
     });
 
@@ -1050,17 +1079,21 @@ void test("a full match is never resubmitted, even from the very build that made
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
+      ...forgeShows(INPUTS),
       ...asking(dir, { default: "published" }),
     });
 
     assert.equal(status, 0);
     assert.equal(calls(log).length, 0);
+    // Only a partial match raises the question at all.
+    assert.equal(rpc.codeReads(), 0, "the chain is not read for a contract with only full matches");
+    assert.equal(inputsAsked(dir), 0, "nor is forge asked what it would submit");
   } finally {
     await rpc.close();
   }
 });
 
-void test("the chain is asked about a contract once, however many explorers hold a partial match", async () => {
+void test("the chain and forge are asked about a contract once, however many explorers hold a partial match", async () => {
   const { dir } = scratch("sepolia");
   writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
   const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
@@ -1069,11 +1102,143 @@ void test("the chain is asked about a contract once, however many explorers hold
       SEPOLIA_RPC_URL: rpc.url,
       ETHERSCAN_API_KEY: "etherscan-key",
       VERIFY_SUBMIT_DELAY_MS: "0",
+      ...forgeShows(INPUTS),
       ...asking(dir, { default: "partial" }),
     });
     // Three explorers answer partial for the DVN; the fee lib, with no artifact, is never read.
     assert.equal(rpc.codeReads(), 1);
+    assert.equal(inputsAsked(dir), 1);
   } finally {
     await rpc.close();
   }
+});
+
+void test("a partial match kept because the local build differs ends the run naming the contract", async () => {
+  const { dir } = scratch("sepolia");
+  // The same code, another build's metadata: stale artifacts look exactly like this, and so does
+  // a deployment from an older commit, so the advice has to cover both.
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("bb") });
+  try {
+    const { output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
+    });
+    assert.match(output, /The local build is not what was deployed for: FdcVerifierDVN\./);
+    assert.match(output, /forge build --force/);
+    assert.match(output, /verify from the commit that deployed/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("constructor arguments guessed because the recorded build differs end the run the same way", async () => {
+  const { dir } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // The DVN's recorded initcode is another build's; the fee lib is simply unrecorded, which is
+    // not a mismatch and must not be named.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeArtifact(dir, "FdcDVNFeeLib", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xdd", "CREATE", DVN, `0xdeadbeef${ARGS}`)]);
+    const { output } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.match(output, /The local build is not what was deployed for: FdcVerifierDVN\./);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a contract with no local artifact is not reported as a different build", async () => {
+  const { dir } = scratch("sepolia");
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    // Nothing to compare is not evidence of another build, and saying otherwise would send the
+    // operator off to rebuild for nothing.
+    const { output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { default: "partial" }),
+    });
+    assert.doesNotMatch(output, /local build is not what was deployed/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("an address with no code is not reported as a different build", async () => {
+  const { dir } = scratch("sepolia");
+  // An artifact, but nothing at the address to compare it with.
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"));
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!);
+  try {
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...asking(dir, { default: "partial" }),
+    });
+    assert.equal(status, 0, "no code must read as unknown, not crash the run");
+    assert.doesNotMatch(output, /local build is not what was deployed/);
+  } finally {
+    await rpc.close();
+  }
+});
+
+/** A partial-match run on Sepolia for a DVN this tree built, with forge showing `shown`. */
+async function keptOrResubmitted(
+  built: unknown,
+  shown: Record<string, string>
+): Promise<{ status: number | null; output: string; submitted: string[] }> {
+  const { dir, log } = scratch("sepolia");
+  writeRuntime(dir, "FdcVerifierDVN", runtimeCode("aa"), built);
+  const rpc = await startRpc(CHAIN_IDS["sepolia"]!, { [DVN.toLowerCase()]: runtimeCode("aa") });
+  try {
+    const { status, output } = await run(dir, "sepolia", {
+      SEPOLIA_RPC_URL: rpc.url,
+      ETHERSCAN_API_KEY: "etherscan-key",
+      VERIFY_SUBMIT_DELAY_MS: "0",
+      ...shown,
+      ...asking(dir, { blockscout: "partial", sourcify: "partial", default: "published" }),
+    });
+    return { status, output, submitted: submittedFor(log, DVN) };
+  } finally {
+    await rpc.close();
+  }
+}
+
+void test("a partial match this tree built is kept when forge would submit other remappings", async () => {
+  // What this repository's build does today: remappings recorded context-prefixed, submitted bare.
+  const built = { ...INPUTS, settings: { remappings: INPUTS.settings.remappings.map((r) => `:${r}`) } };
+  const { status, output, submitted } = await keptOrResubmitted(built, forgeShows(INPUTS));
+  assert.equal(status, 0, "a kept partial match is not a failure");
+  assert.deepEqual(submitted, [], "a submission that cannot reproduce the build could only fail");
+  assert.match(output, /Partial matches kept for: FdcVerifierDVN\./);
+});
+
+void test("a partial match this tree built is kept when forge would submit other sources", async () => {
+  const shown = { ...INPUTS, sources: { "contracts/dvn/implementation/FdcVerifierDVN.sol": {} } };
+  const { submitted } = await keptOrResubmitted(INPUTS, forgeShows(shown));
+  assert.deepEqual(submitted, []);
+});
+
+void test("a partial match this tree built is kept when forge will not say what it would submit", async () => {
+  // Uncertain answers no: forge failing to show its input is not a license to submit blind.
+  const { status, submitted } = await keptOrResubmitted(INPUTS, {});
+  assert.equal(status, 0);
+  assert.deepEqual(submitted, []);
+});
+
+void test("the same remappings in another order still reproduce the build", async () => {
+  const shown = { ...INPUTS, settings: { remappings: [...INPUTS.settings.remappings].reverse() } };
+  const { submitted } = await keptOrResubmitted(INPUTS, forgeShows(shown));
+  assert.deepEqual(submitted, ["blockscout", "sourcify"]);
+});
+
+void test("a partial match this tree built is kept when its artifact records no metadata", async () => {
+  // Nothing to compare forge's input against, so no way to know a submission would help.
+  const { submitted } = await keptOrResubmitted(null, forgeShows(INPUTS));
+  assert.deepEqual(submitted, []);
 });

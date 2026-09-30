@@ -369,10 +369,22 @@ unreachable — is submitted to rather than assumed empty.
 The exception is a partial match, which explorers attach to a new deployment
 by themselves, matching it against source verified elsewhere — for a proxy,
 possibly someone else's. When the deployed code is byte for byte what this
-tree builds, metadata included, the partial match is resubmitted and becomes
-a full one, so a fresh deployment should be verified from the tree that
-deployed it. Otherwise it is left as it is, since nothing here could do
-better.
+tree builds, metadata included, only a submission from this tree could
+replace it, and only if forge submits that build's inputs exactly. So the run
+first asks forge what it would send (`--show-standard-json-input`) and
+compares its remappings and source files with the build's own metadata,
+resubmitting only when they agree. Here they currently do not: the build
+passes remappings with their contexts expanded to absolute paths, and the
+submission passes them unexpanded. Such partial matches are kept, and the run
+names them.
+
+Otherwise the partial match is left as it is, and the run ends by naming the
+contract. Either the artifacts are stale — forge's cache can keep artifacts
+that a fresh build would change, and `forge build --force` rebuilds them — or
+the tree has moved on since the deploy, and only the commit that deployed can
+do better.
+The same summary covers constructor arguments that had to be guessed
+because the recorded initcode is another build's.
 
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
