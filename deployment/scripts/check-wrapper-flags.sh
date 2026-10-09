@@ -25,6 +25,12 @@ check() { # description, grep pattern, [file]
 # letting later transactions land against missing state.
 check "deploy-dvn.sh passes --slow" '^[[:space:]]*--slow[[:space:]]*\\?[[:space:]]*$'
 
+# Gas limits from the chain's own estimate: forge's simulation prices by the
+# compile target's rules, and a run on a repriced chain runs out of gas.
+for wrapper in "$WRAPPER" "$MOCK_WRAPPER" "deployment/scripts/wire-myoft.sh"; do
+  check "$(basename "$wrapper") passes --skip-simulation" '^[[:space:]]*--skip-simulation[[:space:]]*\\?[[:space:]]*$' "$wrapper"
+done
+
 # --resume replays the signed queue without re-simulating run(): none of the
 # script's checks re-run and the address recorder gets nothing, after
 # transactions may already have landed.

@@ -81,9 +81,11 @@ echo "  token $TOKEN"
 echo "  peer  $PEER"
 echo "  dvn   $DVN"
 
+# Gas limits come from the chain, as in deploy-dvn.sh.
 forge script deployment/scripts/WireMyOFT.s.sol:WireMyOFT \
   --rpc-url "${!RPC_ENV_VAR}" \
   --slow \
+  --skip-simulation \
   --sig "run(string,address,uint32,address,address)" "$NETWORK" "$TOKEN" "$REMOTE_EID" "$PEER" "$DVN" \
   --broadcast \
   ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}

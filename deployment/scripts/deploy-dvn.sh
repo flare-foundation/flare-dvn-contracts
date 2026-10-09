@@ -81,10 +81,14 @@ fi
 # rest: configuration calls to a proxy that never deployed succeed as no-ops
 # against a codeless address, and the DVN proxy can land half-wired at its
 # canonical address.
+# --skip-simulation takes each gas limit from the chain's own estimate. forge's
+# simulation prices by the compile target's rules, which a chain that has since
+# repriced state outruns: on Sepolia it underprices a deployment about 7x.
 forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --rpc-url "${!RPC_ENV_VAR}" \
   --offline \
   --slow \
+  --skip-simulation \
   --sig "run(string)" "$NETWORK" \
   --broadcast \
   ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} | tee forge-deploy-output.txt

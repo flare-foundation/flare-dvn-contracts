@@ -342,6 +342,14 @@ Broadcasts are serialized (`--slow`): each transaction is sent only after
 its predecessor confirmed and succeeded, so an on-chain revert stops the
 run instead of letting later transactions land against missing state.
 
+Gas limits come from the chain (`--skip-simulation`): forge asks the node to
+estimate each transaction just before sending it, plus its usual 30%. forge's
+own simulation prices gas by the EVM rules the contracts are compiled for,
+and a chain that has since repriced state outruns it — Sepolia now charges
+about 2.4 times as much for a new storage slot and 7.6 times as much for
+deployed code. The flag skips only that per-transaction simulation; `run()`
+still executes in full before anything is sent. All three wrappers pass it.
+
 Before anything is recorded, `verify-deployment.ts` reads the chain back
 and checks what actually landed:
 
