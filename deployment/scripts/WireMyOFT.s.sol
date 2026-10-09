@@ -12,12 +12,14 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IMessageLibManager, SetConfigParam} from
     "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/IMessageLibManager.sol";
 import {UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {ExecutorConfig, SendLibBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/SendLibBase.sol";
 
 /**
  * @title WireMyOFT
  * @notice Points one chain's `MyOFT` at its counterpart on another: the peer it
- *         accepts messages from, the libraries it routes through, and the ULN
- *         config naming the DVN that must verify them.
+ *         accepts messages from, the libraries it routes through, the largest
+ *         message it may send, and the ULN config naming the DVN that must
+ *         verify them.
  * @dev Run once per chain, per remote chain. Every call is skipped when the
  *      chain already holds the intended value, so a partial run is finished by
  *      running it again rather than by working out where it stopped.
@@ -29,7 +31,12 @@ import {UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBa
  *      config the receive side does not honour.
  */
 contract WireMyOFT is Script {
+    uint32 internal constant EXECUTOR_CONFIG_TYPE = 1;
     uint32 internal constant ULN_CONFIG_TYPE = 2;
+
+    /// The DVN's packet ceiling less the 113-byte header and guid. A larger
+    /// send takes a nonce the DVN never verifies, blocking the route behind it.
+    uint32 internal constant MAX_MESSAGE_SIZE = 4096 - 113;
 
     /// What the OApp asks of the DVN. The DVN enforces its own floor from its
     /// source config regardless, so this cannot weaken verification; it is set
@@ -76,6 +83,7 @@ contract WireMyOFT is Script {
         vm.startBroadcast(sender);
         _setPeer(_token, _remoteEid, _peer);
         _setLibraries(endpoint, _token, _remoteEid, sendLib, receiveLib);
+        _setMessageCap(endpoint, _token, _remoteEid, sendLib);
         _setUln(endpoint, _token, _remoteEid, sendLib, "send", _dvn);
         _setUln(endpoint, _token, _remoteEid, receiveLib, "receive", _dvn);
         vm.stopBroadcast();
@@ -132,6 +140,29 @@ contract WireMyOFT is Script {
             _endpoint.setReceiveLibrary(_token, _remoteEid, _receiveLib, 0);
             console2.log("  receive library set");
         }
+    }
+
+    /// @dev Read from the library's own record: the endpoint's answer falls back
+    ///      to LayerZero's default cap when the OApp has set none. The executor
+    ///      is carried over, so zero keeps following LayerZero's default.
+    function _setMessageCap(
+        IMessageLibManager _endpoint,
+        address _token,
+        uint32 _remoteEid,
+        address _sendLib
+    )
+        internal
+    {
+        (uint32 cap, address executor) = SendLibBase(_sendLib).executorConfigs(_token, _remoteEid);
+        if (cap == MAX_MESSAGE_SIZE) {
+            console2.log("  message size cap already set");
+            return;
+        }
+        bytes memory encoded = abi.encode(ExecutorConfig({maxMessageSize: MAX_MESSAGE_SIZE, executor: executor}));
+        SetConfigParam[] memory params = new SetConfigParam[](1);
+        params[0] = SetConfigParam({eid: _remoteEid, configType: EXECUTOR_CONFIG_TYPE, config: encoded});
+        _endpoint.setConfig(_token, _sendLib, params);
+        console2.log("  message size cap set");
     }
 
     function _setUln(

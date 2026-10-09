@@ -5,9 +5,9 @@ set -euo pipefail
 # Example:
 #   deployment/scripts/wire-myoft.sh coston2 sepolia --account fsa-testnet-deployer --sender 0xOwner
 #
-# Points <network>'s MyOFT at <remote-network>'s: the peer, the libraries, and
-# the ULN config naming this chain's DVN. Run it once in each direction - a peer
-# set on one side does not set the other.
+# Points <network>'s MyOFT at <remote-network>'s: the peer, the libraries, the
+# message size cap, and the ULN config naming this chain's DVN. Run it once in
+# each direction - a peer set on one side does not set the other.
 #
 # Every address comes from the records rather than the caller: the two tokens
 # and the DVN from deployment/deploys/, the remote endpoint id from the remote

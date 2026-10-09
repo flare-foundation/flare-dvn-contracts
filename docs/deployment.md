@@ -65,6 +65,14 @@ Both this and the explorer submission have tests outside Solidity, which
 real submission script against a `forge` stub that records the arguments and
 environment of every call. `pnpm test:tooling` runs them, as CI does.
 
+`pnpm wire_myoft <network> <remote-network>` points one chain's token at
+another's. Besides the peer, the libraries and the ULN config, it caps the
+token's message size at the DVN's packet ceiling less the 113 bytes of header
+and guid, as [the integration guide](./specs/Integration.md) asks of any OApp.
+A larger send then reverts at the source. Without the cap it would take a
+nonce the DVN never verifies, and every later packet on that route would wait
+behind it until the delegate skipped it.
+
 ## What one run does
 
 Reads `deployment/chain-config/<network>.json`, then deploys the fee lib
