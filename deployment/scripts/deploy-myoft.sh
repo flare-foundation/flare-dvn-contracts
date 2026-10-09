@@ -71,10 +71,12 @@ fi
 
 # Teed where save-deployed-addresses.ts reads it. --slow is kept for the same
 # reason as the DVN's: one deployment here, but a failure should stop rather
-# than race anything the caller appended.
+# than race anything the caller appended. --skip-simulation too: gas limits
+# come from the chain, as for the DVN.
 forge script deployment/scripts/DeployMyOFT.s.sol:DeployMyOFT \
   --rpc-url "${!RPC_ENV_VAR}" \
   --slow \
+  --skip-simulation \
   --sig "run(string,address)" "$NETWORK" "$OWNER" \
   --broadcast \
   ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} | tee forge-deploy-output.txt
