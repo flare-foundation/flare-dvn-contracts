@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { chainOf } from "./network-name.js";
 
 // Read Forge output from the output file the deploy wrapper tees into
 const outputPath = "forge-deploy-output.txt";
@@ -37,8 +38,10 @@ if (network === "unknown") {
   throw new Error("Network name not found in output");
 }
 
+// A staging stack is recorded under its own name, beside its chain's
+// production record.
 const allowedNetworks = ["coston2", "sepolia", "arbitrum-sepolia", "local"];
-if (!allowedNetworks.includes(network)) {
+if (!allowedNetworks.includes(chainOf(network))) {
   throw new Error(`Invalid network: ${network}`);
 }
 

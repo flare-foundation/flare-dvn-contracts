@@ -16,7 +16,8 @@ timelock), and our own UUPS upgrades add governance
 to the trust model (see Trust model). Flare-family chains can themselves be
 LayerZero endpoints.
 
-`FdcVerifierDVN` is one UUPS proxy per chain. Its receive side authenticates
+`FdcVerifierDVN` is one UUPS proxy per stack: a chain's production stack, and
+its staging stack where one is deployed. Its receive side authenticates
 source `PacketSent` logs through FDC and records this DVN's vote in
 `ReceiveUln302`; a later successful `commitVerification` passes the packet to
 EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
@@ -109,11 +110,13 @@ pnpm typecheck
 
 ```bash
 pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
+pnpm deploy_dvn <chain>-staging   # that chain's staging stack
 ```
 
 The [deployment guide](docs/deployment.md) is the reference: what a run does,
 the config schema, everything the run refuses and warns on, the two
-meshes and their pins, post-broadcast verification, recovery from an
+meshes and their pins, the staging stack beside production on each chain,
+post-broadcast verification, recovery from an
 interrupted run, `Relay` onboarding, and the order production activation has
 to happen in. Read it before changing `DeployDvnStack` or the wrapper.
 

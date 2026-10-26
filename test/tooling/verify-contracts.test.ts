@@ -384,6 +384,23 @@ void test("each chain gets the verifiers it has", async () => {
   }
 });
 
+void test("a staging stack takes its chain's RPC and explorers, and its own record", async () => {
+  // The scratch record exists only under the staging name, so a run reading the chain's record
+  // would find nothing to submit.
+  const { dir, log } = scratch("coston2-staging");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    const { status } = await run(dir, "coston2-staging", {
+      COSTON2_RPC_URL: rpc.url,
+      VERIFY_SUBMIT_DELAY_MS: "0",
+    });
+    assert.equal(status, 0);
+    assert.deepEqual(verifiers(log), ["blockscout", "sourcify", "blockscout", "sourcify"]);
+  } finally {
+    await rpc.close();
+  }
+});
+
 void test("the RPC URL arrives as one argument whatever it holds", async () => {
   const { dir, log } = scratch("coston2");
   const rpc = await startRpc(CHAIN_IDS["coston2"]!);
@@ -590,13 +607,19 @@ function writeArtifact(dir: string, contractName: string, creation: string, inpu
 }
 
 /** A broadcast record under a named script, with the transactions given. */
-function writeBroadcast(dir: string, script: string, chainId: number, transactions: unknown[]): void {
+function writeBroadcast(
+  dir: string,
+  script: string,
+  chainId: number,
+  transactions: unknown[],
+  file = "run-latest.json"
+): void {
   const at = path.join(dir, `broadcast/${script}/${chainId}`);
   fs.mkdirSync(at, { recursive: true });
   const receipts = (transactions as { hash?: string; mined?: boolean }[])
     .filter((tx) => tx.hash !== undefined && tx.mined !== false)
     .map((tx) => ({ transactionHash: tx.hash, status: "0x1" }));
-  fs.writeFileSync(path.join(at, "run-latest.json"), JSON.stringify({ chain: chainId, transactions, receipts }));
+  fs.writeFileSync(path.join(at, file), JSON.stringify({ chain: chainId, transactions, receipts }));
 }
 
 const created = (hash: string, type: string, address: string, input: string, mined = true) => ({
@@ -699,6 +722,46 @@ void test("a build that has moved since the deployment guesses rather than abort
     assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
     assert.match(output, /deployed from a different build than the current artifacts/);
     assert.equal(calls(log).length, 4, "both contracts still reach both verifiers");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a run the chain's next deployment archived still supplies its arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // Production first, then the staging stack from the same script: forge moves the first run to
+    // its timestamp, and run-latest.json now holds only the second.
+    writeBroadcast(
+      dir,
+      "DeployDvnStack.s.sol",
+      114,
+      [created("0xa1", "CREATE", DVN, CREATION + ARGS)],
+      "run-1790000000000.json"
+    );
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [created("0xa2", "CREATE", FEE_LIB, CREATION + ARGS)]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("the latest run and its own archive are one deployment, not two", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    // forge writes every run twice: under its timestamp and as run-latest.json.
+    const deployment = [created("0xa3", "CREATE", DVN, CREATION + ARGS)];
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, deployment, "run-1790000000000.json");
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, deployment);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
   } finally {
     await rpc.close();
   }

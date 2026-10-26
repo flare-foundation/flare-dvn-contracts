@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { Abi } from "viem";
 import { createPublicClient, getAddress, http, keccak256 } from "viem";
+import { chainOf, rpcEnvVar } from "./network-name.js";
 import { isCompiledRuntime } from "./reference-build.js";
 
 // Post-broadcast verification: reads the target chain and compares what
@@ -149,10 +150,11 @@ function matchingReferenceBuild(
 
 async function main(): Promise<void> {
   const network = process.argv[2];
-  if (!network || !(network in CHAIN_IDS)) {
-    throw new Error(`Usage: verify-deployment.ts <${Object.keys(CHAIN_IDS).join("|")}>`);
+  const chainId = network === undefined ? undefined : CHAIN_IDS[chainOf(network)];
+  if (!network || chainId === undefined) {
+    throw new Error(`Usage: verify-deployment.ts <${Object.keys(CHAIN_IDS).join("|")}>[-staging]`);
   }
-  const rpcEnv = `${network.toUpperCase().replaceAll("-", "_")}_RPC_URL`;
+  const rpcEnv = rpcEnvVar(network);
   const rpcUrl = process.env[rpcEnv];
   if (!rpcUrl) {
     throw new Error(`${rpcEnv} is required`);
@@ -188,7 +190,7 @@ async function main(): Promise<void> {
   const at = { blockTag };
 
   // The chain behind the RPC is the one the record will claim.
-  checkEq("chain id", CHAIN_IDS[network], await client.getChainId());
+  checkEq("chain id", chainId, await client.getChainId());
 
   // Custody: both fixed-address links hold their pinned runtimes.
   const keylessCode = await client.getCode({ address: KEYLESS_CREATE2_DEPLOYER, ...at });

@@ -37,7 +37,15 @@ contract LegacyRelay {
 // `_run`) so the orchestration can be tested with synthetic configs.
 contract DeployHarness is DeployDvnStack {
     function runWith(string calldata _config, address _deployer) external {
-        _run(_config, _deployer);
+        _run(_config, _deployer, false);
+    }
+
+    function runStagingWith(string calldata _config, address _deployer) external {
+        _run(_config, _deployer, true);
+    }
+
+    function splitNetworkName(string calldata _name) external pure returns (string memory, bool) {
+        return _splitNetworkName(_name);
     }
 
     function srcConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
@@ -49,7 +57,7 @@ contract DeployHarness is DeployDvnStack {
     }
 
     function predictedDvn(address _deployer) external returns (address) {
-        _setDeploymentMode();
+        _setDeploymentMode(false);
         _resolveCreate3();
         return create3.computeAddress(_deployer, _dvnSalt());
     }
@@ -460,10 +468,9 @@ contract DeployDvnStackTest is Test {
 
     address private constant KEYLESS_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     bytes32 private constant CREATE3_FACTORY_SALT = keccak256("flare.create3-factory.v1");
-    // Restated live salt, mirroring the script's _dvnSalt while the pin is
-    // zero. Setting the pin flips the script to the production salt, so
-    // activation deliberately fails this suite until this is flipped with it.
-    bytes32 private constant DVN_PROXY_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
+    // Restated staging salt: what every staging and local run deploys at, the
+    // harness's default chain included.
+    bytes32 private constant STAGING_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
     // Restated production salt, which the pin check predicts against. One
     // salt for both meshes: the factory namespaces it by the deploying
     // account, so the two canonical accounts reach two addresses.
@@ -494,7 +501,7 @@ contract DeployDvnStackTest is Test {
         // the signing account instead, which is why the salt is namespaced.
         assertEq(
             address(harness.getDeployedDvn()),
-            factory.computeAddress(address(harness), DVN_PROXY_SALT),
+            factory.computeAddress(address(harness), STAGING_DVN_SALT),
             "DVN not at the predicted address"
         );
     }
@@ -540,7 +547,7 @@ contract DeployDvnStackTest is Test {
         // What a second chain would compute for the same account and salt.
         vm.chainId(30295);
         vm.setNonce(address(harness), 99);
-        assertEq(factory.computeAddress(address(harness), DVN_PROXY_SALT), dvn, "DVN address moved");
+        assertEq(factory.computeAddress(address(harness), STAGING_DVN_SALT), dvn, "DVN address moved");
     }
 
     function testARerunAfterAnInterruptedBroadcastDeploysFresh() public {
@@ -778,10 +785,10 @@ contract DeployDvnStackTest is Test {
     }
 
     function testLocalTreatsThePinAsInactive() public {
-        // The mode is resolved inside _run from the chain id - the one path
-        // run() and this harness share, so run() cannot forget it. Local must
-        // see no pin at all (an activated pin derives from the canonical
-        // account, which no anvil signer can satisfy); every other chain id
+        // The mode is resolved inside _run - the one path run() and this
+        // harness share, so run() cannot forget it. Local must see no pin at
+        // all (an activated pin derives from the canonical account, which no
+        // anvil signer can satisfy); a production run on any other chain id
         // keeps it.
         MockRelay relay = _relayForStack();
         vm.chainId(114);
@@ -795,22 +802,81 @@ contract DeployDvnStackTest is Test {
         assertEq(second.effectiveDvnPin(address(0xD00D)), address(0), "local must see no pin");
     }
 
-    function testAPinFromTheRehearsalSaltAborts() public {
+    function testAStagingRunIgnoresAnActivatedPin() public {
+        // Staging runs beside production for good, so an activated mesh must
+        // still deploy it: at the staging salt, held to no pin.
+        MockRelay relay = _relayForStack();
+        vm.chainId(114);
+        DeployHarness canonical = _canonicalHarness();
+        canonical.runStagingWith(_fullConfig(address(relay)), address(canonical));
+
+        address dvn = address(canonical.getDeployedDvn());
+        assertEq(dvn, canonical.predictProxy(address(canonical), STAGING_DVN_SALT), "staging left its salt");
+        assertTrue(dvn != TESTNET_EXPECTED_DVN_PROXY, "staging reached the production address");
+        assertEq(canonical.effectiveDvnPin(address(0xD00D)), address(0), "staging must see no pin");
+    }
+
+    function testAProductionRunNeedsTheMeshPin() public {
+        // The mainnet mesh has no pin yet, so there is no production address
+        // to hold a run to: a plain network name must stop before deploying.
+        MockRelay relay = _relayForStack();
+        vm.chainId(14);
+        vm.expectRevert(bytes("no production pin on this mesh: deploy <network>-staging, or set the pin"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAStagingRunNeedsNoMeshPin() public {
+        MockRelay relay = _relayForStack();
+        vm.chainId(14);
+        harness.runStagingWith(_fullConfig(address(relay)), address(harness));
+
+        assertEq(
+            address(harness.getDeployedDvn()),
+            harness.predictProxy(address(harness), STAGING_DVN_SALT),
+            "staging left its salt"
+        );
+    }
+
+    function testTheStagingSuffixNamesItsChain() public view {
+        (string memory chain, bool staging) = harness.splitNetworkName("flare-staging");
+        assertEq(chain, "flare");
+        assertTrue(staging, "flare-staging read as production");
+
+        (chain, staging) = harness.splitNetworkName("arbitrum-sepolia-staging");
+        assertEq(chain, "arbitrum-sepolia");
+        assertTrue(staging, "arbitrum-sepolia-staging read as production");
+
+        (chain, staging) = harness.splitNetworkName("arbitrum-sepolia");
+        assertEq(chain, "arbitrum-sepolia");
+        assertFalse(staging, "a dashed chain read as staging");
+
+        // A suffix with no chain in front, or a near miss, is no staging
+        // name: it stays whole and fails the chain check.
+        (chain, staging) = harness.splitNetworkName("-staging");
+        assertEq(chain, "-staging");
+        assertFalse(staging, "a bare suffix read as staging");
+
+        (chain, staging) = harness.splitNetworkName("flare-staged");
+        assertEq(chain, "flare-staged");
+        assertFalse(staging, "a near-miss suffix read as staging");
+    }
+
+    function testAPinFromTheStagingSaltAborts() public {
         // The trap the pin exists for: computing it from whatever salt is
         // live. The check predicts against the production salt alone, so a
-        // pin derived from the rehearsal salt can never activate anything.
+        // pin derived from the staging salt can never activate anything.
         address deployer = address(0xACC);
-        address rehearsalPin = harness.predictProxy(deployer, DVN_PROXY_SALT);
+        address stagingPin = harness.predictProxy(deployer, STAGING_DVN_SALT);
 
         vm.expectRevert(bytes("DVN would not land at the pinned address: wrong pin value or wrong account"));
-        harness.requirePinnedAddress(deployer, rehearsalPin);
+        harness.requirePinnedAddress(deployer, stagingPin);
     }
 
     function testAMismatchedPinAborts() public {
         address deployer = address(0xACC);
         address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
 
-        // The correct pin passes (the activated state); zero rehearses.
+        // The correct pin passes (the activated state); zero checks nothing.
         harness.requirePinnedAddress(deployer, dvnPin);
         harness.requirePinnedAddress(deployer, address(0));
 
@@ -834,7 +900,7 @@ contract DeployDvnStackTest is Test {
         address deployer = address(0xACC);
         address dvnPin = harness.predictProxy(deployer, PRODUCTION_DVN_SALT);
 
-        // Agreement passes; a zero pin is the rehearsal phase and skips.
+        // Agreement passes; a zero pin, which staging runs see, skips.
         harness.requireDeployerAgreesWithPin(deployer, dvnPin);
         harness.requireDeployerAgreesWithPin(deployer, address(0));
 
@@ -859,12 +925,12 @@ contract DeployDvnStackTest is Test {
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
         assertEq(
-            harness.predictProxy(address(harness), DVN_PROXY_SALT),
-            ICreate3Factory(harness.getCreate3()).computeAddress(address(harness), DVN_PROXY_SALT),
+            harness.predictProxy(address(harness), STAGING_DVN_SALT),
+            ICreate3Factory(harness.getCreate3()).computeAddress(address(harness), STAGING_DVN_SALT),
             "restated derivation disagrees with the deployer"
         );
         assertEq(
-            harness.predictProxy(address(harness), DVN_PROXY_SALT),
+            harness.predictProxy(address(harness), STAGING_DVN_SALT),
             address(harness.getDeployedDvn()),
             "prediction disagrees with where the DVN landed"
         );
@@ -1223,6 +1289,27 @@ contract DeployDvnStackTest is Test {
         vm.chainId(11155111);
         vm.expectRevert(bytes("network mismatch: asked for coston2, the RPC is sepolia"));
         harness.run("coston2");
+    }
+
+    function testAStagingNameIsCheckedAgainstItsChain() public {
+        // The suffix only selects the stack; the chain in front of it must
+        // still be the one behind the RPC.
+        vm.chainId(11155111);
+        vm.expectRevert(bytes("network mismatch: asked for coston2-staging, the RPC is sepolia"));
+        harness.run("coston2-staging");
+    }
+
+    function testAStagingNameOnItsOwnChainPassesTheNetworkCheck() public {
+        // Compared whole, the name would never match a chain. The run gets as
+        // far as the signer check, which this harness fails.
+        vm.chainId(11155111);
+        vm.expectRevert(
+            bytes(
+                "not this mesh's canonical deployer: the DVN address derives from that account, so it must sign"
+                " every chain in the mesh"
+            )
+        );
+        harness.run("sepolia-staging");
     }
 
     function testTimelockDurationAboveMaxReverts() public {

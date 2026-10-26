@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { globSync } from "node:fs";
 import { createPublicClient, http, keccak256, stringToBytes } from "viem";
+import { chainOf, rpcEnvVar } from "./network-name.js";
 import { type CompiledRuntime, isExactBuild } from "./reference-build.js";
 
 // Source verification on the block explorers, driven by the curated record
@@ -339,20 +340,20 @@ const network = process.argv[2];
 if (!network) {
   throw new Error("Usage: tsx verify-contracts.ts <network>");
 }
-const chainId = CHAIN_IDS[network];
+const chainId = CHAIN_IDS[chainOf(network)];
 if (chainId === undefined) {
-  throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")})`);
+  throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")}, each also -staging)`);
 }
-const explorers = explorersFor(network, chainId).filter((e): e is Explorer => e !== undefined);
+const explorers = explorersFor(chainOf(network), chainId).filter((e): e is Explorer => e !== undefined);
 if (explorers.length === 0) {
   throw new Error(`No explorer available for ${network}`);
 }
 
 // The same env var the deploy wrapper dials.
-const rpcEnvVar = `${network.toUpperCase().replace(/-/g, "_")}_RPC_URL`;
-const rpcUrl = process.env[rpcEnvVar];
+const rpcVar = rpcEnvVar(network);
+const rpcUrl = process.env[rpcVar];
 if (!rpcUrl) {
-  throw new Error(`${rpcEnvVar} is required`);
+  throw new Error(`${rpcVar} is required`);
 }
 
 // ...but naming the variable after the network does not stop it holding
@@ -362,7 +363,7 @@ if (!rpcUrl) {
 const client = createPublicClient({ transport: http(rpcUrl) });
 const answeredChainId = await client.getChainId();
 if (answeredChainId !== chainId) {
-  throw new Error(`${rpcEnvVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
+  throw new Error(`${rpcVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
 }
 
 // Recovers a contract's constructor arguments from the broadcast record:
@@ -499,8 +500,11 @@ function constructorArgs(address: string, contractName: string): string[] {
   }
 
   // Every script's record for this chain, not one script's: a contract may have
-  // been deployed by any of them.
-  const records = globSync(`broadcast/*/${chainId}/run-latest.json`);
+  // been deployed by any of them. Archived runs too: a later run of the same
+  // script on this chain - the chain's other stack, say - replaces
+  // run-latest.json, and forge keeps the earlier one only under its timestamp.
+  // run-latest.json repeats the newest archive, which `found` absorbs.
+  const records = globSync(`broadcast/*/${chainId}/run-*.json`);
   if (records.length === 0) {
     console.log(`  (no broadcast record for chain ${chainId} - letting forge guess)`);
     return guess;
