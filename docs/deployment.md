@@ -145,8 +145,9 @@ describe what is running. `local` is not:
   production-shaped.
 - The testnet mesh is **activated** — `TESTNET_EXPECTED_DVN_PROXY` holds
   the address its canonical account reaches with the production salt — so
-  its runs land there or abort. The addresses in `deployment/deploys/`
-  predate that and are rehearsal stacks from the mesh's previous account.
+  its runs land there or abort. The records in `deployment/deploys/` are
+  those runs, with the DVN at `0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583`
+  on all three testnets.
 - All three testnet configs name a governance multisig as `owner` and none
   declares `keepDeployerAsOwner`, so the run arms a one-hour timelock and
   then hands every proxy over as its last step. The duration is set while
