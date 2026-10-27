@@ -135,15 +135,15 @@ piece would sell jobs for a route nothing can verify; leaving out
 
 ## Current readiness
 
-`coston2`, `sepolia` and `arbitrum-sepolia` are deployed and their configs
-describe what is running. `flare-staging`, `ethereum-staging` and `local`
-are not:
+`coston2`, `sepolia`, `arbitrum-sepolia`, `flare-staging` and
+`ethereum-staging` are deployed and their configs describe what is running:
 
 - `flare-staging` and `ethereum-staging` are the mainnet mesh's staging
   stacks, at `0x6C15C9444fAcBEC835A55131bC68373d88a37e61` on both chains,
-  which no production OApp should configure. `ethereum-staging` verifies
-  against a mirror of Flare's Relay, which fee-exempts that address and the
-  mesh's future production one.
+  which no production OApp should configure. Each chain's staging Safe owns
+  both proxies behind a one-hour timelock and also holds the pause roles.
+  `ethereum-staging` verifies against a mirror of Flare's Relay, which
+  fee-exempts that address and the mesh's future production one.
 - The three testnets send to and receive from one another. Sending *from*
   `arbitrum-sepolia` also needs FDC to attest `testARB` transactions, a
   pair FDC's fee registry accepts. `arbitrum-sepolia` names the same 3-of-9
@@ -154,9 +154,9 @@ are not:
   aborts.
 - The testnet mesh is **activated** — `TESTNET_EXPECTED_DVN_PROXY` holds
   the address its canonical account reaches with the production salt — so
-  its production runs land there or abort. The records in
+  its production runs land there or abort. The three testnets' records in
   `deployment/deploys/` are those runs, with the DVN at
-  `0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583` on all three testnets.
+  `0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583` on all three.
 - All three testnet configs name a governance multisig as `owner` and none
   declares `keepDeployerAsOwner`, so the run arms a one-hour timelock and
   then hands every proxy over as its last step. The duration is set while
@@ -164,9 +164,10 @@ are not:
   applies at once; every owner call after the transfer waits. The pauser and
   unpauser sets are empty, so there is no fast pause valve — the run warns
   about that.
-- `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
-  has none of the external contracts the config names, since `local.json`
-  carries Coston2's real Relay, ReceiveUln302 and PriceFeed. It earns its
+- `local` describes no deployment: it expects an Anvil instance **forked
+  from Coston2** — a bare Anvil has none of the external contracts the
+  config names, since `local.json` carries Coston2's real Relay,
+  ReceiveUln302 and PriceFeed. It earns its
   keep as the only end-to-end rehearsal of the wrapper and the TypeScript
   address recorder, neither of which `forge test` covers; it is not a full
   production rehearsal, being exempt from the canonical-signer check and
