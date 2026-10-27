@@ -5,7 +5,7 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local
 pnpm deploy_dvn <chain>-staging   # that chain's staging stack
 ```
 
@@ -122,7 +122,8 @@ warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia), `testFLR`
-(Coston2) and `testARB` (Arbitrum Sepolia). A chain FDC cannot attest ships
+(Coston2) and `testARB` (Arbitrum Sepolia), and `ETH` (Ethereum) and `FLR`
+(Flare) on mainnet. A chain FDC cannot attest ships
 `"sendLibs": []` and is receive-only: no DVN could verify a packet that left
 it. Every tracked chain is a source today, but that is the shape a new chain
 arrives in until FDC covers it. Enabling its send side takes three pieces:
@@ -135,8 +136,14 @@ piece would sell jobs for a route nothing can verify; leaving out
 ## Current readiness
 
 `coston2`, `sepolia` and `arbitrum-sepolia` are deployed and their configs
-describe what is running. `local` is not:
+describe what is running. `flare-staging`, `ethereum-staging` and `local`
+are not:
 
+- `flare-staging` and `ethereum-staging` are the mainnet mesh's staging
+  stacks, at `0x6C15C9444fAcBEC835A55131bC68373d88a37e61` on both chains,
+  which no production OApp should configure. `ethereum-staging` verifies
+  against a mirror of Flare's Relay, which fee-exempts that address and the
+  mesh's future production one.
 - The three testnets send to and receive from one another. Sending *from*
   `arbitrum-sepolia` also needs FDC to attest `testARB` transactions, a
   pair FDC's fee registry accepts. `arbitrum-sepolia` names the same 3-of-9

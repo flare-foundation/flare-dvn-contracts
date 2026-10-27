@@ -26,6 +26,8 @@ const CHAIN_IDS: Record<string, number> = {
   coston2: 114,
   sepolia: 11155111,
   "arbitrum-sepolia": 421614,
+  flare: 14,
+  ethereum: 1,
   local: 31337,
 };
 

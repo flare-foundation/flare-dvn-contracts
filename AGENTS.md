@@ -109,7 +109,7 @@ pnpm typecheck
 ### Deployment
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local
 pnpm deploy_dvn <chain>-staging   # that chain's staging stack
 ```
 

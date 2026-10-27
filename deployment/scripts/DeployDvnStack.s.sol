@@ -782,6 +782,10 @@ contract DeployDvnStack is Script {
             return "sepolia";
         } else if (chainId == 421614) {
             return "arbitrum-sepolia";
+        } else if (chainId == 14) {
+            return "flare";
+        } else if (chainId == 1) {
+            return "ethereum";
         } else if (chainId == 31337) {
             return "local";
         }

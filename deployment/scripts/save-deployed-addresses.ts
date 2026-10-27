@@ -40,7 +40,7 @@ if (network === "unknown") {
 
 // A staging stack is recorded under its own name, beside its chain's
 // production record.
-const allowedNetworks = ["coston2", "sepolia", "arbitrum-sepolia", "local"];
+const allowedNetworks = ["coston2", "sepolia", "arbitrum-sepolia", "flare", "ethereum", "local"];
 if (!allowedNetworks.includes(chainOf(network))) {
   throw new Error(`Invalid network: ${network}`);
 }

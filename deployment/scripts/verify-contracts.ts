@@ -279,6 +279,8 @@ function explorersFor(name: string, id: number): (Explorer | undefined)[] {
         etherscan("arbitrum-sepolia", id),
         sourcify(id),
       ];
+    case "ethereum":
+      return [blockscout("https://eth.blockscout.com/api/"), etherscan("mainnet", id), sourcify(id)];
     default:
       return [];
   }
@@ -299,6 +301,7 @@ const CHAIN_IDS: Record<string, number> = {
   songbird: 19,
   sepolia: 11155111,
   "arbitrum-sepolia": 421614,
+  ethereum: 1,
 };
 
 // Public Blockscout instances rate-limit hard: eight submissions back to back

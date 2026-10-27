@@ -67,6 +67,7 @@ const CHAIN_IDS: Record<string, number> = {
   songbird: 19,
   sepolia: 11155111,
   "arbitrum-sepolia": 421614,
+  ethereum: 1,
 };
 
 /**
@@ -368,6 +369,7 @@ void test("each chain gets the verifiers it has", async () => {
     coston: ["blockscout"],
     sepolia: ["blockscout", "default", "sourcify"],
     "arbitrum-sepolia": ["blockscout", "default", "sourcify"],
+    ethereum: ["blockscout", "default", "sourcify"],
   };
   for (const [network, want] of Object.entries(expected)) {
     const { dir, log } = scratch(network);

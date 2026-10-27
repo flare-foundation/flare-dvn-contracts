@@ -33,6 +33,19 @@ contract LegacyRelay {
     }
 }
 
+/// @dev Calls run() as the account placed at its address: the script reads its
+///      signer from msg.sender, and forge refuses to broadcast under a prank.
+contract RunCaller {
+    function run(
+        DeployDvnStack _script,
+        string calldata _network
+    )
+        external
+    {
+        _script.run(_network);
+    }
+}
+
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
 // `_run`) so the orchestration can be tested with synthetic configs.
 contract DeployHarness is DeployDvnStack {
@@ -1251,6 +1264,10 @@ contract DeployDvnStackTest is Test {
         assertEq(harness.network(), "sepolia");
         vm.chainId(421614);
         assertEq(harness.network(), "arbitrum-sepolia");
+        vm.chainId(14);
+        assertEq(harness.network(), "flare");
+        vm.chainId(1);
+        assertEq(harness.network(), "ethereum");
         vm.chainId(31337);
         assertEq(harness.network(), "local");
     }
@@ -1310,6 +1327,22 @@ contract DeployDvnStackTest is Test {
             )
         );
         harness.run("sepolia-staging");
+    }
+
+    function testFlareStagingLandsAtThePublishedStagingAddress() public {
+        // The whole of run() against the tracked config. The mainnet pin is
+        // zero, so only a name that reaches _run as staging deploys at all.
+        // Flare's Relay is the home one, so its stand-in needs only that role.
+        _placeKeylessCreate2Deployer();
+        deployCodeTo("DeployDvnStack.t.sol:HomeRoleOnlyRelay", 0x5A2Eb0cdB4Aa8253924a488A77EdfD24Bb64407f);
+        vm.chainId(14);
+
+        deployCodeTo("DeployDvnStack.t.sol:RunCaller", MAINNET_CANONICAL_DEPLOYER);
+        RunCaller(MAINNET_CANONICAL_DEPLOYER).run(harness, "flare-staging");
+
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        assertEq(address(dvn), 0x6C15C9444fAcBEC835A55131bC68373d88a37e61, "staging left its published address");
+        assertEq(dvn.owner(), 0x11d8748Aac5cb5cdBc3774CB28A92F62a0391551, "staging was not handed to its Safe");
     }
 
     function testTimelockDurationAboveMaxReverts() public {

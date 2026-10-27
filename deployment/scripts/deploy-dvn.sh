@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Usage: deployment/scripts/deploy-dvn.sh <network> [forge args...]
-# Networks: coston2 | sepolia | arbitrum-sepolia | local, or <chain>-staging
-# for that chain's staging stack
+# Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local, or
+# <chain>-staging for that chain's staging stack
 #
 # Examples:
 #   deployment/scripts/deploy-dvn.sh coston2
