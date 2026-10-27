@@ -37,7 +37,8 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   a `dvn/` domain folder.
 - Foundry + Soldeer setup and a config-driven `DeployDvnStack` script — fee
   lib, DVN, configs, roles, timelock and handover in one run, the DVN at a
-  CREATE3 address shared across its mesh — plus TypeScript post-broadcast
+  CREATE3 address shared across its mesh, and a `<chain>-staging` stack
+  beside production at its own address — plus TypeScript post-broadcast
   verification gating the address record. Details in `docs/deployment.md`.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.

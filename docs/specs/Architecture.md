@@ -1,7 +1,8 @@
 # Architecture
 
 Two contracts, each a UUPS implementation behind its own ERC-1967 proxy,
-with one live instance of each per chain (a future pricing change deploys a
+with one live instance of each per stack — a chain's production stack, and
+its staging stack where one is deployed (a future pricing change deploys a
 new fee-lib proxy and points `setFeeLib` at it). The verifier
 plays both LayerZero roles — it quotes and sells jobs on the send side,
 and verifies packets on the receive side — while pricing lives in a
@@ -56,8 +57,8 @@ confirmations floor. The configured source ids are enumerable on-chain
 through `getConfiguredSrcEids()`, so the trusted origin set is a fact
 readable from the contract rather than an event replay.
 
-`FDC_PROTOCOL_ID` is a constant, not configuration: this is one DVN per
-chain proving against one FDC. A wrong-but-plausible id normally bricks
+`FDC_PROTOCOL_ID` is a constant, not configuration: every DVN proves
+against one FDC. A wrong-but-plausible id normally bricks
 verification outright, since the Relay rejects an unset root with
 `NotFinalized` rather than checking a proof against zero — and if that id
 happened to carry a populated tree, it would bind the verifier to the
@@ -93,13 +94,14 @@ from the deploying account and a salt alone — not from the deployed code
 because the DVN address is the one OApps configure and the one
 `ReceiveUln302` keys votes by.
 
-**Nothing is deployed yet.** Two meshes are *planned*, each to sit at its
-own address and be separated by its own deploying account: Flare with the
-mainnets, and Coston2 with the testnets. The factory namespaces its salt
-by the caller, so two accounts reach two addresses through one salt.
-Neither mesh has an account or a pin yet, which means non-local runs abort
-at the canonical-signer check rather than rehearsing; addresses will be
-published once both are set.
+Two meshes each sit at their own address, separated by their own deploying
+account: Flare with the mainnets, and Coston2 with the testnets. The
+factory namespaces its salt by the caller, so two accounts reach two
+addresses through one salt. Each chain can also carry a **staging** stack
+beside production, from the same account under a separate salt, so it
+never shares production's address. The testnet mesh runs at its
+production address; the mainnet mesh's is not set yet, so production runs
+there abort.
 
 Everything else — both implementations and the fee-lib proxy — is an
 ordinary nonce deployment. The DVN references its fee lib, but no OApp or

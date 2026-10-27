@@ -20,7 +20,7 @@ numbers are from `lz-evm-messagelib-v2` / `lz-evm-protocol-v2` **3.0.159**
 | `EndpointV2` | LayerZero entry point (payable `send`, emits `PacketSent`, `lzReceive`, recovery) | every chain |
 | `SendUln302` (`SendLibBaseE2` + `SendUlnBase`) | send library: prices + accrues worker fees | source |
 | `ReceiveUln302` (`ReceiveUlnBase`) | receive library: tallies DVN votes, commits | destination |
-| **`FdcVerifierDVN`** | send: `getFee`/`assignJob`; receive: `verifyPacket`. One per chain, both roles | every chain |
+| **`FdcVerifierDVN`** | send: `getFee`/`assignJob`; receive: `verifyPacket`. One per stack, both roles | every chain |
 | Executor | calls `lzReceive` to deliver | destination |
 | DVN worker | watches `PacketSent`, gets an FDC proof, calls `verifyPacket` | off-chain |
 | FDC / `Relay` | Flare attestation + Merkle root (native or relayed mirror) | Flare / destination |

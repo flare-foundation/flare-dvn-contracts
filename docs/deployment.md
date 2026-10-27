@@ -5,7 +5,8 @@ to recover when it stops partway. For what gets deployed and why, see
 [the architecture](./specs/Architecture.md).
 
 ```bash
-pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | local
+pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local
+pnpm deploy_dvn <chain>-staging   # that chain's staging stack
 ```
 
 Arguments after `<network>` pass through to `forge script`, so a keystore
@@ -20,7 +21,7 @@ pnpm deploy_dvn coston2 --gcp --sender <address>
 With a signer flag supplied, `DEPLOYER_PRIVATE_KEY` is neither required
 nor used — and the address record is still written, because the wrapper
 is not bypassed. The wrapper sources a repository-root `.env` if one
-exists, before it looks for a signer flag, so `<NETWORK>_RPC_URL`
+exists, before it looks for a signer flag, so `<CHAIN>_RPC_URL`
 (dashes as underscores) and `DEPLOYER_PRIVATE_KEY` may come from there or
 from the caller's own environment. What the signer flag changes is whether
 `DEPLOYER_PRIVATE_KEY` is *required* and passed on to `forge` — not
@@ -83,10 +84,12 @@ them**: applying `dstConfigs`, adding source configs and pause roles, then
 arming the timelock and handing ownership to governance as the final phase
 — several transactions, per contract, not one act.
 
-The `<network>` argument selects which `<NETWORK>_RPC_URL` to dial, but
-the config actually deployed is chosen by the chain id behind that URL.
-The run aborts when the two disagree, so an RPC URL pasted under the
-wrong key cannot deploy another chain's stack over its address record.
+A `<network>` is a chain, which deploys that chain's production stack, or
+`<chain>-staging`, which deploys its staging stack. The whole name picks
+the config and the address record; the chain picks which `<CHAIN>_RPC_URL`
+to dial, so both stacks share one. The run aborts when the chain behind
+that URL is not the one named, so an RPC URL pasted under the wrong key
+cannot deploy another chain's stack over its address record.
 
 ## The chain config
 
@@ -119,7 +122,8 @@ warns rather than aborting.
 
 **A chain can only be a source if FDC can attest it** and an `fdcSourceId`
 exists for it; the tracked configs use `testETH` (Sepolia), `testFLR`
-(Coston2) and `testARB` (Arbitrum Sepolia). A chain FDC cannot attest ships
+(Coston2) and `testARB` (Arbitrum Sepolia), and `ETH` (Ethereum) and `FLR`
+(Flare) on mainnet. A chain FDC cannot attest ships
 `"sendLibs": []` and is receive-only: no DVN could verify a packet that left
 it. Every tracked chain is a source today, but that is the shape a new chain
 arrives in until FDC covers it. Enabling its send side takes three pieces:
@@ -131,22 +135,28 @@ piece would sell jobs for a route nothing can verify; leaving out
 
 ## Current readiness
 
-`coston2`, `sepolia` and `arbitrum-sepolia` are deployed and their configs
-describe what is running. `local` is not:
+`coston2`, `sepolia`, `arbitrum-sepolia`, `flare-staging` and
+`ethereum-staging` are deployed and their configs describe what is running:
 
+- `flare-staging` and `ethereum-staging` are the mainnet mesh's staging
+  stacks, at `0x6C15C9444fAcBEC835A55131bC68373d88a37e61` on both chains,
+  which no production OApp should configure. Each chain's staging Safe owns
+  both proxies behind a one-hour timelock and also holds the pause roles.
+  `ethereum-staging` verifies against a mirror of Flare's Relay, which
+  fee-exempts that address and the mesh's future production one.
 - The three testnets send to and receive from one another. Sending *from*
   `arbitrum-sepolia` also needs FDC to attest `testARB` transactions, a
   pair FDC's fee registry accepts. `arbitrum-sepolia` names the same 3-of-9
   Safe as `sepolia`, which exists on Arbitrum Sepolia at the same address
   with the same owners.
 - Both meshes have their canonical account. The mainnet mesh's
-  `MAINNET_EXPECTED_DVN_PROXY` is still zero, so mainnet runs rehearse:
-  they deploy at the rehearsal-salt address and claim nothing
-  production-shaped.
+  `MAINNET_EXPECTED_DVN_PROXY` is still zero, so a production run there
+  aborts.
 - The testnet mesh is **activated** — `TESTNET_EXPECTED_DVN_PROXY` holds
   the address its canonical account reaches with the production salt — so
-  its runs land there or abort. The addresses in `deployment/deploys/`
-  predate that and are rehearsal stacks from the mesh's previous account.
+  its production runs land there or abort. The three testnets' records in
+  `deployment/deploys/` are those runs, with the DVN at
+  `0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583` on all three.
 - All three testnet configs name a governance multisig as `owner` and none
   declares `keepDeployerAsOwner`, so the run arms a one-hour timelock and
   then hands every proxy over as its last step. The duration is set while
@@ -154,13 +164,14 @@ describe what is running. `local` is not:
   applies at once; every owner call after the transfer waits. The pauser and
   unpauser sets are empty, so there is no fast pause valve — the run warns
   about that.
-- `local` expects an Anvil instance **forked from Coston2** — a bare Anvil
-  has none of the external contracts the config names, since `local.json`
-  carries Coston2's real Relay, ReceiveUln302 and PriceFeed. It earns its
+- `local` describes no deployment: it expects an Anvil instance **forked
+  from Coston2** — a bare Anvil has none of the external contracts the
+  config names, since `local.json` carries Coston2's real Relay,
+  ReceiveUln302 and PriceFeed. It earns its
   keep as the only end-to-end rehearsal of the wrapper and the TypeScript
   address recorder, neither of which `forge test` covers; it is not a full
   production rehearsal, being exempt from the canonical-signer check and
-  always rehearsing at the unpinned address.
+  always deploying at the staging salt, held to no pin.
 
 ## What the run refuses and warns on
 
@@ -260,6 +271,11 @@ its own canonical account and its own pinned address: Flare with the
 mainnets, Coston2 with the testnets. Which mesh a run belongs to follows
 from its chain id.
 
+**Each chain can carry two stacks**, production and staging, side by side
+for good. Both derive from the mesh's canonical account and differ only in
+salt, so a staging DVN never shares production's address, and deploying
+one never touches the other.
+
 **Only the DVN proxy is deterministic.** Every chain agrees on it even
 though `relay`, `receiveUln302` and `localEid` differ, and it is the
 address OApps configure and `ReceiveUln302` keys votes by. The fee lib and
@@ -296,25 +312,26 @@ Each mesh has two constants in `DeployDvnStack.s.sol` — its account
 (`MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER`) and its pin
 (`MAINNET_EXPECTED_DVN_PROXY` / `TESTNET_EXPECTED_DVN_PROXY`) — and they
 gate in order. A **zero canonical account blocks non-local runs outright**
-— no
-signer can equal it, so the run aborts
-before any mode question arises. Only once a mesh has an account does the
-address pin matter, and then a zero pin keeps its runs in **rehearsal**:
-they deploy at a separate rehearsal-salt address and claim nothing
-production-shaped. Setting the pin activates that mesh.
+— no signer can equal it, so the run aborts before any mode question
+arises. Once a mesh has an account, the network name picks the stack. A
+`-staging` network deploys at the staging salt, and nothing it deploys is
+held to the pin, before activation and after it alike. A plain network
+deploys at the production salt and **needs the pin**: while it is zero the
+run aborts, and setting it activates that mesh's production stacks. The
+pin constant itself is checked against the mesh's account on every
+non-local run, staging included: a wrong pin is a broken constant, fixed in
+code rather than deployed around.
 
-The testnet mesh has an account and no pin, so its runs rehearse: that is
-what Coston2 and Sepolia carry today. The mainnet mesh has neither, so its
-runs **abort** at the canonical-signer check, because no real signer can
-equal a zero address.
+Both meshes have an account. The testnet mesh is activated; the mainnet
+mesh's pin is still zero, so its production runs abort.
 
-The pin is checked three times, and a pin computed from anything else —
-the rehearsal salt included — fails the first of them: the script predicts
-the address from the canonical account and the **production** salt and
-requires it to equal the pin; it then asks the frozen factory the same
-question on-chain, so a drift between the compiled derivation and the
-deployed runtime cannot pass; and finally the address `create3.deploy`
-returns is held against the pin again.
+On a production run the pin is checked three times, and a pin computed
+from anything else — the staging salt included — fails the first of them:
+the script predicts the address from the canonical account and the
+**production** salt and requires it to equal the pin; it then asks the
+frozen factory the same question on-chain, so a drift between the compiled
+derivation and the deployed runtime cannot pass; and finally the address
+`create3.deploy` returns is held against the pin again.
 
 Claim the address on every planned chain early. Leaving it undone keeps the
 canonical key on the critical path of every future onboarding.
@@ -331,10 +348,11 @@ hashes — which is what lets a chain onboarded years later still reach the
 same address. Re-freezing is a deliberate, versioned act in that
 repository, never a side effect of a compiler bump here.
 
-Which salt a run uses follows
-from the mesh's pin: `_effectiveDvnPin` resolves the pin, forcing it
-inactive on `local`, and `_dvnSalt` reads that to choose the rehearsal or
-production salt — so there is no separate salt to switch at activation.
+Which salt a run uses follows from its network name alone:
+`_setDeploymentMode` marks a `-staging` network, and `local`, as staging,
+and `_dvnSalt` reads that. `_effectiveDvnPin` hides the pin from staging
+runs, so the frozen-factory and landing checks skip them, while
+`_requireProductionPin` refuses a production run on a mesh without one.
 
 ## After the broadcast
 
@@ -349,6 +367,10 @@ and a chain that has since repriced state outruns it — Sepolia now charges
 about 2.4 times as much for a new storage slot and 7.6 times as much for
 deployed code. The flag skips only that per-transaction simulation; `run()`
 still executes in full before anything is sent. All three wrappers pass it.
+Without that simulation, the broadcast record does not list the contracts
+the CREATE3 factory deploys. `verify_contracts` therefore reads the DVN
+proxy's constructor arguments from the factory call and from the factory's
+`ContractDeployed` event.
 
 Before anything is recorded, `verify-deployment.ts` reads the chain back
 and checks what actually landed:
@@ -499,12 +521,10 @@ and role probes establish neither provenance nor governance state:
 
 ## Before the first production deployment
 
-**No production deployment has happened yet.** The Coston2 and Sepolia
-stacks on chain are rehearsals, deployed before the testnet pin was set, so
-those addresses are disposable. The testnet mesh is activated now, so the
-next run on either chain deploys at its pin instead. Note the order — a
-zero canonical account blocks every non-local run outright, while rehearsal
-mode is what a zero *pin* selects once a mesh has an account.
+**No mainnet production deployment has happened yet.** The testnet mesh is
+activated and its chains run at its pin. Note the order — a zero canonical
+account blocks every non-local run outright, while a zero *pin* blocks only
+production runs once a mesh has an account; staging needs no pin.
 
 Activation is the last thing done, in this order:
 

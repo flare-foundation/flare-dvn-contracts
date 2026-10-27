@@ -21,7 +21,9 @@ import {Create3FactoryCode} from "./Create3FactoryCode.sol";
 // solhint-disable no-console
 
 /**
- * Deploys one chain's stack from `deployment/chain-config/<network>.json`:
+ * Deploys one chain's stack from `deployment/chain-config/<network>.json`,
+ * where `<network>` is a chain or `<chain>-staging`, that chain's staging
+ * stack:
  *
  *   0. Governance pre-flight, before anything is deployed: a config that could
  *      never hand ownership over is rejected unless it declares
@@ -71,19 +73,22 @@ contract DeployDvnStack is Script {
     // value, adopted with its frozen initcode: one factory address on every
     // chain, present and future.
     bytes32 internal constant CREATE3_FACTORY_SALT = keccak256("flare.create3-factory.v1");
-    // Both DVN salts stay defined; which one is live follows from the
-    // non-local effective pin alone (_dvnSalt), so there is no separate salt
-    // swap to make - or forget - at production activation. One production
-    // salt covers both meshes: the factory namespaces it by the deploying
-    // account, so mainnet and testnet reach different addresses through
-    // their different canonical accounts. Only the DVN
-    // application proxy is deterministic: its address is what OApps configure
-    // and ReceiveUln302 keys votes by. The fee lib is an ordinary nonce
-    // deployment - no external integration requires a predetermined or
+    // Both DVN salts stay live, one per stack: a `-staging` network (and
+    // local) deploys at the staging salt, every other network at the
+    // production salt, and only once the mesh's pin is set (_dvnSalt). The
+    // two stacks run side by side, so neither replaces the other at
+    // activation. One production salt covers both meshes: the factory
+    // namespaces it by the deploying account, so mainnet and testnet reach
+    // different addresses through their different canonical accounts. Only
+    // the DVN application proxy is deterministic: its address is what OApps
+    // configure and ReceiveUln302 keys votes by. The fee lib is an ordinary
+    // nonce deployment - no external integration requires a predetermined or
     // stable fee-lib address, and a single-use address would force an
     // interrupted run into adopting leftovers instead of redeploying.
     bytes32 internal constant PRODUCTION_DVN_SALT = keccak256("flare.dvn.verifier.v1");
-    bytes32 internal constant REHEARSAL_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
+    // The string predates the name: changing it moves every staging DVN.
+    bytes32 internal constant STAGING_DVN_SALT = keccak256("flare.dvn.verifier.rehearsal.2");
+    string internal constant STAGING_SUFFIX = "-staging";
 
     // Where CREATE3_FACTORY_SALT puts the frozen factory. Recorded rather
     // than only computed, so a change to the salt or the deployer is caught
@@ -109,11 +114,10 @@ contract DeployDvnStack is Script {
     address internal constant MAINNET_CANONICAL_DEPLOYER = 0xE5dF05a88d575BB5c86005e1A67C6Af50Ec3a7c1;
     address internal constant TESTNET_CANONICAL_DEPLOYER = 0x0952Db7ea2dF3EFA545326cC33443AFe00419981;
 
-    // The mesh's DVN address, and its whole production activation: while
-    // zero, its runs rehearse - deploying at the rehearsal-salt address,
-    // claiming nothing production-shaped. Setting it moves that mesh's runs
-    // to the production salt, whose prediction must then equal the pin, so a
-    // pin computed from anything but the production salt and that mesh's
+    // The mesh's production DVN address, and its whole production
+    // activation: while zero, only staging runs proceed. Setting it admits
+    // production runs, whose prediction must then equal the pin, so a pin
+    // computed from anything but the production salt and that mesh's
     // canonical account aborts instead of landing elsewhere.
     address internal constant MAINNET_EXPECTED_DVN_PROXY = address(0);
     address internal constant TESTNET_EXPECTED_DVN_PROXY = 0xd4841C8D77CC7565a0A362fCE32fdD3142d2B583;
@@ -130,37 +134,39 @@ contract DeployDvnStack is Script {
     // Set by _resolveCreate3 before anything deploys; the DVN proxy goes
     // through it.
     ICreate3Factory internal create3;
-    // Set by run() when the network is local: anvil signers cannot satisfy a
-    // pin derived from the canonical account, and nothing local deploys is
-    // ever published, so local treats the pin as inactive and rehearses.
-    bool internal localRun;
+    // Set by _setDeploymentMode for a `-staging` network, and always for
+    // local: anvil signers cannot satisfy a pin derived from the canonical
+    // account, and nothing local deploys is ever published.
+    bool internal stagingRun;
 
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
 
-    // `_expectedNetwork` is the deployer's intent; the chain id behind
-    // --rpc-url picks the config. A mismatch means the wrong RPC URL.
+    // `_expectedNetwork` is the deployer's intent and names the config; its
+    // chain must be the one behind --rpc-url. A mismatch means the wrong RPC
+    // URL.
     function run(string calldata _expectedNetwork) external {
         // Whatever forge signs with: --private-key, --account or --ledger, so
         // the keystore and hardware-wallet paths both work. Forge's unsigned
         // default sender fails the canonical-deployer check on real networks.
         address deployer = msg.sender;
 
+        (string memory chain, bool staging) = _splitNetworkName(_expectedNetwork);
         string memory network = _network();
         require(
-            keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
+            keccak256(bytes(chain)) == keccak256(bytes(network)),
             string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
         );
         _requireCanonicalDeployer(network, deployer);
-        console2.log(string.concat("NETWORK: ", network));
+        console2.log(string.concat("NETWORK: ", _expectedNetwork));
         string memory config = vm.readFile(
-            string.concat("deployment/chain-config/", network, ".json")
+            string.concat("deployment/chain-config/", _expectedNetwork, ".json")
         );
 
         // Explicit, so the broadcast signer is provably the checked account
         // rather than aligning with it by default.
         vm.startBroadcast(deployer);
-        _run(config, deployer);
+        _run(config, deployer, staging);
         vm.stopBroadcast();
 
         _logDeploymentInfo();
@@ -170,11 +176,13 @@ contract DeployDvnStack is Script {
     // synthetic configs.
     function _run(
         string memory _config,
-        address _deployer
+        address _deployer,
+        bool _staging
     )
         internal
     {
-        _setDeploymentMode();
+        _setDeploymentMode(_staging);
+        _requireProductionPin();
         _validateGovernanceConfig(_config, _deployer);
         _resolveCreate3();
         _requireDeployerAgreesWithPin(_deployer, _effectiveDvnPin(_configuredDvnPin()));
@@ -616,12 +624,24 @@ contract DeployDvnStack is Script {
             "not this mesh's canonical deployer: the DVN address derives from that account, so it must sign"
             " every chain in the mesh"
         );
+        // Staging runs too: a pin that disagrees with the account is a broken
+        // constant, whichever stack is deploying.
         _requirePinnedAddress(_deployer, _configuredDvnPin());
+    }
+
+    // A production run is held to the mesh's pin, so a mesh without one has
+    // no production address to deploy at yet; its staging stack has its own
+    // name.
+    function _requireProductionPin() internal view {
+        require(
+            stagingRun || _configuredDvnPin() != address(0),
+            "no production pin on this mesh: deploy <network>-staging, or set the pin"
+        );
     }
 
     // The pin is checked against a prediction computed from the production
     // salt alone - never the live one - so a pin derived from anything else,
-    // the rehearsal salt included, can never activate anything.
+    // the staging salt included, can never activate anything.
     function _requirePinnedAddress(
         address _deployer,
         address _dvnPin
@@ -673,10 +693,10 @@ contract DeployDvnStack is Script {
         require(_deployed == _pin, string.concat(_what, " landed off its production pin"));
     }
 
-    // Which salt is live follows from the effective pin alone: zero
-    // rehearses, set deploys production. There is no third state to forget.
+    // Which salt is live follows from the run's mode alone; _run has already
+    // refused a production run on a mesh without a pin.
     function _dvnSalt() internal view returns (bytes32) {
-        return _effectiveDvnPin(_configuredDvnPin()) == address(0) ? REHEARSAL_DVN_SALT : PRODUCTION_DVN_SALT;
+        return stagingRun ? STAGING_DVN_SALT : PRODUCTION_DVN_SALT;
     }
 
     // Which mesh this chain belongs to. Mainnet ids are listed rather than
@@ -718,24 +738,27 @@ contract DeployDvnStack is Script {
 
     // The run mode, resolved inside the shared orchestration so run() and
     // the test harness take the same path and run() cannot forget it. Chain
-    // id 31337 is _network()'s "local": local rehearses with the pin
-    // inactive; every other chain id, unknown ones included, is fully
-    // checked.
-    function _setDeploymentMode() internal {
-        localRun = block.chainid == 31337;
+    // id 31337 is _network()'s "local", which is always staging; every other
+    // chain id, unknown ones included, follows the network name.
+    function _setDeploymentMode(
+        bool _staging
+    )
+        internal
+    {
+        stagingRun = _staging || block.chainid == 31337;
     }
 
-    // The pin local runs see: none. Everything the pin gates - the salt, the
-    // frozen-deployer agreement, the landing check - follows this value, so
-    // local keeps rehearsing after production activation instead of failing
-    // checks derived from the canonical account.
+    // The pin staging runs see: none. The frozen-deployer agreement and the
+    // landing check follow this value, so a staging stack keeps deploying
+    // after production activation instead of failing checks meant for the
+    // production address.
     function _effectiveDvnPin(
         address _configuredPin
     )
         internal view
         returns (address)
     {
-        return localRun ? address(0) : _configuredPin;
+        return stagingRun ? address(0) : _configuredPin;
     }
 
     // Restates the Create3Factory's derivation - the caller-namespaced salt,
@@ -759,10 +782,40 @@ contract DeployDvnStack is Script {
             return "sepolia";
         } else if (chainId == 421614) {
             return "arbitrum-sepolia";
+        } else if (chainId == 14) {
+            return "flare";
+        } else if (chainId == 1) {
+            return "ethereum";
         } else if (chainId == 31337) {
             return "local";
         }
         revert(string.concat("Unsupported chain id: ", vm.toString(chainId)));
+    }
+
+    // `<chain>-staging` names the staging stack on `<chain>`; any other name
+    // is the chain itself.
+    function _splitNetworkName(
+        string memory _name
+    )
+        internal pure
+        returns (string memory, bool)
+    {
+        bytes memory name = bytes(_name);
+        bytes memory suffix = bytes(STAGING_SUFFIX);
+        if (name.length <= suffix.length) {
+            return (_name, false);
+        }
+        uint256 chainLength = name.length - suffix.length;
+        for (uint256 i = 0; i < suffix.length; i++) {
+            if (name[chainLength + i] != suffix[i]) {
+                return (_name, false);
+            }
+        }
+        bytes memory chain = new bytes(chainLength);
+        for (uint256 i = 0; i < chainLength; i++) {
+            chain[i] = name[i];
+        }
+        return (string(chain), true);
     }
 
     function _srcConfigExists(

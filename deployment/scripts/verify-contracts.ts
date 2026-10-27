@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { globSync } from "node:fs";
-import { createPublicClient, http, keccak256, stringToBytes } from "viem";
+import { createPublicClient, decodeFunctionData, type Hex, http, keccak256, pad, parseAbi, stringToBytes } from "viem";
+import { chainOf, rpcEnvVar } from "./network-name.js";
 import { type CompiledRuntime, isExactBuild } from "./reference-build.js";
 
 // Source verification on the block explorers, driven by the curated record
@@ -278,6 +279,8 @@ function explorersFor(name: string, id: number): (Explorer | undefined)[] {
         etherscan("arbitrum-sepolia", id),
         sourcify(id),
       ];
+    case "ethereum":
+      return [blockscout("https://eth.blockscout.com/api/"), etherscan("mainnet", id), sourcify(id)];
     default:
       return [];
   }
@@ -298,6 +301,7 @@ const CHAIN_IDS: Record<string, number> = {
   songbird: 19,
   sepolia: 11155111,
   "arbitrum-sepolia": 421614,
+  ethereum: 1,
 };
 
 // Public Blockscout instances rate-limit hard: eight submissions back to back
@@ -339,20 +343,20 @@ const network = process.argv[2];
 if (!network) {
   throw new Error("Usage: tsx verify-contracts.ts <network>");
 }
-const chainId = CHAIN_IDS[network];
+const chainId = CHAIN_IDS[chainOf(network)];
 if (chainId === undefined) {
-  throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")})`);
+  throw new Error(`Unknown network: ${network} (known: ${Object.keys(CHAIN_IDS).join(", ")}, each also -staging)`);
 }
-const explorers = explorersFor(network, chainId).filter((e): e is Explorer => e !== undefined);
+const explorers = explorersFor(chainOf(network), chainId).filter((e): e is Explorer => e !== undefined);
 if (explorers.length === 0) {
   throw new Error(`No explorer available for ${network}`);
 }
 
 // The same env var the deploy wrapper dials.
-const rpcEnvVar = `${network.toUpperCase().replace(/-/g, "_")}_RPC_URL`;
-const rpcUrl = process.env[rpcEnvVar];
+const rpcVar = rpcEnvVar(network);
+const rpcUrl = process.env[rpcVar];
 if (!rpcUrl) {
-  throw new Error(`${rpcEnvVar} is required`);
+  throw new Error(`${rpcVar} is required`);
 }
 
 // ...but naming the variable after the network does not stop it holding
@@ -362,7 +366,7 @@ if (!rpcUrl) {
 const client = createPublicClient({ transport: http(rpcUrl) });
 const answeredChainId = await client.getChainId();
 if (answeredChainId !== chainId) {
-  throw new Error(`${rpcEnvVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
+  throw new Error(`${rpcVar} answers chain ${answeredChainId}, but ${network} is chain ${chainId}`);
 }
 
 // Recovers a contract's constructor arguments from the broadcast record:
@@ -465,6 +469,11 @@ function forgeWouldReproduce(address: string, sourcePath: string, contractName: 
   );
 }
 
+// flare-smart-contracts-v2's Create3Factory: the call that deploys, and the
+// event naming the address it deployed to.
+const CREATE3_DEPLOY = parseAbi(["function deploy(bytes32 _salt, bytes _initCode) payable returns (address)"]);
+const CONTRACT_DEPLOYED = keccak256(stringToBytes("ContractDeployed(address,bytes32,address)"));
+
 /** The compiled artifact, or undefined when this contract has not been built here. */
 function artifactFor(contractName: string): Artifact | undefined {
   const path = `artifacts/${contractName}.sol/${contractName}.json`;
@@ -499,8 +508,11 @@ function constructorArgs(address: string, contractName: string): string[] {
   }
 
   // Every script's record for this chain, not one script's: a contract may have
-  // been deployed by any of them.
-  const records = globSync(`broadcast/*/${chainId}/run-latest.json`);
+  // been deployed by any of them. Archived runs too: a later run of the same
+  // script on this chain - the chain's other stack, say - replaces
+  // run-latest.json, and forge keeps the earlier one only under its timestamp.
+  // run-latest.json repeats the newest archive, which `found` absorbs.
+  const records = globSync(`broadcast/*/${chainId}/run-*.json`);
   if (records.length === 0) {
     console.log(`  (no broadcast record for chain ${chainId} - letting forge guess)`);
     return guess;
@@ -515,14 +527,48 @@ function constructorArgs(address: string, contractName: string): string[] {
     hash?: string;
     transactionType?: string;
     contractAddress?: string;
-    transaction?: { input?: string; data?: string };
+    transaction?: { from?: string; input?: string; data?: string };
     additionalContracts?: Created[];
+  }
+  interface Log {
+    address?: string;
+    topics?: string[];
+    data?: string;
   }
   interface Broadcast {
     chain?: number;
     transactions: BroadcastTx[];
-    receipts?: { transactionHash?: string; status?: string }[];
+    receipts?: { transactionHash?: string; status?: string; logs?: Log[] }[];
   }
+
+  // What a CREATE3 factory call deployed: the initcode from the call's input,
+  // the address from the event the factory emitted for it. Only the event
+  // naming this call's sender and salt: a deployment nested inside the call
+  // emits the same event.
+  const viaFactory = (tx: BroadcastTx, logs: Log[]): Created[] => {
+    const input = tx.transaction?.input ?? tx.transaction?.data;
+    const from = tx.transaction?.from;
+    if (tx.transactionType !== "CALL" || input === undefined || from === undefined) {
+      return [];
+    }
+    let salt: string;
+    let initCode: string;
+    try {
+      [salt, initCode] = decodeFunctionData({ abi: CREATE3_DEPLOY, data: input as Hex }).args;
+    } catch {
+      return []; // a call, but not a factory deployment
+    }
+    const deployer = pad(from.toLowerCase() as Hex);
+    return logs.flatMap((log) =>
+      log.address?.toLowerCase() === tx.contractAddress?.toLowerCase() &&
+      log.topics?.[0] === CONTRACT_DEPLOYED &&
+      log.topics[1]?.toLowerCase() === deployer &&
+      log.topics[2]?.toLowerCase() === salt.toLowerCase() &&
+      log.data?.length === 66
+        ? [{ address: `0x${log.data.slice(26)}`, initCode }]
+        : []
+    );
+  };
 
   const found = new Set<string>();
   let sawAddressUnmatched = false;
@@ -532,20 +578,23 @@ function constructorArgs(address: string, contractName: string): string[] {
     if (broadcast.chain !== undefined && broadcast.chain !== chainId) {
       continue; // a record filed under the wrong chain is not evidence about this one
     }
-    const mined = new Set(
+    const mined = new Map(
       (broadcast.receipts ?? [])
         .filter((receipt) => receipt.status === "0x1")
-        .map((receipt) => (receipt.transactionHash ?? "").toLowerCase())
+        .map((receipt) => [(receipt.transactionHash ?? "").toLowerCase(), receipt.logs ?? []])
     );
     for (const tx of broadcast.transactions) {
-      if (!tx.hash || !mined.has(tx.hash.toLowerCase())) {
+      const logs = tx.hash ? mined.get(tx.hash.toLowerCase()) : undefined;
+      if (logs === undefined) {
         continue; // never mined, or reverted
       }
       // A contract the script deployed itself is the transaction's own CREATE
       // or CREATE2; one deployed by another contract - anything through the
-      // CREATE3 factory - is listed under additionalContracts. A CREATE2's
-      // input carries the 32-byte salt first. A CALL sets contractAddress too,
-      // and its input is calldata, so it is not a deployment at all.
+      // CREATE3 factory - is listed under additionalContracts, but only when
+      // forge traced the call, which --skip-simulation turns off, so the
+      // factory call itself is read too. A CREATE2's input carries the 32-byte
+      // salt first. Any other CALL sets contractAddress too, and its input is
+      // calldata, so it is not a deployment at all.
       const own = tx.transaction?.input ?? tx.transaction?.data;
       const candidates: Created[] = [
         ...(tx.transactionType === "CREATE" ? [{ address: tx.contractAddress, initCode: own }] : []),
@@ -553,6 +602,7 @@ function constructorArgs(address: string, contractName: string): string[] {
           ? [{ address: tx.contractAddress, initCode: `0x${own.replace(/^0x/, "").slice(64)}` }]
           : []),
         ...(tx.additionalContracts ?? []),
+        ...viaFactory(tx, logs),
       ];
       for (const created of candidates) {
         if (created.address?.toLowerCase() !== address.toLowerCase() || !created.initCode) {

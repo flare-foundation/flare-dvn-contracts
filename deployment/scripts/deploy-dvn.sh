@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Usage: deployment/scripts/deploy-dvn.sh <network> [forge args...]
-# Networks: coston2 | sepolia | arbitrum-sepolia | local
+# Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local, or
+# <chain>-staging for that chain's staging stack
 #
 # Examples:
 #   deployment/scripts/deploy-dvn.sh coston2
@@ -40,8 +41,10 @@ for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
   fi
 done
 
-# Convert network to uppercase and build env var name (dashes become underscores)
-NETWORK_UPPER=$(echo "$NETWORK" | tr '[:lower:]-' '[:upper:]_')
+# Build the chain's env var name (uppercase, dashes become underscores): both
+# stacks on a chain share its RPC.
+CHAIN="${NETWORK%-staging}"
+NETWORK_UPPER=$(echo "$CHAIN" | tr '[:lower:]-' '[:upper:]_')
 RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
 
 # Load env
