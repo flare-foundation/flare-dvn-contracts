@@ -33,7 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { keccak256, stringToBytes } from "viem";
+import { encodeFunctionData, keccak256, pad, parseAbi, stringToBytes } from "viem";
 
 // This package is ESM, so the CommonJS directory globals do not exist here.
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -618,9 +618,9 @@ function writeBroadcast(
 ): void {
   const at = path.join(dir, `broadcast/${script}/${chainId}`);
   fs.mkdirSync(at, { recursive: true });
-  const receipts = (transactions as { hash?: string; mined?: boolean }[])
+  const receipts = (transactions as { hash?: string; mined?: boolean; logs?: unknown[] }[])
     .filter((tx) => tx.hash !== undefined && tx.mined !== false)
-    .map((tx) => ({ transactionHash: tx.hash, status: "0x1" }));
+    .map((tx) => ({ transactionHash: tx.hash, status: "0x1", logs: tx.logs ?? [] }));
   fs.writeFileSync(path.join(at, file), JSON.stringify({ chain: chainId, transactions, receipts }));
 }
 
@@ -630,6 +630,41 @@ const created = (hash: string, type: string, address: string, input: string, min
   transactionType: type,
   contractAddress: address,
   transaction: { input },
+});
+
+const FACTORY = "0x51a24b38b2a5793f65258fd37ee92706fadefe96";
+const CONTRACT_DEPLOYED = keccak256(stringToBytes("ContractDeployed(address,bytes32,address)"));
+const DEPLOYER = "0xe5df05a88d575bb5c86005e1a67c6af50ec3a7c1";
+const SALT = `0x${"99".repeat(32)}` as const;
+
+/** A ContractDeployed log; unless overridden, the one the factory emits for factoryCall's own deployment. */
+const deployedLog = (
+  deployed: string,
+  over: { address?: string; topic?: string; deployer?: string; salt?: string } = {}
+) => ({
+  address: over.address ?? FACTORY,
+  topics: [over.topic ?? CONTRACT_DEPLOYED, pad((over.deployer ?? DEPLOYER) as `0x${string}`), over.salt ?? SALT],
+  data: pad(deployed.toLowerCase() as `0x${string}`),
+});
+
+/**
+ * DEPLOYER calling the CREATE3 factory with SALT, as forge records it under
+ * --skip-simulation: no additionalContracts unless given, so the deployment
+ * shows only in the call's input and the receipt's logs.
+ */
+const factoryCall = (hash: string, initCode: string, logs: unknown[], additionalContracts?: unknown[]) => ({
+  hash,
+  transactionType: "CALL",
+  contractAddress: FACTORY,
+  transaction: {
+    from: DEPLOYER,
+    input: encodeFunctionData({
+      abi: parseAbi(["function deploy(bytes32 _salt, bytes _initCode) payable returns (address)"]),
+      args: [SALT, initCode as `0x${string}`],
+    }),
+  },
+  logs,
+  ...(additionalContracts === undefined ? {} : { additionalContracts }),
 });
 
 /** The arguments the runner handed forge for one contract, from the stub's log. */
@@ -686,6 +721,118 @@ void test("a CREATE2's salt is not mistaken for its arguments", async () => {
     ]);
     const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
     assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a CREATE3 deployment forge did not trace supplies its arguments from the factory call", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [factoryCall("0xf1", CREATION + ARGS, [deployedLog(DVN)])]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a ContractDeployed event from a contract other than the one called names nothing", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      factoryCall("0xf2", CREATION + ARGS, [deployedLog(DVN, { address: "0x" + "12".repeat(20) })]),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("another event from the factory naming the address is not a deployment", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    const other = keccak256(stringToBytes("Other(address,bytes32,address)"));
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      factoryCall("0xf3", CREATION + ARGS, [deployedLog(DVN, { topic: other })]),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a deployment nested inside the factory call is not given the call's arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // The outer proxy's constructor deploys another through the same factory:
+    // same emitter, same event, but the deployer is the outer proxy.
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeArtifact(dir, "FdcDVNFeeLib", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      factoryCall("0xf4", CREATION + ARGS, [deployedLog(FEE_LIB, { deployer: DVN }), deployedLog(DVN)]),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcDVNFeeLib"), "guess");
+    assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a factory event for another salt is not this call's deployment", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      factoryCall("0xf5", CREATION + ARGS, [deployedLog(DVN, { salt: `0x${"77".repeat(32)}` })]),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcVerifierDVN"), "guess");
+  } finally {
+    await rpc.close();
+  }
+});
+
+void test("a nested deployment forge traced keeps its own arguments", async () => {
+  const { dir, log } = scratch("coston2");
+  const rpc = await startRpc(CHAIN_IDS["coston2"]!);
+  try {
+    // With the call traced, additionalContracts holds both deployments; the
+    // nested event must not add the outer call's arguments as a rival.
+    const inner = "33".repeat(32);
+    writeArtifact(dir, "FdcVerifierDVN", CREATION, 1);
+    writeArtifact(dir, "FdcDVNFeeLib", CREATION, 1);
+    writeBroadcast(dir, "DeployDvnStack.s.sol", 114, [
+      factoryCall(
+        "0xf6",
+        CREATION + ARGS,
+        [deployedLog(FEE_LIB, { deployer: DVN, salt: `0x${"77".repeat(32)}` }), deployedLog(DVN)],
+        [
+          { address: DVN, initCode: CREATION + ARGS },
+          { address: FEE_LIB, initCode: CREATION + inner },
+        ]
+      ),
+    ]);
+    const { status } = await run(dir, "coston2", { COSTON2_RPC_URL: rpc.url, VERIFY_SUBMIT_DELAY_MS: "0" });
+    assert.equal(status, 0);
+    assert.equal(argsFor(log, "FdcDVNFeeLib"), `0x${inner}`);
     assert.equal(argsFor(log, "FdcVerifierDVN"), `0x${ARGS}`);
   } finally {
     await rpc.close();

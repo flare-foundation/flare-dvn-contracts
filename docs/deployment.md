@@ -367,6 +367,10 @@ and a chain that has since repriced state outruns it — Sepolia now charges
 about 2.4 times as much for a new storage slot and 7.6 times as much for
 deployed code. The flag skips only that per-transaction simulation; `run()`
 still executes in full before anything is sent. All three wrappers pass it.
+Without that simulation, the broadcast record does not list the contracts
+the CREATE3 factory deploys. `verify_contracts` therefore reads the DVN
+proxy's constructor arguments from the factory call and from the factory's
+`ContractDeployed` event.
 
 Before anything is recorded, `verify-deployment.ts` reads the chain back
 and checks what actually landed:
