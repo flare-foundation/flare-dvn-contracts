@@ -18,5 +18,10 @@
     "name": "FdcVerifierDVN",
     "contractName": "FdcVerifierDVNProxy.sol",
     "address": "0x6C15C9444fAcBEC835A55131bC68373d88a37e61"
+  },
+  {
+    "name": "MyOFT",
+    "contractName": "MyOFT.sol",
+    "address": "0x1B5A184869aD208E736BFecF53560e9940c3E67f"
   }
 ]
