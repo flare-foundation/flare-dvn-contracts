@@ -9,7 +9,7 @@ import {OFT} from "@layerzerolabs/oft-evm/contracts/OFT.sol";
  * @notice A LayerZero OFT for exercising the DVN end to end: deployed on two
  *         chains and peered, a send burns here and mints there, and the packet
  *         it emits is what `FdcVerifierDVN` verifies.
- * @dev Testnet only, and not part of the DVN's trust surface - nothing in
+ * @dev A test token, and not part of the DVN's trust surface - nothing in
  *      `contracts/dvn` references it. Supply here stands for nothing, so
  *      `mint` is open to anyone: a tester who needs a balance should not have
  *      to wait on whoever holds the keys.

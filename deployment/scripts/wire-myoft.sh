@@ -4,6 +4,7 @@ set -euo pipefail
 #
 # Example:
 #   deployment/scripts/wire-myoft.sh coston2 sepolia --account fsa-testnet-deployer --sender 0xOwner
+#   deployment/scripts/wire-myoft.sh flare-staging ethereum-staging --gcp --sender 0xOwner
 #
 # Points <network>'s MyOFT at <remote-network>'s: the peer, the libraries, the
 # message size cap, and the ULN config naming this chain's DVN. Run it once in
@@ -22,12 +23,14 @@ REMOTE="$2"
 shift 2
 FORGE_ARGS=(${@+"$@"})
 
-if [[ "$NETWORK" == "$REMOTE" ]]; then
+# Both stacks on a chain share its RPC, as in deploy-dvn.sh.
+CHAIN="${NETWORK%-staging}"
+if [[ "$CHAIN" == "${REMOTE%-staging}" ]]; then
   echo "a chain cannot be its own peer" >&2
   exit 2
 fi
 
-NETWORK_UPPER=$(echo "$NETWORK" | tr '[:lower:]-' '[:upper:]_')
+NETWORK_UPPER=$(echo "$CHAIN" | tr '[:lower:]-' '[:upper:]_')
 RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
 
 if [[ -f .env ]]; then

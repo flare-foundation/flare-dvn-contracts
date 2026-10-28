@@ -55,14 +55,14 @@ contract WireMyOFT is Script {
         address sender = msg.sender;
         string memory network = _network();
         require(
-            keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
+            _isOnChain(_expectedNetwork, network),
             string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
         );
         require(_token.code.length > 0, "no MyOFT at the local address on this chain");
         require(_peer != address(0), "peer is required");
         require(_dvn.code.length > 0, "no DVN at the given address on this chain");
 
-        string memory config = vm.readFile(string.concat("deployment/chain-config/", network, ".json"));
+        string memory config = vm.readFile(string.concat("deployment/chain-config/", _expectedNetwork, ".json"));
         address receiveLib = vm.parseJsonAddress(config, ".receiveUln302");
         address[] memory sendLibs = vm.parseJsonAddressArray(config, ".sendLibs");
         require(sendLibs.length > 0, "this chain has no send library, so nothing can be sent from it");
@@ -75,7 +75,7 @@ contract WireMyOFT is Script {
             "signer is not the OApp's endpoint delegate, so cannot set libraries or config"
         );
 
-        console2.log(string.concat("NETWORK:    ", network));
+        console2.log(string.concat("NETWORK:    ", _expectedNetwork));
         console2.log(string.concat("TOKEN:      ", vm.toString(_token)));
         console2.log(string.concat("PEER:       ", vm.toString(_peer), " on eid ", vm.toString(uint256(_remoteEid))));
         console2.log(string.concat("DVN:        ", vm.toString(_dvn)));
@@ -225,6 +225,24 @@ contract WireMyOFT is Script {
         if (chainId == 421614) {
             return "arbitrum-sepolia";
         }
+        if (chainId == 14) {
+            return "flare";
+        }
+        if (chainId == 1) {
+            return "ethereum";
+        }
         revert("unsupported chain id");
+    }
+
+    /// @dev `_name` is `_chain` itself or `<_chain>-staging`.
+    function _isOnChain(
+        string memory _name,
+        string memory _chain
+    )
+        internal pure
+        returns (bool)
+    {
+        bytes32 name = keccak256(bytes(_name));
+        return name == keccak256(bytes(_chain)) || name == keccak256(bytes(string.concat(_chain, "-staging")));
     }
 }

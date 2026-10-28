@@ -29,8 +29,9 @@ contract DeployMyOFT is Script {
     string internal constant TOKEN_SYMBOL = "MOFT";
 
     /**
-     * @param _expectedNetwork The network this run is meant for; checked
-     *        against the chain the RPC answers.
+     * @param _expectedNetwork The network this run is meant for: a chain, or
+     *        `<chain>-staging` to record the token beside that chain's staging
+     *        stack. Its chain is checked against the one the RPC answers.
      * @param _owner Owner of the token and its endpoint delegate - one address
      *        takes both roles. Stated rather than defaulted to the deployer:
      *        it is the only account that can call `setPeer` on the token and
@@ -50,10 +51,11 @@ contract DeployMyOFT is Script {
 
         string memory network = _network();
         require(
-            keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
+            _isOnChain(_expectedNetwork, network),
             string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
         );
-        console2.log(string.concat("NETWORK: ", network));
+        // The full name, so a staging token is recorded with its staging DVN.
+        console2.log(string.concat("NETWORK: ", _expectedNetwork));
 
         address endpoint = _endpointV2();
         require(endpoint.code.length > 0, "no EndpointV2 at the expected address on this chain");
@@ -73,13 +75,17 @@ contract DeployMyOFT is Script {
 
     /// @dev Kept here rather than in the chain config: nothing the DVN deploys
     ///      reads this, and that config is the DVN's manifest. LayerZero puts
-    ///      EndpointV2 at one address across most testnets, which is why these
-    ///      agree - not a rule, so each is stated and the code check above
-    ///      catches a chain where it does not hold.
+    ///      EndpointV2 at one address across most testnets and another across
+    ///      most mainnets, which is why these agree - not a rule, so each is
+    ///      stated and the code check above catches a chain where it does not
+    ///      hold.
     function _endpointV2() internal view returns (address) {
         uint256 chainId = block.chainid;
         if (chainId == 114 || chainId == 11155111 || chainId == 421614) {
             return 0x6EDCE65403992e310A62460808c4b910D972f10f;
+        }
+        if (chainId == 14 || chainId == 1) {
+            return 0x1a44076050125825900e736c501f859c50fE728c;
         }
         revert("no EndpointV2 recorded for this chain");
     }
@@ -106,9 +112,24 @@ contract DeployMyOFT is Script {
         if (chainId == 421614) {
             return "arbitrum-sepolia";
         }
+        if (chainId == 1) {
+            return "ethereum";
+        }
         if (chainId == 31337) {
             return "local";
         }
         revert("unsupported chain id");
+    }
+
+    /// @dev `_name` is `_chain` itself or `<_chain>-staging`.
+    function _isOnChain(
+        string memory _name,
+        string memory _chain
+    )
+        internal pure
+        returns (bool)
+    {
+        bytes32 name = keccak256(bytes(_name));
+        return name == keccak256(bytes(_chain)) || name == keccak256(bytes(string.concat(_chain, "-staging")));
     }
 }

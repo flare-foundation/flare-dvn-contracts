@@ -52,7 +52,9 @@ The mock OFT used for end-to-end runs has its own wrapper, `pnpm deploy_myoft
 <network> <owner>`, which shares this signer handling and the address recorder
 but none of the DVN's checks — it deploys nothing the DVN depends on. The owner
 argument is required because that account, and only it, can later call
-`setPeer` on the token and `setConfig` for it on the endpoint.
+`setPeer` on the token and `setConfig` for it on the endpoint. It takes the
+same network names as `deploy_dvn`, so `<chain>-staging` records the token
+beside that chain's staging stack.
 
 Its `mint` is open to anyone, so a tester funds themselves rather than
 waiting on whoever holds the owner's key. The constructor's supply goes to
