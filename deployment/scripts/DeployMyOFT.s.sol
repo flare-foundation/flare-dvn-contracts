@@ -5,9 +5,9 @@ pragma solidity ^0.8.35;
 // parses it. Same waiver as DeployDvnStack.
 // solhint-disable no-console
 
-import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 import {MyOFT} from "../../contracts/mock/MyOFT.sol";
+import {MyOFTScript} from "./MyOFTScript.sol";
 
 /**
  * @title DeployMyOFT
@@ -24,7 +24,7 @@ import {MyOFT} from "../../contracts/mock/MyOFT.sol";
  *      not done here: both need the other chain's address, so they follow once
  *      the second deployment exists.
  */
-contract DeployMyOFT is Script {
+contract DeployMyOFT is MyOFTScript {
     string internal constant TOKEN_NAME = "MyOFT";
     string internal constant TOKEN_SYMBOL = "MOFT";
 
@@ -49,11 +49,7 @@ contract DeployMyOFT is Script {
         // Whatever forge signs with, matching the DVN wrapper's signer paths.
         address deployer = msg.sender;
 
-        string memory network = _network();
-        require(
-            _isOnChain(_expectedNetwork, network),
-            string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
-        );
+        _requireNetwork(_expectedNetwork);
         // The full name, so a staging token is recorded with its staging DVN.
         console2.log(string.concat("NETWORK: ", _expectedNetwork));
 
@@ -71,65 +67,5 @@ contract DeployMyOFT is Script {
 
         // The form save-deployed-addresses.ts parses.
         console2.log(string.concat("DEPLOYED: MyOFT, MyOFT.sol: ", vm.toString(address(token))));
-    }
-
-    /// @dev Kept here rather than in the chain config: nothing the DVN deploys
-    ///      reads this, and that config is the DVN's manifest. LayerZero puts
-    ///      EndpointV2 at one address across most testnets and another across
-    ///      most mainnets, which is why these agree - not a rule, so each is
-    ///      stated and the code check above catches a chain where it does not
-    ///      hold.
-    function _endpointV2() internal view returns (address) {
-        uint256 chainId = block.chainid;
-        if (chainId == 114 || chainId == 11155111 || chainId == 421614) {
-            return 0x6EDCE65403992e310A62460808c4b910D972f10f;
-        }
-        if (chainId == 14 || chainId == 1) {
-            return 0x1a44076050125825900e736c501f859c50fE728c;
-        }
-        revert("no EndpointV2 recorded for this chain");
-    }
-
-    /// @dev Restated from DeployDvnStack rather than shared: a mock must not be
-    ///      able to drag the deploy script's network table with it.
-    function _network() internal view returns (string memory) {
-        uint256 chainId = block.chainid;
-        if (chainId == 114) {
-            return "coston2";
-        }
-        if (chainId == 16) {
-            return "coston";
-        }
-        if (chainId == 14) {
-            return "flare";
-        }
-        if (chainId == 19) {
-            return "songbird";
-        }
-        if (chainId == 11155111) {
-            return "sepolia";
-        }
-        if (chainId == 421614) {
-            return "arbitrum-sepolia";
-        }
-        if (chainId == 1) {
-            return "ethereum";
-        }
-        if (chainId == 31337) {
-            return "local";
-        }
-        revert("unsupported chain id");
-    }
-
-    /// @dev `_name` is `_chain` itself or `<_chain>-staging`.
-    function _isOnChain(
-        string memory _name,
-        string memory _chain
-    )
-        internal pure
-        returns (bool)
-    {
-        bytes32 name = keccak256(bytes(_name));
-        return name == keccak256(bytes(_chain)) || name == keccak256(bytes(string.concat(_chain, "-staging")));
     }
 }

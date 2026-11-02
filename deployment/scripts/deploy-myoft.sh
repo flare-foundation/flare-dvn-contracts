@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Usage: deployment/scripts/deploy-myoft.sh <network> <owner> [forge args...]
-# Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local, or
+# Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum, or
 # <chain>-staging to record the token beside that chain's staging stack
 #
 # Examples:
