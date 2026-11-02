@@ -5,7 +5,6 @@ pragma solidity ^0.8.35;
 // to parse it.
 // solhint-disable no-console
 
-import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -13,6 +12,7 @@ import {IMessageLibManager, SetConfigParam} from
     "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/IMessageLibManager.sol";
 import {UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {ExecutorConfig, SendLibBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/SendLibBase.sol";
+import {MyOFTScript} from "./MyOFTScript.sol";
 
 /**
  * @title WireMyOFT
@@ -30,7 +30,7 @@ import {ExecutorConfig, SendLibBase} from "@layerzerolabs/lz-evm-messagelib-v2/c
  *      is worse than none - the send side would quote and burn against a
  *      config the receive side does not honour.
  */
-contract WireMyOFT is Script {
+contract WireMyOFT is MyOFTScript {
     uint32 internal constant EXECUTOR_CONFIG_TYPE = 1;
     uint32 internal constant ULN_CONFIG_TYPE = 2;
 
@@ -53,16 +53,12 @@ contract WireMyOFT is Script {
         external
     {
         address sender = msg.sender;
-        string memory network = _network();
-        require(
-            keccak256(bytes(_expectedNetwork)) == keccak256(bytes(network)),
-            string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
-        );
+        _requireNetwork(_expectedNetwork);
         require(_token.code.length > 0, "no MyOFT at the local address on this chain");
         require(_peer != address(0), "peer is required");
         require(_dvn.code.length > 0, "no DVN at the given address on this chain");
 
-        string memory config = vm.readFile(string.concat("deployment/chain-config/", network, ".json"));
+        string memory config = vm.readFile(string.concat("deployment/chain-config/", _expectedNetwork, ".json"));
         address receiveLib = vm.parseJsonAddress(config, ".receiveUln302");
         address[] memory sendLibs = vm.parseJsonAddressArray(config, ".sendLibs");
         require(sendLibs.length > 0, "this chain has no send library, so nothing can be sent from it");
@@ -75,7 +71,7 @@ contract WireMyOFT is Script {
             "signer is not the OApp's endpoint delegate, so cannot set libraries or config"
         );
 
-        console2.log(string.concat("NETWORK:    ", network));
+        console2.log(string.concat("NETWORK:    ", _expectedNetwork));
         console2.log(string.concat("TOKEN:      ", vm.toString(_token)));
         console2.log(string.concat("PEER:       ", vm.toString(_peer), " on eid ", vm.toString(uint256(_remoteEid))));
         console2.log(string.concat("DVN:        ", vm.toString(_dvn)));
@@ -210,21 +206,5 @@ contract WireMyOFT is Script {
             _endpoint.staticcall(abi.encodeWithSignature("delegates(address)", _oapp));
         require(ok && out.length == 32, "endpoint does not report a delegate for this OApp");
         return abi.decode(out, (address));
-    }
-
-    /// @dev Restated rather than shared with the deploy scripts: a mock's
-    ///      wiring must not be able to drag their network tables with it.
-    function _network() internal view returns (string memory) {
-        uint256 chainId = block.chainid;
-        if (chainId == 114) {
-            return "coston2";
-        }
-        if (chainId == 11155111) {
-            return "sepolia";
-        }
-        if (chainId == 421614) {
-            return "arbitrum-sepolia";
-        }
-        revert("unsupported chain id");
     }
 }

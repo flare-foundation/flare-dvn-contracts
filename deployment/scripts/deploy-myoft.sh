@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Usage: deployment/scripts/deploy-myoft.sh <network> <owner> [forge args...]
-# Networks: coston2 | sepolia | arbitrum-sepolia | local
+# Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum, or
+# <chain>-staging to record the token beside that chain's staging stack
 #
 # Examples:
 #   deployment/scripts/deploy-myoft.sh coston2 0xOwner --gcp --sender 0xDeployer
@@ -37,7 +38,9 @@ for arg in ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"}; do
   fi
 done
 
-NETWORK_UPPER=$(echo "$NETWORK" | tr '[:lower:]-' '[:upper:]_')
+# Both stacks on a chain share its RPC, as in deploy-dvn.sh.
+CHAIN="${NETWORK%-staging}"
+NETWORK_UPPER=$(echo "$CHAIN" | tr '[:lower:]-' '[:upper:]_')
 RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
 
 if [[ -f .env ]]; then
