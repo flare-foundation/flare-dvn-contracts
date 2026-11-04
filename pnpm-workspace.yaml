@@ -20,3 +20,8 @@ allowBuilds:
   "esbuild@0.28.1": false
   "keccak@3.0.4": false
   "secp256k1@4.0.4": false
+
+# `pnpm audit:deps` (and CI) fails on a high or critical advisory unless its
+# GHSA is accepted here, each with the reason beside it.
+auditConfig:
+  ignoreGhsas: []

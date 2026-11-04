@@ -58,6 +58,22 @@ dependency_scanning:
 .secret-analyzer:
   needs: []
 
+# Fails on a high or critical npm advisory not accepted in pnpm-workspace.yaml,
+# as slither fails on High alone, and prints every advisory first. It reads the
+# lockfile alone, so it needs no node_modules and waits for nothing.
+audit-dependencies:
+  stage: test
+  image: node:24
+  needs: []
+  variables:
+    # pnpm installs the dependencies before running a package script by default
+    PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+  script:
+  - corepack enable pnpm
+  # The full report, every level: informational, never the job's verdict.
+  - pnpm audit || true
+  - pnpm audit:deps
+
 
 ##
 ## BUILD

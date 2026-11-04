@@ -91,6 +91,12 @@ pnpm format:check
 pnpm typecheck
 ```
 
+When a dependency changed:
+
+```bash
+pnpm audit:deps          # no high or critical advisory left unaccepted
+```
+
 ### Testing conventions
 
 - Tests live in `test/` and use `forge-std` `Test`; files are named
