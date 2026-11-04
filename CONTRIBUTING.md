@@ -99,10 +99,9 @@ pnpm audit:deps           # fails on a high or critical npm advisory
 
 `audit:deps` fails on a high or critical npm advisory, and so does its CI job,
 which also prints every lower one. Prefer a compatible update or override;
-record an advisory accepted after review in `pnpm-workspace.yaml`'s
-`auditConfig.ignoreGhsas`, with the reason beside it. Never fill that list with
-`pnpm audit --ignore` or `--ignore-unfixable`: both write it themselves, with
-no reason.
+record an advisory accepted after review in `pnpm-workspace.yaml`'s `audit.ignore`,
+with the reason beside it. Never fill that list with `pnpm audit --ignore` or
+`--ignore-unfixable`: both write it themselves, with no reason.
 
 ### Static analysis (slither)
 
