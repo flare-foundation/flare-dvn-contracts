@@ -384,10 +384,14 @@ and checks what actually landed:
 - for the application proxies and implementations, that code is
   **present**, that each ERC-1967 slot points at this run's implementation,
   and that each implementation **is one of the frozen reference builds**
-  under `deployment/build-info-v*/` — compared with the UUPS `__self`
-  immutable masked on both sides, since a raw codehash can never match, and
+  under `deployment/build-info-v*/` — compared with each immutable checked
+  by name (`__self` against the implementation's own address, the
+  verifier's `endpoint` against `endpointV2`) and then masked on both
+  sides, since a raw codehash can never match, and
   solc's metadata stripped, since a remapping moves it without changing a
   byte that runs (see `deployment/reference-builds.md`);
+- where the implementation holds one, the DVN's `endpoint` read through
+  the proxy and that Endpoint's eid;
 - owner and timelock state, the DVN's wiring and message libraries, and
   the complete enumerable source and destination configuration.
 

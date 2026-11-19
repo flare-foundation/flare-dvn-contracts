@@ -82,9 +82,11 @@ Two things to keep straight when freezing:
 
 On-chain code differs from the compiled `deployedBytecode` only inside the
 immutable ranges the snapshot lists — UUPS's `__self`, filled with the
-implementation's own address at construction. Tying a deployed implementation
-to its snapshot therefore means zeroing those ranges on both sides and
-comparing the hashes, not comparing raw code hashes.
+implementation's own address at construction, and from v2 the verifier's
+`endpoint`. Tying a deployed implementation to its snapshot therefore means
+checking each immutable's value by name, read from the snapshot's own AST,
+then zeroing those ranges on both sides and comparing, not comparing raw code
+hashes.
 
 Rehearsed on the real reference: an unchanged candidate passes, and a reorder
 inside the `PauseState` namespace fails by name (`Deleted 'paused'` /

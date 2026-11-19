@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import type { Abi } from "viem";
-import { createPublicClient, getAddress, http, keccak256 } from "viem";
+import { createPublicClient, getAddress, http, keccak256, parseAbi } from "viem";
 import { chainOf, rpcEnvVar } from "./network-name.js";
-import { isCompiledRuntime } from "./reference-build.js";
+import { addressWord, immutableNames, isCompiledRuntime } from "./reference-build.js";
 
 // Post-broadcast verification: reads the target chain and compares what
 // actually landed against the chain config and the pinned constants, before
@@ -100,11 +100,12 @@ function deployedAddress(output: string, name: string): `0x${string}` {
 // upgrade gate validates against. A deployed implementation must be one of
 // them - otherwise the gate is guarding a layout that is not what is live.
 // On-chain code differs from the compiled runtime inside the immutable ranges
-// (UUPS's __self, filled at construction) and, once a remapping or setting has
+// (UUPS's __self and the verifier's endpoint, filled at construction) and, once a remapping or setting has
 // moved, in the metadata tail - so both sides are compared with the one zeroed
 // and the other stripped; a raw codehash can never match.
 type BuildInfo = {
   output: {
+    sources: Record<string, { ast?: unknown }>;
     contracts: Record<
       string,
       Record<
@@ -130,20 +131,38 @@ function referenceBuildDirs(): string[] {
 }
 
 // Returns the reference directory whose compiled runtime the deployed code
-// matches, or undefined.
+// matches, with the names of the immutables that build holds, or undefined.
+// Each immutable is checked by name: __self against the implementation's own
+// address, endpoint against the configured EndpointV2.
 function matchingReferenceBuild(
   contractName: string,
   implementation: `0x${string}`,
-  deployedCode: string
-): string | undefined {
+  deployedCode: string,
+  endpointV2: `0x${string}` | undefined
+): { dir: string; immutables: string[] } | undefined {
   const sourcePath = `contracts/dvn/implementation/${contractName}.sol`;
   const deployed = Buffer.from(deployedCode.replace(/^0x/, ""), "hex");
+  const values = new Map<string, `0x${string}` | undefined>([
+    ["__self", implementation],
+    ["endpoint", endpointV2],
+  ]);
   for (const dir of referenceBuildDirs()) {
     for (const file of fs.readdirSync(`deployment/${dir}`).filter((f) => f.endsWith(".json"))) {
       const info = JSON.parse(fs.readFileSync(`deployment/${dir}/${file}`, "utf8")) as BuildInfo;
       const compiled = info.output.contracts[sourcePath]?.[contractName]?.evm.deployedBytecode;
-      if (compiled && isCompiledRuntime(compiled, deployed, implementation)) {
-        return dir;
+      if (!compiled) {
+        continue;
+      }
+      const names = immutableNames(info.output.sources, compiled);
+      const expected: Record<string, Buffer> = {};
+      for (const [id, name] of Object.entries(names)) {
+        const value = values.get(name);
+        if (value !== undefined) {
+          expected[id] = addressWord(value);
+        }
+      }
+      if (isCompiledRuntime(compiled, deployed, expected)) {
+        return { dir, immutables: Object.values(names) };
       }
     }
   }
@@ -170,6 +189,7 @@ async function main(): Promise<void> {
   const config = JSON.parse(fs.readFileSync(`deployment/chain-config/${network}.json`, "utf8")) as {
     relay: string;
     receiveUln302: string;
+    endpointV2: string;
     localEid: number;
     owner: string;
     timelockDurationSeconds: number;
@@ -205,6 +225,8 @@ async function main(): Promise<void> {
 
   // Proxies exist and their ERC-1967 slots hold this run's implementations.
   const readable: Record<string, boolean> = {};
+  // Whether the DVN's matched build holds an endpoint: v1 has none to read.
+  let dvnHoldsEndpoint = false;
   for (const [name, proxy, implementation] of [
     ["DVN", dvn, dvnImplementation],
     ["fee lib", feeLib, feeLibImplementation],
@@ -218,14 +240,22 @@ async function main(): Promise<void> {
     const contractName = name === "DVN" ? "FdcVerifierDVN" : "FdcDVNFeeLib";
     const reference =
       implementationCode.length > 2
-        ? matchingReferenceBuild(contractName, implementation, implementationCode)
+        ? matchingReferenceBuild(
+            contractName,
+            implementation,
+            implementationCode,
+            name === "DVN" ? (config.endpointV2 as `0x${string}`) : undefined
+          )
         : undefined;
+    if (name === "DVN") {
+      dvnHoldsEndpoint = reference?.immutables.includes("endpoint") ?? false;
+    }
     // The matched version goes in the name: check() keeps details only on
     // failure, and which reference a chain runs is the point of the check.
     check(
       reference === undefined
         ? `${name} implementation is a frozen reference build`
-        : `${name} implementation is frozen reference ${reference}`,
+        : `${name} implementation is frozen reference ${reference.dir}`,
       reference !== undefined,
       `one of ${referenceBuildDirs().join(", ") || "(none frozen)"}`,
       `none (raw keccak ${keccak256(implementationCode)})`
@@ -280,6 +310,25 @@ async function main(): Promise<void> {
     config.localEid,
     await client.readContract({ address: dvn, abi: dvnAbi, functionName: "localEid", ...at })
   );
+  if (dvnHoldsEndpoint) {
+    // The reference match already read the immutable from the code; the
+    // getter is what assignJob's caller sees through the proxy.
+    checkEq(
+      "DVN endpoint",
+      config.endpointV2,
+      await client.readContract({ address: dvn, abi: dvnAbi, functionName: "endpoint", ...at })
+    );
+    checkEq(
+      "EndpointV2 eid",
+      config.localEid,
+      await client.readContract({
+        address: config.endpointV2 as `0x${string}`,
+        abi: parseAbi(["function eid() view returns (uint32)"]),
+        functionName: "eid",
+        ...at,
+      })
+    );
+  }
   checkEq(
     "DVN feeLib",
     feeLib,

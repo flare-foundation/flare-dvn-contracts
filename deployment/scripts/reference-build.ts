@@ -100,24 +100,65 @@ export function isExactBuild(compiled: CompiledRuntime, deployed: Buffer): boole
   return masked(object, ranges).equals(masked(deployed, ranges));
 }
 
+/** An address as a 32-byte immutable word, the way the EVM stores it. */
+export function addressWord(address: `0x${string}`): Buffer {
+  return Buffer.from(address.slice(2).toLowerCase().padStart(64, "0"), "hex");
+}
+
+/**
+ * The name of each immutable a runtime references, keyed by its AST id and read
+ * from the same build's ASTs: ids are numbered per build, so one build's cannot
+ * name another's.
+ */
+export function immutableNames(
+  sources: Record<string, { ast?: unknown }>,
+  compiled: CompiledRuntime
+): Record<string, string> {
+  const wanted = new Set(Object.keys(compiled.immutableReferences ?? {}));
+  const names: Record<string, string> = {};
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    if (node === null || typeof node !== "object") {
+      return;
+    }
+    const { id, nodeType, name } = node as { id?: unknown; nodeType?: unknown; name?: unknown };
+    if (nodeType === "VariableDeclaration" && typeof name === "string" && wanted.has(String(id))) {
+      names[String(id)] = name;
+    }
+    Object.values(node).forEach(visit);
+  };
+  Object.values(sources).forEach((source) => visit(source.ast));
+  return names;
+}
+
 /**
  * Whether `deployed` runs exactly the code of this compiled runtime.
  *
- * The only immutable is UUPS's __self, which must hold the implementation's own
- * address, so every occurrence is checked for exactly that before it is masked
- * - a runtime with a wrong __self would refuse every upgrade and must not read
- * as a match. An immutable of any other shape fails the same test, so a future
- * version that adds one has to extend this check deliberately. It runs before
- * any masking, so a candidate whose offsets lie past a shorter runtime is
- * skipped rather than aborting the run.
+ * Every immutable must hold the word `expected` gives for its AST id, at every
+ * occurrence, before the immutables are masked: UUPS's __self the
+ * implementation's own address, the verifier's endpoint its chain's EndpointV2.
+ * A runtime with a wrong one must not read as a match, and an immutable with no
+ * expected word fails, so a version that adds one has to say what it holds. It
+ * runs before any masking, so a candidate whose offsets lie past a shorter
+ * runtime is skipped rather than aborting the run.
  */
-export function isCompiledRuntime(compiled: CompiledRuntime, deployed: Buffer, implementation: `0x${string}`): boolean {
+export function isCompiledRuntime(
+  compiled: CompiledRuntime,
+  deployed: Buffer,
+  expected: Record<string, Buffer>
+): boolean {
   const reference = withoutMetadata(Buffer.from(compiled.object.replace(/^0x/, ""), "hex"));
   const live = withoutMetadata(deployed);
-  const self = Buffer.from(implementation.slice(2).toLowerCase().padStart(64, "0"), "hex");
-  const ranges = Object.values(compiled.immutableReferences ?? {}).flat();
-  if (!ranges.every(({ start, length }) => live.subarray(start, start + length).equals(self))) {
-    return false;
+  const references = Object.entries(compiled.immutableReferences ?? {});
+  for (const [id, ranges] of references) {
+    const word = expected[id];
+    if (word === undefined || !ranges.every(({ start, length }) => live.subarray(start, start + length).equals(word))) {
+      return false;
+    }
   }
+  const ranges = references.flatMap(([, occurrences]) => occurrences);
   return masked(reference, ranges).equals(masked(live, ranges));
 }

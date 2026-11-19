@@ -7,6 +7,14 @@ before it can reach an upgrade. Each directory holds its snapshot alone — the
 validator parses every file in it as build-info — which is why this record
 lives beside the directories rather than inside them.
 
+## Immutables
+
+Each immutable in a snapshot is checked by name, read from that snapshot's
+own AST, since AST ids are numbered per build: `__self` must hold the
+implementation's own address, and the verifier's `endpoint` (from v2) the
+chain config's `endpointV2`. An immutable with any other name fails the
+match, so a version that adds one has to extend the check.
+
 ## Allowed renames
 
 `FdcVerifierDVN` is validated with `--unsafeAllowRenames`, for one rename:
