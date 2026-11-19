@@ -55,7 +55,9 @@ example:
 `deployment/build-info-v1/` holds the frozen Foundry `build-info` of the first
 production implementations, and `validate-upgrade` compares every candidate
 against it with `--requireReference` — so a storage-layout break fails CI, by
-field name, before it can reach an upgrade. Which version each directory
+field name, before it can reach an upgrade. The verifier is checked with
+renames allowed for now, for [one deliberate
+rename](../deployment/reference-builds.md#allowed-renames). Which version each directory
 describes, its checksum, compiler, toolchain and deployed addresses are recorded
 in [`deployment/reference-builds.md`](../deployment/reference-builds.md).
 

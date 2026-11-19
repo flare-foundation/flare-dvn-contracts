@@ -7,6 +7,17 @@ before it can reach an upgrade. Each directory holds its snapshot alone — the
 validator parses every file in it as build-info — which is why this record
 lives beside the directories rather than inside them.
 
+## Allowed renames
+
+`FdcVerifierDVN` is validated with `--unsafeAllowRenames`, for one rename:
+`SrcConfig.srcEndpointV2` became `srcDvn`, same slot and type, when the DVN
+moved from proving `PacketSent` to proving its own `JobAssigned` log. The
+validator's `@custom:oz-renamed-from` annotation cannot express it, since solc
+keeps no documentation on struct members. The flag also hides two fields of
+one type swapping names, so once v2 is frozen, compare candidates against it
+without the flag, keep the flag on the v1 comparison only, and drop it when
+no chain runs v1 and v1 leaves the references.
+
 ## build-info-v1
 
 | | |
