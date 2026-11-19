@@ -9,7 +9,11 @@ import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDV
 import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
 import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {EndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/EndpointV2.sol";
-import {Origin} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
+import {
+    MessagingParams,
+    Origin
+} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
+import {GUID as LzGuid} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/GUID.sol";
 import {Errors} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/Errors.sol";
 import {ReceiveUln302} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/uln302/ReceiveUln302.sol";
 import {ReceiveUlnBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/ReceiveUlnBase.sol";
@@ -20,6 +24,8 @@ import {MockRelay} from "./utils/MockRelay.sol";
 import {MockOApp} from "./utils/MockOApp.sol";
 import {MockFeeLib} from "./utils/MockFeeLib.sol";
 import {FaithfulRelay} from "./utils/FaithfulRelay.sol";
+import {AssigningSendLib} from "./utils/AssigningSendLib.sol";
+import {RefundForger} from "./utils/RefundForger.sol";
 
 /**
  * @title FdcVerifierDVNUlnIntegrationTest
@@ -27,8 +33,8 @@ import {FaithfulRelay} from "./utils/FaithfulRelay.sol";
  *         `ReceiveUln302`, not mocks: vote storage and deletion, commit,
  *         execution, nilify recovery, confirmation upgrades, the
  *         vote-survives-removal property the incident runbook documents, the
- *         verify-leg gas budget, and a job logged by `assignJob` carried
- *         through to execution.
+ *         verify-leg gas budget, and real sends through `EndpointV2` whose
+ *         logged jobs are proven through to execution, or refused.
  */
 contract FdcVerifierDVNUlnIntegrationTest is Test {
     // Deployment parameters.
@@ -52,7 +58,6 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     bytes32 private constant SENDER = keccak256("sender");
     bytes32 private constant GUID = keccak256("guid");
     uint32 private constant LOG_INDEX = 5;
-    address private constant SEND_LIB = address(0x5EDB);
     uint64 private constant VOTING_ROUND = 999;
 
     EndpointV2 private endpoint;
@@ -73,7 +78,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         dvn = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
+                    address(new FdcVerifierDVN(address(endpoint))),
                     address(relay),
                     address(uln),
                     LOCAL_EID,
@@ -98,7 +103,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // the default for the source EID, and set a default ULN config that
         // requires exactly this DVN.
         endpoint.registerLibrary(address(uln));
-        _setDefaultUlnConfirmations(REQ_CONFS);
+        _setDefaultUlnConfig(SRC_EID, REQ_CONFS);
         endpoint.setDefaultReceiveLibrary(SRC_EID, address(uln), 0);
     }
 
@@ -203,7 +208,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         measured = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
+                    address(new FdcVerifierDVN(address(endpoint))),
                     address(faithful),
                     address(uln),
                     LOCAL_EID,
@@ -241,12 +246,95 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         }
     }
 
-    // ── End to end: an assigned job delivers ─────────────────────────────────
+    // ── End to end: a real send's job delivers ───────────────────────────────
 
-    function testAssignedJobVerifiesCommitsAndExecutes() public {
-        FdcVerifierDVN source = _sourceDvn();
+    function testRealSendLogsAJobThatDelivers() public {
+        (FdcVerifierDVN source, AssigningSendLib sendLib) = _loopbackStack();
+
+        vm.recordLogs();
+        // EndpointV2.send, not address.send.
+        // solhint-disable-next-line check-send-result
+        endpoint.send(MessagingParams(LOCAL_EID, receiverB32, _message(), "", false), address(this));
+        Vm.Log memory job = _onlyJob(vm.getRecordedLogs(), address(source));
+        assertEq(job.data.length, 192, "job log is not fixed-size");
+        // solhint-disable-next-line no-console
+        console2.log("assignJob gas inside a real send:", sendLib.lastAssignJobGas());
+
+        // The destination proves the log exactly as it was logged.
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].emitterAddress = job.emitter;
+        proof.data.responseBody.events[0].topics = job.topics;
+        proof.data.responseBody.events[0].data = job.data;
+        dvn.verifyPacket(proof);
+
+        (bytes memory header, bytes32 payloadHash) = abi.decode(job.data, (bytes, bytes32));
+        uln.commitVerification(header, payloadHash);
+        endpoint.lzReceive(Origin(LOCAL_EID, _selfB32(), 1), address(oapp), _loopbackGuid(1), _message(), "");
+        assertEq(oapp.lastMessage(), _message(), "the logged job did not deliver");
+    }
+
+    function testRefundCannotBorrowTheSendToForgeAJob() public {
+        // The Endpoint refunds an overpayment while its send context is still
+        // set. A wrongly allowlisted library receiving it must not be able to
+        // log a job for the OApp that is sending.
+        (FdcVerifierDVN source, ) = _loopbackStack();
+        RefundForger forger = new RefundForger(address(source));
+        source.addMessageLibs(_addresses(address(forger)));
+        forger.arm(
+            ILayerZeroDVN.AssignJobParam(
+                LOCAL_EID, _loopbackHeader(1), keccak256("forged"), REQ_CONFS, address(this)
+            )
+        );
+
+        vm.recordLogs();
+        // EndpointV2.send, not address.send.
+        // solhint-disable-next-line check-send-result
+        endpoint.send{value: 1}(MessagingParams(LOCAL_EID, receiverB32, _message(), "", false), address(forger));
+        // Only the genuine job; _onlyJob fails on a second.
+        _onlyJob(vm.getRecordedLogs(), address(source));
+
+        assertTrue(forger.attempted(), "the refund never reached the forger");
+        assertEq(
+            forger.revertData(),
+            abi.encodeWithSelector(IFdcVerifierDVN.JobMismatchesSend.selector),
+            "the forged job was not refused for its caller"
+        );
+    }
+
+    function testAssignJobOutsideARealSendReverts() public {
+        (FdcVerifierDVN source, AssigningSendLib sendLib) = _loopbackStack();
+
+        vm.prank(address(sendLib));
+        vm.expectRevert(IFdcVerifierDVN.NotInSend.selector);
+        source.assignJob(
+            ILayerZeroDVN.AssignJobParam(LOCAL_EID, _loopbackHeader(1), _payloadHash(), REQ_CONFS, address(this)),
+            ""
+        );
+    }
+
+    /// @dev This endpoint sending to itself: a source instance that
+    ///      AssigningSendLib assigns, and `dvn` taking this chain as a source.
+    function _loopbackStack() private returns (FdcVerifierDVN source, AssigningSendLib sendLib) {
+        source = FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN(address(endpoint))),
+                    address(relay),
+                    address(uln),
+                    LOCAL_EID,
+                    address(this),
+                    address(new MockFeeLib()),
+                    new address[](0)
+                )
+            )
+        );
+        sendLib = new AssigningSendLib(address(source), REQ_CONFS);
+        source.addMessageLibs(_addresses(address(sendLib)));
+        endpoint.registerLibrary(address(sendLib));
+        endpoint.setDefaultSendLibrary(LOCAL_EID, address(sendLib));
+
         dvn.setSrcConfigs(
-            _eids(SRC_EID),
+            _eids(LOCAL_EID),
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: FDC_SOURCE_ID,
@@ -255,49 +343,57 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 })
             )
         );
-
-        // The job as SendUlnBase assigns it: the packet's header and
-        // keccak256(guid + message), never the message or the options.
-        vm.recordLogs();
-        vm.prank(SEND_LIB);
-        source.assignJob(
-            ILayerZeroDVN.AssignJobParam(LOCAL_EID, _defaultHeader(), _payloadHash(), REQ_CONFS, address(0xA11)),
-            ""
-        );
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        assertEq(logs.length, 1, "assignJob logged other than the job");
-        assertEq(logs[0].topics[0], JOB_ASSIGNED_SIG_T, "not a JobAssigned log");
-        assertEq(logs[0].data.length, 192, "job log is not fixed-size");
-
-        // The destination proves the log exactly as it was logged.
-        IEVMTransaction.Proof memory proof = _validProof();
-        proof.data.responseBody.events[0].emitterAddress = logs[0].emitter;
-        proof.data.responseBody.events[0].topics = logs[0].topics;
-        proof.data.responseBody.events[0].data = logs[0].data;
-        dvn.verifyPacket(proof);
-
-        uln.commitVerification(_defaultHeader(), _payloadHash());
-        endpoint.lzReceive(Origin(SRC_EID, SENDER, NONCE), address(oapp), GUID, _message(), "");
-        assertEq(oapp.lastMessage(), _message(), "the logged job did not deliver");
+        _setDefaultUlnConfig(LOCAL_EID, REQ_CONFS);
+        endpoint.setDefaultReceiveLibrary(LOCAL_EID, address(uln), 0);
     }
 
-    /// @dev The source chain's instance, with SEND_LIB allowed to assign.
-    function _sourceDvn() private returns (FdcVerifierDVN) {
-        address[] memory libs = new address[](1);
-        libs[0] = SEND_LIB;
-        return FdcVerifierDVN(
-            address(
-                new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
-                    address(relay),
-                    address(uln),
-                    SRC_EID,
-                    address(this),
-                    address(new MockFeeLib()),
-                    libs
-                )
-            )
-        );
+    function _onlyJob(
+        Vm.Log[] memory _logs,
+        address _emitter
+    )
+        private pure
+        returns (Vm.Log memory job)
+    {
+        uint256 found;
+        for (uint256 i = 0; i < _logs.length; i++) {
+            if (_logs[i].emitter == _emitter && _logs[i].topics[0] == JOB_ASSIGNED_SIG_T) {
+                job = _logs[i];
+                found++;
+            }
+        }
+        assertEq(found, 1, "not exactly one job logged");
+    }
+
+    function _loopbackHeader(
+        uint64 _nonce
+    )
+        private view
+        returns (bytes memory)
+    {
+        return abi.encodePacked(uint8(1), _nonce, LOCAL_EID, _selfB32(), LOCAL_EID, receiverB32);
+    }
+
+    function _loopbackGuid(
+        uint64 _nonce
+    )
+        private view
+        returns (bytes32)
+    {
+        return LzGuid.generate(_nonce, LOCAL_EID, address(this), LOCAL_EID, receiverB32);
+    }
+
+    function _selfB32() private view returns (bytes32) {
+        return bytes32(uint256(uint160(address(this))));
+    }
+
+    function _addresses(
+        address _account
+    )
+        private pure
+        returns (address[] memory accounts)
+    {
+        accounts = new address[](1);
+        accounts[0] = _account;
     }
 
     // ── Lifecycle: verify -> commit -> execute ────────────────────────────────
@@ -360,7 +456,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
         // The receiving side now demands 5: the stored weak vote no longer
         // commits (this is the liveness failure the floor semantics solve).
-        _setDefaultUlnConfirmations(REQ_CONFS + 3);
+        _setDefaultUlnConfig(SRC_EID, REQ_CONFS + 3);
         vm.expectRevert(ReceiveUlnBase.LZ_ULN_Verifying.selector);
         uln.commitVerification(_defaultHeader(), _payloadHash());
 
@@ -500,7 +596,8 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    function _setDefaultUlnConfirmations(
+    function _setDefaultUlnConfig(
+        uint32 _srcEid,
         uint16 _confirmations
     )
         internal
@@ -509,7 +606,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         requiredDVNs[0] = address(dvn);
         SetDefaultUlnConfigParam[] memory params = new SetDefaultUlnConfigParam[](1);
         params[0] = SetDefaultUlnConfigParam({
-            eid: SRC_EID,
+            eid: _srcEid,
             config: UlnConfig({
                 confirmations: _confirmations,
                 requiredDVNCount: 1,

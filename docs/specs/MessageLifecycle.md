@@ -190,7 +190,8 @@ OApp → EndpointV2.send{value: fee}(params, _refundAddress)       EndpointV2.so
        └─ _payWorkers                                            SendLibBaseE2.sol:111
             └─ SendUlnBase._assignJobs                           SendUlnBase.sol:58
                  └─ for each DVN: ILayerZeroDVN(dvn).assignJob(...)   SendUlnBase.sol:81
-                      ours logs JobAssigned(header, payloadHash)
+                      ours checks the Endpoint's send context, then
+                      logs JobAssigned(header, payloadHash)
                       fee = returned;  _fees[dvn] += fee              SendUlnBase.sol:83
   ⟵ MessagingFee (the AUTHORITATIVE fee), then EndpointV2 enforces the supplied value
 ```
@@ -273,10 +274,12 @@ chain.*
    `ReceiveUln302.verify(header, payloadHash, provenConfirmations)` and emit
    `Verified`.
 
-Standing trust assumption: the job is only as true as the message library
-that assigned it. A source instance logs `JobAssigned` only for libraries on
-its allowlist, and `SendUln302` assigns jobs only inside `EndpointV2.send`.
-See the trust model for what that admits.
+Standing trust assumption: the job's nonce, receiver and payload hash are
+only as true as the send library the OApp selected. Its sender and
+destination are the Endpoint's: a source instance logs `JobAssigned` only
+inside `EndpointV2.send`, for the sending OApp, from that OApp's selected
+library, which must also be on the allowlist. See the trust model for what
+that admits.
 
 The vote lands in a triple-nested mapping (`ReceiveUlnBase.sol:18`):
 

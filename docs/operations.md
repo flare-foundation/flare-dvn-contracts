@@ -315,7 +315,8 @@ call, so queue nothing early, and stop sales before anything else:
    and relay their roots as you go.
 6. **Freeze the build-info of the exact final build**, recorded in
    [`deployment/reference-builds.md`](../deployment/reference-builds.md),
-   then deploy the new implementation on every chain.
+   then deploy the new implementation on every chain, each with that
+   chain's `EndpointV2`.
 7. **Queue and execute `upgradeToAndCall` and the matching `setSrcConfigs`**
    on every chain. With no library allowlisted, their order does not matter.
 8. **Verify each chain, then switch the worker.** `pnpm verify_dvn` reads

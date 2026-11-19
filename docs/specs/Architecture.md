@@ -25,7 +25,8 @@ Implements LayerZero's `ILayerZeroDVN`:
 - **`getFee`** — permissionless quote. Delegates to the fee lib. Reverts
   for an unconfigured destination rather than quoting zero, and rejects
   non-empty per-DVN options rather than silently ignoring them.
-- **`assignJob`** — restricted to allowlisted message libraries. Sells
+- **`assignJob`** — restricted to allowlisted message libraries, and to
+  the library the sending OApp selected, during that Endpoint send. Sells
   the job and logs it as `JobAssigned(packetHeader, payloadHash)`; the fee
   accrues inside the send library, not here.
 - **`verifyPacket`** — permissionless. Takes an FDC `EVMTransaction`
@@ -41,17 +42,20 @@ Implements LayerZero's `ILayerZeroDVN`:
   either way.
 
 Immutable-in-practice configuration, set at initialization with no
-setter: `relay` and `localEid`. Getting one wrong costs an upgrade or a
-redeployment. `receiveUln302` starts the same way but is governance-set
+setter: `relay` and `localEid`. The chain's `EndpointV2`, which
+`assignJob` asks for the send in progress, is truly immutable: the
+implementation's constructor sets it. Getting any of them wrong costs an
+upgrade or a redeployment. `receiveUln302` starts the same way but is governance-set
 afterwards, through the timelocked `setReceiveUln302` — one pointer for
 the whole chain, not per route. The deploy script checks what it can before
 deploying — nonzero values, the Relay answering the ABI it must, and that
 Relay's home-or-mirror role against `fdcHomeEid` — and re-reads the
 deployed proxy afterwards to confirm it holds the manifest's values. Note
 what that does *not* prove: manifest equality is not address provenance,
-so confirming `localEid` against the canonical Endpoint and
-`receiveUln302` against the registered library remains an operator
-preflight step.
+so confirming `localEid` and the `EndpointV2` the implementation holds
+against the canonical Endpoint, and `receiveUln302` against the registered
+library, remains an operator preflight step. The script checks only that
+those three agree with each other.
 
 Governance-set configuration: `feeLib` (replaceable), the message-library
 allowlist, and one `SrcConfig` per source endpoint id — the FDC source

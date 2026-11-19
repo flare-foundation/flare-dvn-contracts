@@ -19,6 +19,7 @@ import {MockRelay} from "./utils/MockRelay.sol";
 import {MockReceiveUln302} from "./utils/MockReceiveUln302.sol";
 import {MockSendLib} from "./utils/MockSendLib.sol";
 import {MockFeeLib} from "./utils/MockFeeLib.sol";
+import {MockEndpoint} from "./utils/MockEndpoint.sol";
 
 contract FdcVerifierDVNTest is Test {
     // Deployment parameters.
@@ -43,6 +44,8 @@ contract FdcVerifierDVNTest is Test {
     bytes32 private constant GUID = keccak256("guid");
     uint32 private constant LOG_INDEX = 5;
     address private constant SEND_LIB = address(0x5EDB);
+    // The OApp whose send the unit fixtures' Endpoint reports in progress.
+    address private constant JOB_SENDER = address(0xABCD);
     uint64 private constant VOTING_ROUND = 999;
 
     // Timelock duration used by the timelock tests.
@@ -60,6 +63,7 @@ contract FdcVerifierDVNTest is Test {
     MockRelay private relay;
     MockReceiveUln302 private uln;
     MockSendLib private sendLib;
+    MockEndpoint private lzEndpoint;
 
     // Mirror of the contract event so vm.expectEmit can match it.
     event Verified(
@@ -78,7 +82,11 @@ contract FdcVerifierDVNTest is Test {
         relay = new MockRelay();
         uln = new MockReceiveUln302();
         sendLib = new MockSendLib();
-        impl = new FdcVerifierDVN();
+        lzEndpoint = new MockEndpoint();
+        // A send by JOB_SENDER to SRC_EID through SEND_LIB, mid-flight.
+        lzEndpoint.setSendContext(SRC_EID, JOB_SENDER);
+        lzEndpoint.setSendLibrary(JOB_SENDER, SRC_EID, SEND_LIB);
+        impl = new FdcVerifierDVN(address(lzEndpoint));
         dvn = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
@@ -97,6 +105,12 @@ contract FdcVerifierDVNTest is Test {
         assertEq(dvn.receiveUln302(), address(uln));
         assertEq(dvn.localEid(), LOCAL_EID);
         assertEq(dvn.owner(), address(this));
+        assertEq(dvn.endpoint(), address(lzEndpoint), "endpoint not read through the proxy");
+    }
+
+    function testConstructorRevertZeroEndpoint() public {
+        vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
+        new FdcVerifierDVN(address(0));
     }
 
     function testInitializeRevertZeroRelay() public {
@@ -160,7 +174,7 @@ contract FdcVerifierDVNTest is Test {
         // every initializer and reinitializer — stronger than only proving that
         // initialize() reverts. The validator waives the constructor, so this is
         // the check that the lock actually holds.
-        FdcVerifierDVNHarness harness = new FdcVerifierDVNHarness();
+        FdcVerifierDVNHarness harness = new FdcVerifierDVNHarness(address(lzEndpoint));
         assertEq(harness.initializedVersion(), type(uint64).max, "implementation not locked at max version");
     }
 
@@ -733,13 +747,87 @@ contract FdcVerifierDVNTest is Test {
         dvn.setFeeLib(address(new MockFeeLib()));
         dvn.addMessageLibs(_one(SEND_LIB));
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
-        param.packetHeader = _defaultHeader();
-        param.payloadHash = _defaultPayloadHash();
 
         vm.expectEmit(address(dvn));
-        emit IFdcVerifierDVN.JobAssigned(_defaultHeader(), _defaultPayloadHash());
+        emit IFdcVerifierDVN.JobAssigned(param.packetHeader, param.payloadHash);
         vm.prank(SEND_LIB);
         dvn.assignJob(param, "");
+    }
+
+    // ── assignJob: bound to the Endpoint's send ───────────────────────────────
+
+    function testAssignJobRevertOutsideSend() public {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        lzEndpoint.setSendContext(0, address(0));
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.NotInSend.selector);
+        dvn.assignJob(_assignJobParam(), "");
+    }
+
+    function testAssignJobRevertHeaderOneByteShort() public {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = new bytes(80);
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.WrongPacketHeaderLength.selector, 80));
+        dvn.assignJob(param, "");
+    }
+
+    function testAssignJobRevertHeaderOneByteLong() public {
+        // Every field still reads correctly, so only the exact length rejects it.
+        dvn.addMessageLibs(_one(SEND_LIB));
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = abi.encodePacked(param.packetHeader, bytes1(0));
+
+        vm.prank(SEND_LIB);
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.WrongPacketHeaderLength.selector, 82));
+        dvn.assignJob(param, "");
+    }
+
+    function testAssignJobRevertParamSenderNotSending() public {
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.sender = address(0xBEEF);
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertParamDstEidNotSendDst() public {
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.dstEid = SRC_EID + 1;
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertHeaderSenderDirtyHighBits() public {
+        // Same low 20 bytes: only a full-word comparison tells them apart.
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        bytes32 dirty = bytes32(uint256(uint160(JOB_SENDER)) | (uint256(1) << 255));
+        param.packetHeader = _header(1, NONCE, LOCAL_EID, dirty, SRC_EID, RECEIVER);
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertHeaderDstEidNotSendDst() public {
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = _header(1, NONCE, LOCAL_EID, _jobSender(), SRC_EID + 1, RECEIVER);
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertHeaderWrongVersion() public {
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = _header(2, NONCE, LOCAL_EID, _jobSender(), SRC_EID, RECEIVER);
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertHeaderSrcEidNotThisChain() public {
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = _header(1, NONCE, LOCAL_EID + 1, _jobSender(), SRC_EID, RECEIVER);
+        _expectJobMismatch(param);
+    }
+
+    function testAssignJobRevertCallerNotSelectedLibrary() public {
+        // Allowlisted, but not the library this send goes through.
+        lzEndpoint.setSendLibrary(JOB_SENDER, SRC_EID, address(0x5EDC));
+        _expectJobMismatch(_assignJobParam());
     }
 
     // ── Timelock ──────────────────────────────────────────────────────────────
@@ -1045,7 +1133,7 @@ contract FdcVerifierDVNTest is Test {
         MockFeeLib mockFeeLib = new MockFeeLib();
         dvn.setFeeLib(address(mockFeeLib));
 
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         dvn.upgradeToAndCall(v2, "");
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
@@ -1060,10 +1148,14 @@ contract FdcVerifierDVNTest is Test {
         uint32[] memory eids = dvn.getConfiguredSrcEids();
         assertEq(eids.length, 1, "configured source set lost on upgrade");
         assertEq(eids[0], SRC_EID, "configured source lost on upgrade");
+        // The endpoint lives in the new implementation's code, not in storage.
+        assertEq(dvn.endpoint(), address(lzEndpoint), "endpoint not read through the upgraded proxy");
+        vm.prank(SEND_LIB);
+        dvn.assignJob(_assignJobParam(), "");
     }
 
     function testUpgradeIsTimelocked() public {
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
 
@@ -1080,7 +1172,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testUpgradeRevertNonOwner() public {
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         vm.prank(address(0xBEEF));
         vm.expectRevert(
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBEEF))
@@ -1089,7 +1181,7 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testUpgradeExecuteRevertsBeforeDelay() public {
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         dvn.setTimelockDuration(TIMELOCK);
 
         // Owner queues the upgrade; executing it before the delay elapses reverts.
@@ -1100,8 +1192,8 @@ contract FdcVerifierDVNTest is Test {
     }
 
     function testUpgradeExecutesOnlyQueuedImplementation() public {
-        address queued = address(new FdcVerifierUpgradeMock());
-        address other = address(new FdcVerifierUpgradeMock());
+        address queued = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
+        address other = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
 
@@ -2128,7 +2220,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.addMessageLibs(_one(SEND_LIB));
         dvn.addPausers(_one(address(this)));
 
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         dvn.upgradeToAndCall(v2, abi.encodeCall(FdcVerifierUpgradeMock.initializeV2, (42)));
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).newField(), 42, "migration did not run");
@@ -2147,7 +2239,7 @@ contract FdcVerifierDVNTest is Test {
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
 
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         bytes memory data = abi.encodeCall(FdcVerifierUpgradeMock.initializeV2, (42));
         bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, data));
         dvn.upgradeToAndCall(v2, data); // owner's call only queues
@@ -2170,7 +2262,7 @@ contract FdcVerifierDVNTest is Test {
         uint256 start = vm.getBlockTimestamp();
         dvn.setTimelockDuration(TIMELOCK);
 
-        address v2 = address(new FdcVerifierNestedMigrationMock());
+        address v2 = address(new FdcVerifierNestedMigrationMock(address(lzEndpoint)));
         bytes memory data = abi.encodeCall(FdcVerifierNestedMigrationMock.initializeV2, (attacker));
         bytes memory encodedCall = abi.encodeCall(dvn.upgradeToAndCall, (v2, data));
         dvn.upgradeToAndCall(v2, data); // owner's call only queues
@@ -2190,7 +2282,7 @@ contract FdcVerifierDVNTest is Test {
         // An upgrade accidentally executed WITHOUT migration data leaves the
         // reinitializer unspent; the onlyOwnerOrSelf guard still stops a
         // stranger from seizing initialization.
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         dvn.upgradeToAndCall(v2, "");
         vm.prank(address(0x5732A));
         vm.expectRevert(bytes("only owner or self"));
@@ -2201,7 +2293,7 @@ contract FdcVerifierDVNTest is Test {
         // Queuing replays only calldata via a zero-value self-call, so a
         // payable upgradeToAndCall queued with value would trap that value.
         dvn.setTimelockDuration(TIMELOCK);
-        address v2 = address(new FdcVerifierUpgradeMock());
+        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
         vm.deal(address(this), 1 ether);
         vm.expectRevert(IOwnableWithTimelock.TimelockValueNotAllowed.selector);
         dvn.upgradeToAndCall{value: 1}(v2, "");
@@ -2336,15 +2428,32 @@ contract FdcVerifierDVNTest is Test {
         configs[0] = _config;
     }
 
+    /// @dev The job SendUlnBase assigns for the send the fixture's Endpoint
+    ///      reports: JOB_SENDER on this chain to SRC_EID.
     function _assignJobParam() internal pure returns (ILayerZeroDVN.AssignJobParam memory) {
         return
             ILayerZeroDVN.AssignJobParam({
                 dstEid: SRC_EID,
-                packetHeader: bytes(""),
-                payloadHash: bytes32(0),
+                packetHeader: _header(1, NONCE, LOCAL_EID, _jobSender(), SRC_EID, RECEIVER),
+                payloadHash: _defaultPayloadHash(),
                 confirmations: REQ_CONFS,
-                sender: address(0xABCD)
+                sender: JOB_SENDER
             });
+    }
+
+    function _jobSender() internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(JOB_SENDER)));
+    }
+
+    function _expectJobMismatch(
+        ILayerZeroDVN.AssignJobParam memory _param
+    )
+        internal
+    {
+        dvn.addMessageLibs(_one(SEND_LIB));
+        vm.prank(SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.JobMismatchesSend.selector);
+        dvn.assignJob(_param, "");
     }
 
     function _message() internal pure returns (bytes memory) {

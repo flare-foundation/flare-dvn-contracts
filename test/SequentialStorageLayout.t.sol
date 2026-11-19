@@ -111,7 +111,8 @@ contract SequentialStorageLayoutTest is Test {
         FdcVerifierDVN dvn = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
+                    // Immutable, so outside the layout under test.
+                    address(new FdcVerifierDVN(address(0xE1D))),
                     RELAY,
                     RECEIVE_ULN,
                     LOCAL_EID,
@@ -152,7 +153,7 @@ contract SequentialStorageLayoutTest is Test {
             uint256(FDC_SOURCE_ID),
             "srcConfigs[SRC_EID].fdcSourceId: derived from slot 2"
         );
-        // The struct's second word packs the endpoint and the confirmations.
+        // The struct's second word packs srcDvn and the confirmations.
         uint256 srcConfigWord1 = _load(proxy, srcConfigSlot + 1);
         assertEq(
             _field(srcConfigWord1, 0, 20),

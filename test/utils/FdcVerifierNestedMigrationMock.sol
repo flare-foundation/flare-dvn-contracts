@@ -20,6 +20,12 @@ contract FdcVerifierNestedMigrationMock is FdcVerifierDVN {
     // Appended after all V1 sequential state.
     address public seededPauser;
 
+    constructor(
+        address _endpoint
+    )
+        FdcVerifierDVN(_endpoint)
+    {}
+
     function initializeV2(
         address _pauser
     )

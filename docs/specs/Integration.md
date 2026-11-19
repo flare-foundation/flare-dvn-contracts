@@ -172,7 +172,8 @@ both have to be right before a route works. Walk this once per pathway.
 **Source side.**
 
 - This DVN's fee lib prices your destination — otherwise `getFee` reverts.
-- Your send library is on this DVN's message-library allowlist, or
+- Your send library is on this DVN's message-library allowlist and
+  assigns jobs from inside `EndpointV2.send`, as `SendUln302` does, or
   `assignJob` reverts.
 - Remember every optional DVN is still quoted and paid, and **one
   reverting DVN fails the entire `quote()`/`send()`**, not just its own

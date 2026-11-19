@@ -5,6 +5,7 @@ import {IEVMTransaction} from "flare-periphery/src/flare/IEVMTransaction.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {IReceiveUlnE2} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/IReceiveUlnE2.sol";
 import {IReceiveUlnLookup} from "../../userInterfaces/IReceiveUlnLookup.sol";
+import {ILayerZeroEndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
 import {ISendLib} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ISendLib.sol";
 import {PacketV1Codec} from "@layerzerolabs/lz-evm-protocol-v2/contracts/messagelib/libs/PacketV1Codec.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
@@ -44,6 +45,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
+    // In the implementation's code, so no proxy storage holds it.
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    address public immutable endpoint;
+
     // Sequential proxy storage (initialized, not immutable). Append-only:
     // never reorder/remove; add new state only at the end. Ownership,
     // initialization, timelock, and pause use ERC-7201 namespaces; the
@@ -64,11 +69,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         _;
     }
 
+    /// @param _endpoint This chain's LayerZero EndpointV2, which `assignJob`
+    ///        asks who is sending.
     /// @dev Disables initializers so the logic contract cannot be taken over.
     ///      The upgrade validator flags any constructor, hence the waiver;
     ///      `testImplementationCannotBeInitialized` proves the lock holds.
     /// @custom:oz-upgrades-unsafe-allow constructor
-    constructor() {
+    constructor(
+        address _endpoint
+    ) {
+        require(_endpoint != address(0), ZeroAddress());
+        endpoint = _endpoint;
         _disableInitializers();
     }
 
@@ -169,6 +180,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // returns, which the send library accrues; nothing is paid here, and
         // there is no native-recovery path, so reject any value.
         require(msg.value == 0, NonZeroValue());
+        _validateJob(_param);
         _fee = _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
         // The destination proves this log rather than PacketSent, which also
         // carries the message and the options.
@@ -463,6 +475,29 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // and the gas legs are guarded), but the hook is replaceable.
         _fee = feeLib.getFee(_dstEid, _confirmations, _sender, _options);
         require(_fee != 0, ZeroFeeQuoted(_dstEid));
+    }
+
+    // The Endpoint vouches for who is sending, where to, and through which
+    // library; that library still vouches for nonce, receiver and payload hash.
+    function _validateJob(
+        AssignJobParam calldata _param
+    )
+        internal view
+    {
+        (uint32 dstEid, address sender) = ILayerZeroEndpointV2(endpoint).getSendContext();
+        require(sender != address(0), NotInSend());
+        bytes calldata header = _param.packetHeader;
+        require(header.length == PACKET_HEADER_LENGTH, WrongPacketHeaderLength(header.length));
+        require(
+            _param.sender == sender &&
+            _param.dstEid == dstEid &&
+            header.sender() == bytes32(uint256(uint160(sender))) &&
+            header.dstEid() == dstEid &&
+            header.version() == PACKET_VERSION &&
+            header.srcEid() == localEid &&
+            msg.sender == ILayerZeroEndpointV2(endpoint).getSendLibrary(sender, dstEid),
+            JobMismatchesSend()
+        );
     }
 
     function _validatePacketHeader(

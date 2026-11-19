@@ -33,6 +33,38 @@ contract LegacyRelay {
     }
 }
 
+/// @dev Answers the two reads the deploy pre-flight makes of an EndpointV2.
+contract StandInEndpoint {
+    uint32 public eid;
+    bool private registered = true;
+
+    constructor(
+        uint32 _eid
+    ) {
+        eid = _eid;
+    }
+
+    function setEid(
+        uint32 _eid
+    )
+        external
+    {
+        eid = _eid;
+    }
+
+    function setRegistered(
+        bool _registered
+    )
+        external
+    {
+        registered = _registered;
+    }
+
+    function isRegisteredLibrary(address) external view returns (bool) {
+        return registered;
+    }
+}
+
 /// @dev Calls run() as the account placed at its address: the script reads its
 ///      signer from msg.sender, and forge refuses to broadcast under a prank.
 contract RunCaller {
@@ -273,6 +305,7 @@ contract DeployDvnStackTest is Test {
     address private constant UNPAUSER = address(0xA2);
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
+    address private constant ENDPOINT_V2 = address(0xE7D2);
     string private constant DST_ONE =
         "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]";
 
@@ -281,6 +314,7 @@ contract DeployDvnStackTest is Test {
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
             "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":", vm.toString(TIMELOCK_SECONDS), ",",
@@ -314,6 +348,7 @@ contract DeployDvnStackTest is Test {
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
             "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":0,",
@@ -367,6 +402,7 @@ contract DeployDvnStackTest is Test {
         // The fixtures model the FDC home chain - localEid and fdcHomeEid are
         // both 40294 - so its Relay must be the one that signs the roots.
         relay.setSigningPolicySetter(address(0x5165));
+        deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
     }
 
     // A harness at the mesh's canonical account: the deployer is what calls
@@ -636,6 +672,7 @@ contract DeployDvnStackTest is Test {
         _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         HomeRoleOnlyRelay relay = new HomeRoleOnlyRelay();
+        deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
@@ -674,6 +711,7 @@ contract DeployDvnStackTest is Test {
             "\"localEid\":40161"
         );
 
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
         harness.runWith(json, address(harness));
 
         assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
@@ -1092,6 +1130,7 @@ contract DeployDvnStackTest is Test {
             "\"localEid\":40161"
         );
 
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
         harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedFeeLib().fdcHomeEid(), 40294, "home eid should survive the deploy");
@@ -1335,6 +1374,11 @@ contract DeployDvnStackTest is Test {
         // Flare's Relay is the home one, so its stand-in needs only that role.
         _placeKeylessCreate2Deployer();
         deployCodeTo("DeployDvnStack.t.sol:HomeRoleOnlyRelay", 0x5A2Eb0cdB4Aa8253924a488A77EdfD24Bb64407f);
+        deployCodeTo(
+            "DeployDvnStack.t.sol:StandInEndpoint",
+            abi.encode(uint32(30295)),
+            0x1a44076050125825900e736c501f859c50fE728c
+        );
         vm.chainId(14);
 
         deployCodeTo("DeployDvnStack.t.sol:RunCaller", MAINNET_CANONICAL_DEPLOYER);
@@ -1343,6 +1387,35 @@ contract DeployDvnStackTest is Test {
         FdcVerifierDVN dvn = harness.getDeployedDvn();
         assertEq(address(dvn), 0x6C15C9444fAcBEC835A55131bC68373d88a37e61, "staging left its published address");
         assertEq(dvn.owner(), 0x11d8748Aac5cb5cdBc3774CB28A92F62a0391551, "staging was not handed to its Safe");
+    }
+
+    // ── _checkEndpoint() ─────────────────────────────────────────────────────
+
+    function testEndpointWithoutCodeReverts() public {
+        MockRelay relay = _relayForStack();
+        vm.etch(ENDPOINT_V2, "");
+        vm.expectRevert(bytes("endpointV2 has no code"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointOfAnotherChainReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
+        vm.expectRevert(bytes("endpointV2 reports another eid than localEid"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointWithoutTheReceiveLibraryReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setRegistered(false);
+        vm.expectRevert(bytes("receiveUln302 is not registered on endpointV2"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testTheImplementationHoldsTheConfiguredEndpoint() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(harness.getDeployedDvn().endpoint(), ENDPOINT_V2, "proxy reads another endpoint");
     }
 
     function testTimelockDurationAboveMaxReverts() public {

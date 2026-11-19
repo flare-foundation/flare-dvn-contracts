@@ -14,7 +14,10 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   with an FDC `EVMTransaction` attestation, the `JobAssigned` log its source
   instance wrote in `assignJob`, and forwards the vote to `ReceiveUln302`. The
   log holds the packet header and payload hash only, so a proof's size does
-  not depend on the message or the options. Sources configured per LayerZero endpoint id; a
+  not depend on the message or the options. `assignJob` logs a job only
+  inside the `EndpointV2` send it describes, from the sending OApp's
+  selected library; the implementation takes that Endpoint in its
+  constructor. Sources configured per LayerZero endpoint id; a
   submission may only create or strengthen the live vote.
 - Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
   restricted to allowlisted message libraries, both rejecting non-empty per-DVN

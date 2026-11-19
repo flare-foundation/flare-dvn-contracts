@@ -213,8 +213,13 @@ during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
 libraries (set at initialization, then `addMessageLibs`/`removeMessageLibs`);
 `getFee` is permissionless. Both reject non-empty per-DVN options.
 `assignJob` logs `JobAssigned(packetHeader, payloadHash)` from what the
-library passes, and that log is what the destination proves - so an
-allowlisted library is trusted to describe the packet it sends. Fees a
+library passes, and that log is what the destination proves. It does so only
+inside the Endpoint send it describes: the implementation holds the chain's
+`EndpointV2` (an immutable set by its constructor), asks it for the send in
+progress, and requires the caller to be the sending OApp's selected library
+and the job's sender, destination, header version and source chain to
+match. The Endpoint vouches for sender and destination; the library is
+trusted only for nonce, receiver and payload hash. Fees a
 library accrues are collected with `withdrawFee(lib, to, amount)`.
 
 **[The fee model](docs/specs/FeeModel.md) is the reference** for the quote
@@ -348,7 +353,8 @@ Two things follow for changes made here:
   that could already forge verification — but the first malicious upgrade is
   the decisive event either way, not the delay.
 - **The message-library allowlist is authenticity-critical.** A library on
-  a source instance's allowlist can make it log any job, and every
+  a source instance's allowlist can make it log a job with any nonce,
+  receiver and payload hash for the sends it is selected for, and every
   destination votes for what it logs. `addMessageLibs` is a trust extension,
   not only a fee setting, which is why it is timelocked - and removing a
   library revokes none of the jobs it already logged.

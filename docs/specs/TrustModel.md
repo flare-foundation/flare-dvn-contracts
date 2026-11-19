@@ -203,21 +203,34 @@ other two. See [the integration guide](./Integration.md).
 ## What a logged job stands for
 
 The DVN proves its own `JobAssigned` log, not the Endpoint's `PacketSent`.
-A source instance logs a job only when a library on its allowlist calls
-`assignJob`, and `SendUln302` does so only from its endpoint-only `send`,
-passing the header and payload hash of the packet whose bytes the Endpoint
-then emits in `PacketSent`. Both logs come from one call frame, so a send
-that reverts leaves neither, and FDC attests only successful transactions.
+A source instance logs a job only inside the Endpoint send it describes:
+`assignJob` asks the chain's `EndpointV2` for the send in progress and
+requires the caller to be on its allowlist and to be the library the sending
+OApp has selected for that destination, and the job's sender, destination,
+header version and source chain to match. `SendUln302` assigns jobs only
+from its endpoint-only `send`, passing the header and payload hash of the
+packet whose bytes the Endpoint then emits in `PacketSent`. Both logs come
+from one call frame, so a send that reverts leaves neither, and FDC attests
+only successful transactions.
 
-A verified job therefore stands for a real send exactly as far as the
-allowlisted library is honest - the trust the Endpoint's own log places in
-the library that built it. Two consequences:
+A verified job therefore stands for a real send by the OApp it names: the
+Endpoint vouches for the sender and the destination, and the selected
+library - the one the Endpoint's own log already trusts to build the packet
+- vouches for the nonce, the receiver and the payload hash. Two
+consequences:
 
-- **Only an allowlisted library can name a `sender`.** Any library
-  registered on an Endpoint can build a packet naming any `sender`,
-  including another OApp's trusted peer, but only one on this DVN's
-  allowlist can make it log a job, and adding one is timelocked. What
-  remains is compromise or upgrade of an allowlisted library itself.
+- **No library can name a `sender` other than the OApp sending.** Any
+  library registered on an Endpoint can build a packet naming any
+  `sender`, including another OApp's trusted peer, but this DVN logs a job
+  only for the OApp actually sending, through the library it selected, and
+  only from a library on its allowlist, which is timelocked to extend. What
+  remains is a selected library that is compromised or upgraded, forging
+  the packets of the OApps that use it. The selection is read when
+  `assignJob` runs, not when the send began: an OApp that changes it
+  during its own send, from a refund callback say, can have another
+  allowlisted library log a further job, but only for that send's sender
+  and destination - its own packets, which it controls through its
+  selection anyway.
   Removing a library stops new jobs but revokes none already logged: they
   stay provable, so containing a compromised library also takes
   `removeSrcConfigs` for its chain on every destination. That is
@@ -289,7 +302,8 @@ sales together on the instance it is called on.
 | `Relay` initialization, mirror mode | correct genesis policy, source chain id, schedule, window | redeploy, reconfigure |
 | Signing-policy setter, home mode | installs well-formed policies | none on-chain |
 | Root relayer, mirror mode | keeps relaying — **liveness only** | anyone may relay |
-| Allowlisted message libraries on each source chain (`SendUln302`) | assign jobs only for packets actually sent, with their true header and payload hash | `removeMessageLibs` stops new jobs; jobs already logged stay provable while any destination accepts that chain - including after it is re-added - and votes already stored stand |
+| `EndpointV2` on each source chain | reports the send in progress and each OApp's selected send library | none on-chain |
+| The selected, allowlisted send library on each source chain (`SendUln302`) | the true nonce, receiver and payload hash of the send in progress | `removeMessageLibs` stops new jobs; jobs already logged stay provable while any destination accepts that chain - including after it is re-added - and votes already stored stand |
 | LayerZero `PriceFeed` — approved updaters | pushed prices are sane | `setPriceFeed`, timelocked |
 | LayerZero `PriceFeed` — owner and upgrade authority | denominator, fee model, compression and updater membership are honest — and the prices too, since the owner always passes the updater check, whether or not the mapping lists it | `setPriceFeed`, timelocked |
 | Predecessor `Relay` chain, where one exists | each link's code is the reviewed one, and any upgrade authority is honest | none on-chain; verify at onboarding |

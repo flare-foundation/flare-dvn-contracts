@@ -6,6 +6,7 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3} from "@openzeppelin/contracts/utils/Create3.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
+import {ILayerZeroEndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
 import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {FdcDVNFeeLib} from "../../contracts/dvn/implementation/FdcDVNFeeLib.sol";
@@ -348,10 +349,12 @@ contract DeployDvnStack is Script {
             );
         }
 
-        dvnImplementation = address(new FdcVerifierDVN());
         address relay = vm.parseJsonAddress(_config, ".relay");
         address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
         uint32 localEid = _toUint32(vm.parseJsonUint(_config, ".localEid"));
+        address endpointV2 = vm.parseJsonAddress(_config, ".endpointV2");
+        _checkEndpoint(endpointV2, localEid, receiveUln302);
+        dvnImplementation = address(new FdcVerifierDVN(endpointV2));
         deployedDvn = FdcVerifierDVN(
             create3.deploy(
                 _dvnSalt(),
@@ -370,6 +373,25 @@ contract DeployDvnStack is Script {
             )
         );
         _requireLandedOnPin(address(deployedDvn), _effectiveDvnPin(_configuredDvnPin()), "DVN");
+    }
+
+    // The implementation holds the endpoint in its code, so a wrong one costs
+    // an upgrade. Nothing on chain names a chain's canonical EndpointV2, but
+    // the real one reports this chain's eid and has the configured receive
+    // library registered.
+    function _checkEndpoint(
+        address _endpoint,
+        uint32 _localEid,
+        address _receiveUln302
+    )
+        internal view
+    {
+        require(_endpoint.code.length > 0, "endpointV2 has no code");
+        require(ILayerZeroEndpointV2(_endpoint).eid() == _localEid, "endpointV2 reports another eid than localEid");
+        require(
+            ILayerZeroEndpointV2(_endpoint).isRegisteredLibrary(_receiveUln302),
+            "receiveUln302 is not registered on endpointV2"
+        );
     }
 
     // 4. Add inbound source configs.

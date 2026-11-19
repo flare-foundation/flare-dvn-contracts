@@ -268,6 +268,20 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
+     * @notice Reverts when `assignJob` is called while the Endpoint is not
+     *         sending.
+     */
+    error NotInSend();
+
+    /**
+     * @notice Reverts when a job does not match the Endpoint's send in
+     *         progress: the caller is not the sender's selected send library,
+     *         or the job's sender, destination, header version or source
+     *         differ from it.
+     */
+    error JobMismatchesSend();
+
+    /**
      * @notice Reverts when the proven `JobAssigned` data does not begin at the
      *         offset Solidity's encoder emits, i.e. the envelope was crafted
      *         rather than encoded.
@@ -370,7 +384,10 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         binding rather than advisory. Refused while paused: the pause is
      *         a mesh-wide kill switch, so a paused instance stops taking on
      *         obligations as well as stopping verification. Logs the job as
-     *         `JobAssigned`, which the destination instance proves.
+     *         `JobAssigned`, which the destination instance proves, and only
+     *         during the Endpoint's send it describes: the caller must be the
+     *         sending OApp's selected library, and the job must name that
+     *         OApp, its destination and this chain.
      * @param _param The job, whose `dstEid` selects the destination priced.
      * @param _options Must be empty; no option type is supported.
      * @return Fee in source-chain native wei, from the fee lib.
@@ -515,4 +532,11 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice This chain's LayerZero endpoint id (expected packet destination).
      */
     function localEid() external view returns (uint32);
+
+    /**
+     * @notice This chain's LayerZero EndpointV2, which `assignJob` asks who
+     *         is sending. Fixed in the implementation's code, so it changes
+     *         only with an upgrade.
+     */
+    function endpoint() external view returns (address);
 }

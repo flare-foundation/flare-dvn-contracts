@@ -103,6 +103,7 @@ parse time rather than defaulting.
 |---|---|
 | `relay` | the `Relay` this chain's DVN verifies against — canonical in home mode, a mirror otherwise |
 | `receiveUln302` | LayerZero receive library this DVN votes through |
+| `endpointV2` | this chain's LayerZero `EndpointV2`, fixed in the DVN implementation's code. Take it from LayerZero's published deployments: the run checks it has code, reports `localEid` and has `receiveUln302` registered, which proves consistency, not provenance |
 | `localEid` | this chain's LayerZero endpoint id |
 | `owner` | governance; zero requires `keepDeployerAsOwner` |
 | `timelockDurationSeconds` | 0 disables the delay (warns); capped at 7 days |
