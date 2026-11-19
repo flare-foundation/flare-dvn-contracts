@@ -174,7 +174,7 @@ async function main(): Promise<void> {
     owner: string;
     timelockDurationSeconds: number;
     sendLibs?: string[];
-    srcConfigs?: { srcEid: number; fdcSourceId: string; srcEndpointV2: string; requiredConfirmations: number }[];
+    srcConfigs?: { srcEid: number; fdcSourceId: string; srcDvn: string; requiredConfirmations: number }[];
     feeLib?: {
       srcNativeDecimals: number;
       priceFeed: string;
@@ -339,7 +339,7 @@ async function main(): Promise<void> {
     srcEids
   );
   for (const srcConfig of srcConfigs) {
-    const [fdcSourceId, srcEndpointV2, requiredConfirmations] = (await client.readContract({
+    const [fdcSourceId, srcDvn, requiredConfirmations] = (await client.readContract({
       address: dvn,
       abi: dvnAbi,
       functionName: "srcConfigs",
@@ -347,7 +347,7 @@ async function main(): Promise<void> {
       ...at,
     })) as readonly [string, string, number];
     checkEq(`source ${srcConfig.srcEid} fdcSourceId`, srcConfig.fdcSourceId, fdcSourceId);
-    checkEq(`source ${srcConfig.srcEid} endpoint`, srcConfig.srcEndpointV2, srcEndpointV2);
+    checkEq(`source ${srcConfig.srcEid} DVN`, srcConfig.srcDvn, srcDvn);
     checkEq(`source ${srcConfig.srcEid} confirmations`, srcConfig.requiredConfirmations, requiredConfirmations);
   }
 

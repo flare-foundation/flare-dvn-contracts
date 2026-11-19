@@ -10,9 +10,11 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 
 ### Added
 
-- `FdcVerifierDVN` — UUPS verifier (behind `FdcVerifierDVNProxy`) that proves a
-  source `PacketSent` with an FDC `EVMTransaction` attestation and forwards the
-  vote to `ReceiveUln302`. Sources configured per LayerZero endpoint id; a
+- `FdcVerifierDVN` — UUPS verifier (behind `FdcVerifierDVNProxy`) that proves,
+  with an FDC `EVMTransaction` attestation, the `JobAssigned` log its source
+  instance wrote in `assignJob`, and forwards the vote to `ReceiveUln302`. The
+  log holds the packet header and payload hash only, so a proof's size does
+  not depend on the message or the options. Sources configured per LayerZero endpoint id; a
   submission may only create or strengthen the live vote.
 - Send side: implements `ILayerZeroDVN` — `getFee` permissionless, `assignJob`
   restricted to allowlisted message libraries, both rejecting non-empty per-DVN

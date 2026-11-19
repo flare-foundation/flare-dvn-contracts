@@ -289,7 +289,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -320,7 +320,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -1032,7 +1032,7 @@ contract DeployDvnStackTest is Test {
         string memory srcConfig = string.concat(
             "{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
             "\"requiredConfirmations\":2}"
         );
         string memory json = vm.replace(

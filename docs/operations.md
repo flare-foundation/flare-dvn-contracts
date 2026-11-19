@@ -114,7 +114,7 @@ these are off-chain obligations, not alerts the contracts can raise:
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
 | `pause()` | any pauser | stops new `verifyPacket` before any destination gas is spent, both send-side entry points (`getFee`, `assignJob`), and the `needsVerification` probe | none |
-| `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
+| `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all. Jobs they already logged stay provable: for a compromised library, also `removeSrcConfigs` this chain on every destination, and know that re-adding it re-admits them | none |
 | `removeUnpausers` | owner | a compromised unpauser can no longer undo a pause; restoring one (`addUnpausers`) is timelocked | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
 | `removeSrcConfigs` | owner | stops **new** votes from that source | none |
@@ -285,6 +285,54 @@ The procedure, in order:
    configuration** after execution. The upgrade transaction succeeding is
    not evidence that the migration produced the state you intended.
 
+### When an upgrade changes what `verifyPacket` accepts
+
+Every proxy is both a source and a destination, so upgrading a chain changes
+what it logs and what it accepts at once, and a packet sent under the old
+version can become unprovable. Moving from proving `PacketSent` to proving
+`JobAssigned` is such an upgrade. Anyone can execute a matured timelocked
+call, so queue nothing early, and stop sales before anything else:
+
+1. **Find the OApps the drain will touch**: which use this DVN, which send
+   a reply from `lzReceive` through it, and which enforce their own message
+   ordering. Steps 5 and 9 depend on the answers.
+2. **Cancel every pending call that could reopen sales or change the
+   verifier mid-migration**: `addMessageLibs`, `upgradeToAndCall`, and any
+   `setSrcConfigs` written for the old version.
+3. **Deploy the worker build for the new version**, but don't switch to it.
+4. **`removeMessageLibs` on every chain.** Immediate; new sends revert.
+   `withdrawFee` needs the library allowlisted, so sweep fees before this
+   step or after step 9.
+5. **Drain**: every in-flight packet verified and committed. A committed
+   packet needs no new proof, so its execution can wait, but one its OApp
+   nilified after the cutover could not be re-verified, so execute what
+   can be executed now. An OApp that replies through this DVN cannot
+   execute until sales reopen; its packets wait committed. A packet
+   abandoned instead needs recovery at the Endpoint - `skip` if it was
+   never verified, `clear` with its guid and message once committed - and,
+   for an OApp that enforces its own ordering, at its own counter too, with
+   any value it carries knowingly given up. Acquire and archive the proofs
+   and relay their roots as you go.
+6. **Freeze the build-info of the exact final build**, recorded in
+   [`deployment/reference-builds.md`](../deployment/reference-builds.md),
+   then deploy the new implementation on every chain.
+7. **Queue and execute `upgradeToAndCall` and the matching `setSrcConfigs`**
+   on every chain. With no library allowlisted, their order does not matter.
+8. **Verify each chain, then switch the worker.** `pnpm verify_dvn` reads
+   the implementation address from a run's `forge-deploy-output.txt`, so
+   give it one that names the new implementation. Start the new watcher from
+   an explicit block at or before the first upgrade, not from the latest
+   one, and stop legacy submissions. Drop pending legacy FDC work only for
+   packets confirmed complete or deliberately abandoned, and keep the guid
+   and message of every packet left waiting committed: executing or
+   clearing it needs both.
+9. **Only then, queue and execute `addMessageLibs`** on every chain, and
+   execute the packets that waited on a reply.
+
+No pause is needed: with the libraries removed until step 9, nothing can be
+sold under the old version. Validate later upgrades against both references
+while either version is live.
+
 
 ## Withdrawing fees
 
@@ -397,10 +445,10 @@ does not, the route is gone regardless of what we deploy.
 
 - A destination needs `fixedUsd` and an explicit `minFeeWei` (zero is a
   valid, deliberate choice) before it can be quoted.
-- A source needs its FDC source id, the expected source `EndpointV2`, and
-  a confirmations floor — and `setSrcConfigs` is timelocked, because
-  admitting a new packet origin expands trust. It is an upsert, so
-  correcting a live source's floor, source id or endpoint is one queued
+- A source needs its FDC source id, this DVN's proxy on that chain
+  (`srcDvn`), and a confirmations floor — and `setSrcConfigs` is
+  timelocked, because admitting a new packet origin expands trust. It is an
+  upsert, so correcting a live source's floor, source id or `srcDvn` is one queued
   call rather than a remove-then-add that would leave the source verifying
   nothing for the length of the delay.
 - Both setters take arrays, so onboarding a whole mesh is **one** queued

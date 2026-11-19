@@ -9,7 +9,9 @@ whether you list this DVN at all.
 The DVN is an ordinary LayerZero DVN: put its address in your
 `UlnConfig`'s `requiredDVNs` (or `optionalDVNs`) for the routes you want
 it to verify, on the **destination** chain's receive configuration, and
-in your send configuration on the source chain so quotes include it.
+in your send configuration on the source chain. Both are needed: what the
+DVN proves is the job it logs when your send assigns it one, so it cannot
+verify a packet it was not assigned.
 
 **Nothing is deployed to production yet**, so there is no published
 address to configure. By design the DVN proxy goes through a CREATE3
@@ -190,20 +192,10 @@ both have to be right before a route works. Walk this once per pathway.
 
 ## Message size
 
-`getFee` takes no message-size argument, but verification cost — FDC
-proof, calldata, memory, hashing and destination gas — grows with packet
-size. The gas and calldata inputs are therefore priced against a
-**supported worst case**, and the off-chain worker **must** refuse packets
-above that ceiling *before* buying a proof, since an on-chain rejection at
-`verifyPacket` would not refund one already bought. That is a requirement
-on the worker, which lives in another repository; these contracts cannot
-enforce it.
-
-Mind the units when comparing: LayerZero's `maxMessageSize` counts
-**message** bytes, while the encoded packet adds a fixed **113 bytes** of
-header and guid. So the condition to check is
-`maxMessageSize + 113 <= supported packet ceiling`. Ask for the current
-figure during onboarding; it moves with the configured gas inputs.
+This DVN adds no limit of its own. Its proof carries the packet header and
+payload hash, not the message or the options, so neither changes the fee or
+whether a packet can be verified. LayerZero's `maxMessageSize` still
+applies.
 
 ## Interfaces
 

@@ -39,9 +39,11 @@ the Merkle walk, and the vote written into `ReceiveUln302`. Priced from
 two global inputs, `verifyGasUnits` and `verifyCallDataSize`, because the
 work is logically the same wherever the packet lands. Logically, not
 physically: actual gas moves with the Relay and ULN implementations, the
-chain's execution and calldata pricing, and proof size. The globals are
-sized for the supported worst case and must be revalidated whenever a
-target implementation changes.
+chain's execution and calldata pricing, and the depth of the Merkle proof.
+The proven log is the same size for every packet - it holds the header and
+payload hash, never the message or the options - so the globals are sized
+for the deepest supported proof, and must be revalidated whenever a target
+implementation changes.
 
 ### Root-relay gas leg
 
@@ -179,25 +181,21 @@ repository; this repo cannot enforce or verify them.
   root-relay leg's per-packet charge an over-recovery rather than a
   shortfall.
 - It retains proofs long enough to submit them.
+- It requests each attestation for the `JobAssigned` log alone, with
+  `provideInput` false. Anything more adds bytes the price does not cover:
+  the transaction's other logs, or its calldata, which holds the options a
+  sender can pad.
 - It proves at least the greatest of the sender's, this DVN's and the
   receiver's confirmation requirements — a security rule rather than a
   pricing one, so it lives in
   [the message lifecycle](./MessageLifecycle.md#proving-deep-enough).
 
-### The packet-size ceiling
+### Proof size
 
-The ceiling is on the *packet*, not the
-application message: an encoded packet adds 113 bytes of header and guid,
-so an OApp's `maxMessageSize` must satisfy `maxMessageSize + 113 <=
-ceiling`. Verification cost — FDC proof,
-calldata, memory, hashing, and destination gas — grows with packet size, but
-the DVN quote is fixed and the `getFee` interface has no message-size input.
-So the worker must refuse packets above a maximum supported size **before**
-purchasing the FDC proof (an on-chain reject at `verifyPacket` would not
-refund the already-bought proof), `verifyCallDataSize` and `verifyGasUnits`
-must be priced against that worst-case size, and the DVN must not be
-advertised to OApps whose configured `maxMessageSize` exceeds the ceiling.
-Enforcement lives in the off-chain worker, not these contracts.
+What an OApp sends does not move the cost: requested as above, the proof
+carries the packet header and payload hash only. Only the Merkle proof's depth varies, and the
+budget tests size the inputs for a proof deep enough for 65,536 attestations
+in one round, more than any FDC round holds.
 
 ## Setting the inputs
 

@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Test, console2} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
@@ -12,6 +13,7 @@ import {Origin} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILa
 import {Errors} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/Errors.sol";
 import {ReceiveUln302} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/uln302/ReceiveUln302.sol";
 import {ReceiveUlnBase} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/ReceiveUlnBase.sol";
+import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/interfaces/ILayerZeroDVN.sol";
 import {UlnConfig, SetDefaultUlnConfigParam} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {Hashes} from "@openzeppelin/contracts/utils/cryptography/Hashes.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
@@ -24,22 +26,23 @@ import {FaithfulRelay} from "./utils/FaithfulRelay.sol";
  * @notice Lifecycle tests against the REAL pinned `EndpointV2` and
  *         `ReceiveUln302`, not mocks: vote storage and deletion, commit,
  *         execution, nilify recovery, confirmation upgrades, the
- *         vote-survives-removal property the incident runbook documents, and
- *         the verify-leg gas budget.
+ *         vote-survives-removal property the incident runbook documents, the
+ *         verify-leg gas budget, and a job logged by `assignJob` carried
+ *         through to execution.
  */
 contract FdcVerifierDVNUlnIntegrationTest is Test {
     // Deployment parameters.
     uint32 private constant LOCAL_EID = 202;
 
     // Configured source chain.
-    address private constant SRC_ENDPOINT = address(0xE7D0);
+    address private constant SRC_DVN = address(0xE7D0);
     bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
 
     // Independent copies of production constants (fixtures must not read
     // them from the contract under test).
-    bytes32 private constant PACKET_SENT_SIG_T = keccak256("PacketSent(bytes,bytes,address)");
+    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32)");
     bytes32 private constant EVM_TX_TYPE_T = bytes32("EVMTransaction");
 
     // Packet field fixtures. Nonce 1: the real Endpoint's execution path
@@ -85,7 +88,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: FDC_SOURCE_ID,
-                    srcEndpointV2: SRC_ENDPOINT,
+                    srcDvn: SRC_DVN,
                     requiredConfirmations: REQ_CONFS
                 })
             )
@@ -114,17 +117,16 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     // taken inside a call.
     uint256 private constant INTRINSIC_GAS = 21_000;
 
-    // Regression ceiling on the stable fixture, a few percent above the 101,983
+    // Regression ceiling on the stable fixture, a few percent above the 101,371
     // it reports today. The budget alone leaves enough slack that execution
     // could triple and still pass.
     uint256 private constant STABLE_GAS_CEILING = 108_000;
 
-    // The capacity the configured budgets imply, which the worker must not
-    // exceed: a proof deep enough for 65,536 attestations in one round - FDC
-    // rounds hold orders of magnitude fewer - beside the largest message that
-    // still fits verifyCallDataSize with it. Encodes to 7,588 bytes today.
+    // The worst case the configured budgets must cover: a proof deep enough
+    // for 65,536 attestations in one round - FDC rounds hold orders of
+    // magnitude fewer. The proven log carries neither the message nor the
+    // options, so nothing else varies. Encodes to 1,924 bytes today.
     uint256 private constant MAX_PROOF_DEPTH = 16;
-    uint256 private constant MAX_MESSAGE_BYTES = 5_600;
 
     // The worst case must both fit the configured budget and leave half of it
     // again as headroom, so a regression surfaces before it bills below cost.
@@ -150,7 +152,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     function testWorstCaseProofFitsTheCallDataBudget() public view {
         uint256 encoded = abi.encodeCall(
             FdcVerifierDVN.verifyPacket,
-            (_sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH))
+            (_sizedProof(MAX_PROOF_DEPTH))
         ).length;
 
         // solhint-disable-next-line no-console
@@ -159,7 +161,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     }
 
     function testWorstCaseVerifyGasFitsTheConfiguredBudget() public {
-        IEVMTransaction.Proof memory proof = _sizedProof(MAX_MESSAGE_BYTES, MAX_PROOF_DEPTH);
+        IEVMTransaction.Proof memory proof = _sizedProof(MAX_PROOF_DEPTH);
         FdcVerifierDVN measured = _faithfulStack(proof);
 
         measured.verifyPacket(proof);
@@ -216,7 +218,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: FDC_SOURCE_ID,
-                    srcEndpointV2: SRC_ENDPOINT,
+                    srcDvn: SRC_DVN,
                     requiredConfirmations: REQ_CONFS
                 })
             )
@@ -237,6 +239,65 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         for (uint256 i = 0; i < _proof.length; i++) {
             root = Hashes.commutativeKeccak256(root, _proof[i]);
         }
+    }
+
+    // ── End to end: an assigned job delivers ─────────────────────────────────
+
+    function testAssignedJobVerifiesCommitsAndExecutes() public {
+        FdcVerifierDVN source = _sourceDvn();
+        dvn.setSrcConfigs(
+            _eids(SRC_EID),
+            _srcConfigs(
+                IFdcVerifierDVN.SrcConfig({
+                    fdcSourceId: FDC_SOURCE_ID,
+                    srcDvn: address(source),
+                    requiredConfirmations: REQ_CONFS
+                })
+            )
+        );
+
+        // The job as SendUlnBase assigns it: the packet's header and
+        // keccak256(guid + message), never the message or the options.
+        vm.recordLogs();
+        vm.prank(SEND_LIB);
+        source.assignJob(
+            ILayerZeroDVN.AssignJobParam(LOCAL_EID, _defaultHeader(), _payloadHash(), REQ_CONFS, address(0xA11)),
+            ""
+        );
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "assignJob logged other than the job");
+        assertEq(logs[0].topics[0], JOB_ASSIGNED_SIG_T, "not a JobAssigned log");
+        assertEq(logs[0].data.length, 192, "job log is not fixed-size");
+
+        // The destination proves the log exactly as it was logged.
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].emitterAddress = logs[0].emitter;
+        proof.data.responseBody.events[0].topics = logs[0].topics;
+        proof.data.responseBody.events[0].data = logs[0].data;
+        dvn.verifyPacket(proof);
+
+        uln.commitVerification(_defaultHeader(), _payloadHash());
+        endpoint.lzReceive(Origin(SRC_EID, SENDER, NONCE), address(oapp), GUID, _message(), "");
+        assertEq(oapp.lastMessage(), _message(), "the logged job did not deliver");
+    }
+
+    /// @dev The source chain's instance, with SEND_LIB allowed to assign.
+    function _sourceDvn() private returns (FdcVerifierDVN) {
+        address[] memory libs = new address[](1);
+        libs[0] = SEND_LIB;
+        return FdcVerifierDVN(
+            address(
+                new FdcVerifierDVNProxy(
+                    address(new FdcVerifierDVN()),
+                    address(relay),
+                    address(uln),
+                    SRC_EID,
+                    address(this),
+                    address(new MockFeeLib()),
+                    libs
+                )
+            )
+        );
     }
 
     // ── Lifecycle: verify -> commit -> execute ────────────────────────────────
@@ -508,24 +569,14 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         return _proofForNonce(NONCE, _confirmations);
     }
 
-    /// @dev The stable fixture scaled to a message size and a proof depth.
+    /// @dev The stable fixture at a proof depth.
     function _sizedProof(
-        uint256 _messageBytes,
         uint256 _proofDepth
     )
         internal view
         returns (IEVMTransaction.Proof memory proof)
     {
         proof = _proofForNonce(NONCE, REQ_CONFS);
-
-        // Nonzero bytes: calldata gas, which verifyCallDataSize stands in for,
-        // costs four times less per zero byte.
-        bytes memory message = new bytes(_messageBytes);
-        for (uint256 i = 0; i < _messageBytes; i++) {
-            message[i] = 0xFF;
-        }
-        bytes memory payload = abi.encodePacked(_defaultHeader(), GUID, message);
-        proof.data.responseBody.events[0].data = abi.encode(payload, bytes(""), SEND_LIB);
 
         bytes32[] memory merkleProof = new bytes32[](_proofDepth);
         for (uint256 i = 0; i < _proofDepth; i++) {
@@ -541,16 +592,14 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         internal view
         returns (IEVMTransaction.Proof memory proof)
     {
-        bytes memory payload = abi.encodePacked(_headerForNonce(_nonce), GUID, _message());
-
         IEVMTransaction.Event[] memory events = new IEVMTransaction.Event[](1);
         bytes32[] memory topics = new bytes32[](1);
-        topics[0] = PACKET_SENT_SIG_T;
+        topics[0] = JOB_ASSIGNED_SIG_T;
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
-            emitterAddress: SRC_ENDPOINT,
+            emitterAddress: SRC_DVN,
             topics: topics,
-            data: abi.encode(payload, bytes(""), SEND_LIB),
+            data: abi.encode(_headerForNonce(_nonce), _payloadHash()),
             removed: false
         });
 
@@ -581,7 +630,8 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                     isDeployment: false,
                     receivingAddress: address(0x2),
                     value: 0,
-                    input: bytes(""),
+                    // FDC's default when provideInput is false.
+                    input: hex"00",
                     status: 1,
                     events: events
                 })

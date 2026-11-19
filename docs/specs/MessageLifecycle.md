@@ -20,9 +20,9 @@ numbers are from `lz-evm-messagelib-v2` / `lz-evm-protocol-v2` **3.0.159**
 | `EndpointV2` | LayerZero entry point (payable `send`, emits `PacketSent`, `lzReceive`, recovery) | every chain |
 | `SendUln302` (`SendLibBaseE2` + `SendUlnBase`) | send library: prices + accrues worker fees | source |
 | `ReceiveUln302` (`ReceiveUlnBase`) | receive library: tallies DVN votes, commits | destination |
-| **`FdcVerifierDVN`** | send: `getFee`/`assignJob`; receive: `verifyPacket`. One per stack, both roles | every chain |
+| **`FdcVerifierDVN`** | send: `getFee`/`assignJob`, which logs `JobAssigned`; receive: `verifyPacket`. One per stack, both roles | every chain |
 | Executor | calls `lzReceive` to deliver | destination |
-| DVN worker | watches `PacketSent`, gets an FDC proof, calls `verifyPacket` | off-chain |
+| DVN worker | watches `JobAssigned`, gets an FDC proof of it, calls `verifyPacket` | off-chain |
 | FDC / `Relay` | Flare attestation + Merkle root (native or relayed mirror) | Flare / destination |
 
 Everything hinges on one asymmetry: **the DVN is paid on the source chain at
@@ -129,10 +129,11 @@ struct Packet { uint64 nonce; uint32 srcEid; address sender; uint32 dstEid;
 `PacketV1Codec` encodes it as
 `encodedPayload = header (81 bytes) ++ guid (32 bytes) ++ message`,
 where the header is `version(1) | nonce | srcEid | sender | dstEid | receiver`
-and the guid is `keccak256(nonce, path)`. `PacketSent` carries this; our DVN
-splits it at byte 81 (minimum length 113 = header + guid), and the ULN keys
-`hashLookup` on `keccak256(header)` and the payload hash
-`keccak256(guid ++ message)` — the guid is part of the hashed payload.
+and the guid is `keccak256(nonce, path)`. `PacketSent` carries this whole;
+`SendUlnBase` hands every DVN it assigns only the header and the payload
+hash `keccak256(guid ++ message)`, which is all our DVN logs and proves.
+The ULN keys `hashLookup` on `keccak256(header)` and that payload hash — the
+guid is part of the hashed payload.
 
 **Wiring (who configures what)** — before any traffic, the OApp registers its
 stack on the endpoint: `setSendLibrary(oapp, dstEid, SendUln302)`,
@@ -189,6 +190,7 @@ OApp → EndpointV2.send{value: fee}(params, _refundAddress)       EndpointV2.so
        └─ _payWorkers                                            SendLibBaseE2.sol:111
             └─ SendUlnBase._assignJobs                           SendUlnBase.sol:58
                  └─ for each DVN: ILayerZeroDVN(dvn).assignJob(...)   SendUlnBase.sol:81
+                      ours logs JobAssigned(header, payloadHash)
                       fee = returned;  _fees[dvn] += fee              SendUlnBase.sol:83
   ⟵ MessagingFee (the AUTHORITATIVE fee), then EndpointV2 enforces the supplied value
 ```
@@ -205,9 +207,13 @@ Key facts:
 - The DVN's fee is credited to `mapping(address worker => uint256) public fees`
   (`SendLibBase.sol:43`) inside the send library — **accrued, not yet
   received.**
-- `EndpointV2` emits `PacketSent(encodedPayload, options, sendLibrary)` — the
-  event the DVN later proves via FDC (`encodedPayload` = 81-byte header +
-  32-byte guid + message).
+- Our `assignJob` logs `JobAssigned(packetHeader, payloadHash)` — the event
+  the DVN later proves via FDC. `SendUlnBase._payDVNs` computes both from the
+  packet whose bytes `EndpointV2` then emits in `PacketSent(encodedPayload,
+  options, sendLibrary)`, in the same call frame, so a send that reverts
+  leaves neither log. `PacketSent` also carries the message and the options;
+  `JobAssigned` carries neither, so its proof is the same size for every
+  packet.
 
 ### 1c. Too much / too little supplied
 
@@ -230,9 +236,10 @@ chain.*
 
 ## Part 2 — Off-chain (worker + FDC)
 
-1. The worker sees `PacketSent` on the source chain.
+1. The worker sees this DVN's `JobAssigned` on the source chain.
 2. It requests a Flare **FDC `EVMTransaction`** attestation of that
-   transaction. Once the voting round finalizes, the signing-policy voter
+   transaction, listing that one log and with `provideInput` false, so the
+   proof carries neither the transaction's calldata nor its other logs. Once the voting round finalizes, the signing-policy voter
    quorum has signed the round root and the worker pulls the attestation +
    Merkle proof from the DA layer.
 3. The root is available on the destination chain's `Relay`. The distinction
@@ -256,22 +263,20 @@ chain.*
    If a mirror loses its exemption while requiring a nonzero fee, it
    rejects the zero-value call and the whole verification fails closed. If
    anything later reverts, so does this call (the gas is still spent).
-2. Validate the attestation shape and decode the packet: exactly one requested
-   and returned event, successful transaction, non-removed `PacketSent` log
-   with the right signature, minimum 113-byte packet, supported version, and
-   destination EID == this chain.
-3. Check the **source config** (`fdcSourceId`, `srcEndpointV2` == the
-   `PacketSent` emitter, `requiredConfirmations` floor).
+2. Validate the attestation shape and decode the job: exactly one requested
+   and returned event, successful transaction, non-removed `JobAssigned` log
+   with the right signature, an 81-byte header, supported version, and
+   destination EID == this chain. The payload hash is taken as logged.
+3. Check the **source config** (`fdcSourceId`, `srcDvn` == the
+   `JobAssigned` emitter, `requiredConfirmations` floor).
 4. **No-downgrade guard** on the live vote, then forward:
    `ReceiveUln302.verify(header, payloadHash, provenConfirmations)` and emit
    `Verified`.
 
-Standing trust assumption: the attested `PacketSent` event carries a
-`sendLibrary` field, written by the Endpoint itself, that the verifier
-**never reads** — it validates the ABI offset and slices out `encodedPayload`
-only. The DVN checks the emitter is the configured source `EndpointV2` and
-trusts that endpoint's send-library governance. See the trust model for what
-that admits and why it is accepted.
+Standing trust assumption: the job is only as true as the message library
+that assigned it. A source instance logs `JobAssigned` only for libraries on
+its allowlist, and `SendUln302` assigns jobs only inside `EndpointV2.send`.
+See the trust model for what that admits.
 
 The vote lands in a triple-nested mapping (`ReceiveUlnBase.sol:18`):
 
@@ -502,7 +507,8 @@ already landed is only delay.
 ## One-line summary
 
 `quote` (view, fans out to all DVNs) → `send{value}` accrues each DVN's fee to
-`SendUln302.fees[dvn]` and emits `PacketSent` → worker proves it with FDC →
+`SendUln302.fees[dvn]`, our `assignJob` logs `JobAssigned` and the Endpoint
+emits `PacketSent` → worker proves `JobAssigned` with FDC →
 `verifyPacket` casts a vote into `ReceiveUln302.hashLookup` (operator pays
 destination gas) → `commitVerification` checks the quorum, deletes the votes
 of the DVNs in the config it resolved, and commits the payload to

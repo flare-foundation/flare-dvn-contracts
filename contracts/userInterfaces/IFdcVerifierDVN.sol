@@ -11,9 +11,10 @@ import {IFdcDVNFeeLib} from "./IFdcDVNFeeLib.sol";
  * @notice Public interface for the FDC-backed LayerZero V2 DVN.
  * One contract per chain serves both DVN roles. On the send side the send
  * library prices and assigns verification jobs (`getFee`/`assignJob`, from
- * `ILayerZeroDVN`). On the receive side the contract verifies FDC
- * `EVMTransaction` proofs of source `PacketSent` logs against the local
- * `Relay` Merkle root and forwards the packets to LayerZero's `ReceiveUln302`.
+ * `ILayerZeroDVN`), and each assignment is logged as `JobAssigned`. On the
+ * receive side the contract verifies FDC `EVMTransaction` proofs of a source
+ * instance's `JobAssigned` log against the local `Relay` Merkle root and
+ * forwards the packets to LayerZero's `ReceiveUln302`.
  * Supported source chains are configured per LayerZero endpoint id.
  */
 interface IFdcVerifierDVN is ILayerZeroDVN {
@@ -22,15 +23,15 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      * @notice Verification parameters for one supported source chain. A source
      *         is accepted while its config is present (`fdcSourceId` non-zero).
      * @param fdcSourceId FDC source id attested for that chain (e.g. `testETH`).
-     * @param srcEndpointV2 LayerZero EndpointV2 address on the source chain
-     *        (the expected `PacketSent` emitter).
+     * @param srcDvn This DVN's proxy on the source chain (the expected
+     *        `JobAssigned` emitter).
      * @param requiredConfirmations Minimum source-chain confirmations an FDC
      *        proof must request; stronger proofs are accepted and their proven
      *        value is forwarded to `ReceiveUln302`.
      */
     struct SrcConfig {
         bytes32 fdcSourceId;
-        address srcEndpointV2;
+        address srcDvn;
         uint16 requiredConfirmations;
     }
 
@@ -61,6 +62,18 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         uint64 nonce,
         bytes32 payloadHash,
         uint64 provenConfirmations
+    );
+
+    /**
+     * @notice Emitted when a message library assigns this DVN a job. This is
+     *         the log the destination instance proves, so a proof carries
+     *         neither the message nor the options and its size is fixed.
+     * @param packetHeader The packet's 81-byte header.
+     * @param payloadHash `keccak256(guid + message)`.
+     */
+    event JobAssigned(
+        bytes packetHeader,
+        bytes32 payloadHash
     );
 
     /**
@@ -199,9 +212,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     );
 
     /**
-     * @notice Reverts when no `PacketSent` log is present.
+     * @notice Reverts when no `JobAssigned` log is present.
      */
-    error PacketSentLogMissing();
+    error JobAssignedLogMissing();
 
     /**
      * @notice Reverts when the attested log was removed by a chain reorganization.
@@ -210,7 +223,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
 
     /**
      * @notice Reverts when the log emitter is not the packet source chain's
-     *         configured EndpointV2.
+     *         configured `srcDvn`.
      * @param have The observed emitter address.
      */
     error WrongEmitter(
@@ -247,20 +260,20 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error ZeroAddress();
 
     /**
-     * @notice Reverts when the encoded packet is shorter than the minimum length.
-     * @param have The observed packet length.
+     * @notice Reverts when the proven packet header is not 81 bytes.
+     * @param have The observed header length.
      */
-    error PacketTooShort(
+    error WrongPacketHeaderLength(
         uint256 have
     );
 
     /**
-     * @notice Reverts when the proven `PacketSent` data does not begin at the
+     * @notice Reverts when the proven `JobAssigned` data does not begin at the
      *         offset Solidity's encoder emits, i.e. the envelope was crafted
      *         rather than encoded.
      * @param offset The observed offset of the first tuple member.
      */
-    error MalformedPacketSentData(
+    error MalformedJobAssignedData(
         uint256 offset
     );
 
@@ -334,8 +347,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error UnsupportedOptions();
 
     /**
-     * @notice Verifies an FDC proof of a source `PacketSent` log and forwards
-     *         its vote to `ReceiveUln302`.
+     * @notice Verifies an FDC proof of a source instance's `JobAssigned` log
+     *         and forwards its vote to `ReceiveUln302`.
      * @param _proof The attested transaction and its Merkle proof.
      * @dev Non-payable: the Relay is called with no value. Every supported
      *      deployment charges this DVN nothing for `FDC_PROTOCOL_ID`, so
@@ -356,7 +369,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         by an allowlisted message library, which is what makes the quote
      *         binding rather than advisory. Refused while paused: the pause is
      *         a mesh-wide kill switch, so a paused instance stops taking on
-     *         obligations as well as stopping verification.
+     *         obligations as well as stopping verification. Logs the job as
+     *         `JobAssigned`, which the destination instance proves.
      * @param _param The job, whose `dstEid` selects the destination priced.
      * @param _options Must be empty; no option type is supported.
      * @return Fee in source-chain native wei, from the fee lib.
@@ -450,7 +464,7 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
         external view
         returns (
             bytes32 fdcSourceId,
-            address srcEndpointV2,
+            address srcDvn,
             uint16 requiredConfirmations
         );
 

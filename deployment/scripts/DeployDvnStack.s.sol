@@ -400,7 +400,7 @@ contract DeployDvnStack is Script {
             );
             srcConfigs[i] = IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
-                srcEndpointV2: vm.parseJsonAddress(_config, string.concat(path, ".srcEndpointV2")),
+                srcDvn: vm.parseJsonAddress(_config, string.concat(path, ".srcDvn")),
                 requiredConfirmations: requiredConfirmations
             });
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));

@@ -26,10 +26,13 @@ Implements LayerZero's `ILayerZeroDVN`:
   for an unconfigured destination rather than quoting zero, and rejects
   non-empty per-DVN options rather than silently ignoring them.
 - **`assignJob`** — restricted to allowlisted message libraries. Sells
-  the job; the fee accrues inside the send library, not here.
+  the job and logs it as `JobAssigned(packetHeader, payloadHash)`; the fee
+  accrues inside the send library, not here.
 - **`verifyPacket`** — permissionless. Takes an FDC `EVMTransaction`
-  proof of a source `PacketSent` log, re-derives the packet, and forwards
-  a vote to `ReceiveUln302`.
+  proof of the `JobAssigned` log this DVN's source-chain instance wrote,
+  reads the header and payload hash from it, and forwards a vote to
+  `ReceiveUln302`. The log carries neither the message nor the options, so
+  every proof is the same size.
 - **`needsVerification`** — a live vote-strength probe: it reads only this
   DVN's cell in `ReceiveUln302` and answers whether a vote is absent or
   below the requested depth, and reverts while the DVN is paused. It is not
@@ -52,8 +55,8 @@ preflight step.
 
 Governance-set configuration: `feeLib` (replaceable), the message-library
 allowlist, and one `SrcConfig` per source endpoint id — the FDC source
-id for that chain, the expected source `EndpointV2`, and a
-confirmations floor. The configured source ids are enumerable on-chain
+id for that chain, this DVN's proxy there (`srcDvn`, the expected
+`JobAssigned` emitter), and a confirmations floor. The configured source ids are enumerable on-chain
 through `getConfiguredSrcEids()`, so the trusted origin set is a fact
 readable from the contract rather than an event replay.
 

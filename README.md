@@ -40,7 +40,7 @@ per-chain upgrade owner can replace the verifying code outright.
 
 | Contract | Role |
 | --- | --- |
-| `FdcVerifierDVN.sol` | One live instance per stack (production, and staging where deployed), as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
+| `FdcVerifierDVN.sol` | One live instance per stack (production, and staging where deployed), as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of the `JobAssigned` logs its instances on configured source chains write, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN; `assignJob` logs each job as `JobAssigned`. |
 | `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's owner-timelock `upgradeToAndCall` path. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per stack), set on the DVN via `setFeeLib`. |
 | `FdcDVNFeeLibProxy.sol` | The `ERC1967` proxy that fronts the fee lib. |

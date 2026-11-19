@@ -109,7 +109,7 @@ parse time rather than defaulting.
 | `keepDeployerAsOwner` | optional bool; declares that the deploying key *is* governance |
 | `pausers`, `unpausers` | optional address arrays; absent or empty both warn |
 | `sendLibs` | optional; send libraries allowed to call `assignJob`. Absent or `[]` means receive-only |
-| `srcConfigs[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcEndpointV2`, `requiredConfirmations` (1-65,535) |
+| `srcConfigs[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcDvn` (this DVN's proxy on that source chain), `requiredConfirmations` (1-65,535) |
 | `feeLib` | **required in practice** — the block may be omitted, but the run then aborts at `feeLib missing` when the DVN is deployed. Receive-only means a fee lib with empty `dstConfigs`, not an absent block |
 | `feeLib.priceFeed` | LayerZero PriceFeed on this chain; onboard it per the runbook before pricing anything through it |
 | `feeLib.srcNativeDecimals` | this chain's native decimals, 1–36 |

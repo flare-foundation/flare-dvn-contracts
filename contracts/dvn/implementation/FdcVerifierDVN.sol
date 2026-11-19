@@ -17,9 +17,9 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
 /**
  * @title FdcVerifierDVN
  * @notice FDC-backed LayerZero V2 DVN, deployed once per chain and serving
- *         both roles: it proves source `PacketSent` logs against the local
- *         Relay, submits votes to `ReceiveUln302`, and implements send-side
- *         job quoting and assignment.
+ *         both roles: it quotes and assigns send-side jobs, logging each as
+ *         `JobAssigned`, and it proves a source instance's `JobAssigned` log
+ *         against the local Relay and submits the vote to `ReceiveUln302`.
  * @dev UUPS implementation behind an ERC-1967 proxy, which is the address
  *      OApps configure. Source config changes and upgrades use the
  *      owner-timelock path; source removal and the role-gated pause are
@@ -35,12 +35,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
     bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
-    bytes32 public constant PACKET_SENT_SIG = keccak256("PacketSent(bytes,bytes,address)");
-    uint256 public constant PACKET_MIN_LENGTH = 113;
+    bytes32 public constant JOB_ASSIGNED_SIG = keccak256("JobAssigned(bytes,bytes32)");
+    uint256 public constant PACKET_HEADER_LENGTH = 81;
 
-    // `PacketSent`'s ABI head is three words, so the first member always
-    // starts here. Any other value is a crafted envelope, not an encoding.
-    uint256 public constant PACKET_SENT_DATA_OFFSET = 0x60;
+    // `JobAssigned`'s ABI head is two words, so the header always starts
+    // here. Any other value is a crafted envelope, not an encoding.
+    uint256 public constant JOB_ASSIGNED_DATA_OFFSET = 0x40;
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
@@ -115,15 +115,14 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             InvalidProof()
         );
 
-        IEVMTransaction.Event calldata packetSent = _validatePacketSentLog(_proof.data);
+        IEVMTransaction.Event calldata jobAssigned = _validateJobAssignedLog(_proof.data);
 
-        bytes calldata packet = _packetFromEventData(packetSent.data);
-        bytes32 payloadHash = packet.payloadHash();
-        _validatePacketHeader(packet);
+        (bytes calldata header, bytes32 payloadHash) = _jobFromEventData(jobAssigned.data);
+        _validatePacketHeader(header);
 
         // Header fields are re-read at each use rather than hoisted: stack-too-deep.
-        SrcConfig memory config = srcConfigs[packet.srcEid()];
-        require(config.fdcSourceId != bytes32(0), SrcNotConfigured(packet.srcEid()));
+        SrcConfig memory config = srcConfigs[header.srcEid()];
+        require(config.fdcSourceId != bytes32(0), SrcNotConfigured(header.srcEid()));
         require(_proof.data.sourceId == config.fdcSourceId, WrongSourceId());
         // FDC proves at least the requested confirmation count. Treat the
         // config as a floor and forward the proven value, serving OApps that
@@ -133,13 +132,13 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             provenConfirmations >= config.requiredConfirmations,
             WrongConfirmations(provenConfirmations, config.requiredConfirmations)
         );
-        require(packetSent.emitterAddress == config.srcEndpointV2, WrongEmitter(packetSent.emitterAddress));
+        require(jobAssigned.emitterAddress == config.srcDvn, WrongEmitter(jobAssigned.emitterAddress));
 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
         // a new or stronger vote. A commit clears it when the config it
         // resolved includes this DVN, allowing legitimate re-verification
         // (e.g. nilify recovery). Redundant submissions revert atomically.
-        bytes32 headerHash = keccak256(packet.header());
+        bytes32 headerHash = keccak256(header);
         (bool submitted, uint64 storedConfirmations) = IReceiveUlnLookup(receiveUln302).hashLookup(
             headerHash,
             payloadHash,
@@ -148,12 +147,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         require(!submitted || provenConfirmations > storedConfirmations, AlreadyVerified(storedConfirmations));
 
         IReceiveUlnE2(receiveUln302).verify(
-            packet.header(),
+            header,
             payloadHash,
             uint64(provenConfirmations)
         );
 
-        _emitVerified(packet, _proof.data.votingRound, headerHash, payloadHash, provenConfirmations);
+        _emitVerified(header, _proof.data.votingRound, headerHash, payloadHash, provenConfirmations);
     }
 
     /// @inheritdoc IFdcVerifierDVN
@@ -170,7 +169,10 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         // returns, which the send library accrues; nothing is paid here, and
         // there is no native-recovery path, so reject any value.
         require(msg.value == 0, NonZeroValue());
-        return _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
+        _fee = _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
+        // The destination proves this log rather than PacketSent, which also
+        // carries the message and the options.
+        emit JobAssigned(_param.packetHeader, _param.payloadHash);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -188,7 +190,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             SrcConfig calldata config = _configs[i];
             require(srcEid != 0, InvalidEid());
             require(config.fdcSourceId != bytes32(0), InvalidSrcConfig());
-            require(config.srcEndpointV2 != address(0), ZeroAddress());
+            require(config.srcDvn != address(0), ZeroAddress());
             require(config.requiredConfirmations > 0, InvalidConfirmations());
             srcConfigs[srcEid] = config;
             // An upsert: false here just means already tracked.
@@ -414,7 +416,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
     // separate function to avoid stack-too-deep in coverage
     function _emitVerified(
-        bytes calldata _packet,
+        bytes calldata _header,
         uint64 _votingRound,
         bytes32 _headerHash,
         bytes32 _payloadHash,
@@ -425,11 +427,11 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         emit Verified(
             keccak256(abi.encode(_headerHash, _payloadHash)),
             _votingRound,
-            _packet.receiver(),
-            _packet.srcEid(),
-            _packet.dstEid(),
-            _packet.sender(),
-            _packet.nonce(),
+            _header.receiver(),
+            _header.srcEid(),
+            _header.dstEid(),
+            _header.sender(),
+            _header.nonce(),
             _payloadHash,
             uint64(_provenConfirmations)
         );
@@ -464,33 +466,34 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     }
 
     function _validatePacketHeader(
-        bytes calldata _packet
+        bytes calldata _header
     )
         internal view
     {
-        require(_packet.version() == PACKET_VERSION, WrongPacketVersion(_packet.version()));
-        require(_packet.dstEid() == localEid, WrongPacketDstEid(_packet.dstEid()));
+        require(_header.version() == PACKET_VERSION, WrongPacketVersion(_header.version()));
+        require(_header.dstEid() == localEid, WrongPacketDstEid(_header.dstEid()));
     }
 
-    // Slices the packet out of the log's ABI tuple, keeping it in calldata for
+    // Slices the header out of the log's ABI tuple, keeping it in calldata for
     // PacketV1Codec and verify(); abi.decode would copy to memory. The offset
     // is pinned because an in-bounds crafted one would select other bytes
     // rather than revert.
-    function _packetFromEventData(
+    function _jobFromEventData(
         bytes calldata _data
     )
         internal pure
-        returns (bytes calldata)
+        returns (bytes calldata _header, bytes32 _payloadHash)
     {
         uint256 offset = uint256(bytes32(_data[0:32]));
-        require(offset == PACKET_SENT_DATA_OFFSET, MalformedPacketSentData(offset));
+        require(offset == JOB_ASSIGNED_DATA_OFFSET, MalformedJobAssignedData(offset));
+        _payloadHash = bytes32(_data[32:64]);
         uint256 length = uint256(bytes32(_data[offset:offset + 32]));
-        require(length >= PACKET_MIN_LENGTH, PacketTooShort(length));
-        return _data[offset + 32:offset + 32 + length];
+        require(length == PACKET_HEADER_LENGTH, WrongPacketHeaderLength(length));
+        _header = _data[offset + 32:offset + 32 + length];
     }
 
     // Also returns the log, so the single-event bound is not asserted twice.
-    function _validatePacketSentLog(
+    function _validateJobAssignedLog(
         IEVMTransaction.Response calldata _response
     )
         internal pure
@@ -507,17 +510,17 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             _response.responseBody.events.length == 1,
             UnexpectedRequestedLogCount(_response.responseBody.events.length)
         );
-        IEVMTransaction.Event calldata packetSent = _response.responseBody.events[0];
-        require(packetSent.logIndex == _response.requestBody.logIndices[0], MissingRequestedLog());
-        require(!packetSent.removed, LogRemoved());
+        IEVMTransaction.Event calldata jobAssigned = _response.responseBody.events[0];
+        require(jobAssigned.logIndex == _response.requestBody.logIndices[0], MissingRequestedLog());
+        require(!jobAssigned.removed, LogRemoved());
         require(
-            // PacketSent has no indexed parameters, so a genuine emission
+            // JobAssigned has no indexed parameters, so a genuine emission
             // carries exactly its signature.
-            packetSent.topics.length == 1 &&
-            packetSent.topics[0] == PACKET_SENT_SIG,
-            PacketSentLogMissing()
+            jobAssigned.topics.length == 1 &&
+            jobAssigned.topics[0] == JOB_ASSIGNED_SIG,
+            JobAssignedLogMissing()
         );
-        return packetSent;
+        return jobAssigned;
     }
 
 }

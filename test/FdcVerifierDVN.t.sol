@@ -25,13 +25,13 @@ contract FdcVerifierDVNTest is Test {
     uint32 private constant LOCAL_EID = 202;
 
     // Configured source chain.
-    address private constant SRC_ENDPOINT = address(0xE7D0);
+    address private constant SRC_DVN = address(0xE7D0);
     bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
     uint32 private constant SRC_EID = 101;
     uint16 private constant REQ_CONFS = 2;
 
     // A second source chain for multi-pathway tests.
-    address private constant SRC_ENDPOINT_B = address(0xE7D1);
+    address private constant SRC_DVN_B = address(0xE7D1);
     bytes32 private constant FDC_SOURCE_ID_B = bytes32("testSRC2");
     uint32 private constant SRC_EID_B = 303;
     uint16 private constant REQ_CONFS_B = 5;
@@ -51,7 +51,7 @@ contract FdcVerifierDVNTest is Test {
     // Independent copies of production constants: fixtures must not read
     // them from the contract under test, or a mistyped production constant
     // would follow itself.
-    bytes32 private constant PACKET_SENT_SIG_T = keccak256("PacketSent(bytes,bytes,address)");
+    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32)");
     bytes32 private constant EVM_TX_TYPE_T = bytes32("EVMTransaction");
     uint256 private constant FDC_PROTOCOL_ID_T = 200;
 
@@ -195,7 +195,7 @@ contract FdcVerifierDVNTest is Test {
     function testSetSrcConfigsStoresAndEmits() public {
         IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
             fdcSourceId: FDC_SOURCE_ID_B,
-            srcEndpointV2: SRC_ENDPOINT_B,
+            srcDvn: SRC_DVN_B,
             requiredConfirmations: REQ_CONFS_B
         });
 
@@ -203,9 +203,9 @@ contract FdcVerifierDVNTest is Test {
         emit IFdcVerifierDVN.SrcConfigSet(SRC_EID_B, config);
         dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
 
-        (bytes32 fdcSourceId, address endpoint, uint16 confs) = dvn.srcConfigs(SRC_EID_B);
+        (bytes32 fdcSourceId, address srcDvn, uint16 confs) = dvn.srcConfigs(SRC_EID_B);
         assertEq(fdcSourceId, FDC_SOURCE_ID_B);
-        assertEq(endpoint, SRC_ENDPOINT_B);
+        assertEq(srcDvn, SRC_DVN_B);
         assertEq(confs, REQ_CONFS_B);
     }
 
@@ -244,9 +244,9 @@ contract FdcVerifierDVNTest is Test {
         dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
     }
 
-    function testSetSrcConfigsRevertZeroEndpoint() public {
+    function testSetSrcConfigsRevertZeroSrcDvn() public {
         IFdcVerifierDVN.SrcConfig memory config = _srcConfig();
-        config.srcEndpointV2 = address(0);
+        config.srcDvn = address(0);
         vm.expectRevert(IFdcVerifierDVN.ZeroAddress.selector);
         dvn.setSrcConfigs(_eids(SRC_EID_B), _srcConfigs(config));
     }
@@ -729,6 +729,19 @@ contract FdcVerifierDVNTest is Test {
         dvn.assignJob(_assignJobParam(), "opt");
     }
 
+    function testAssignJobLogsJobAssigned() public {
+        dvn.setFeeLib(address(new MockFeeLib()));
+        dvn.addMessageLibs(_one(SEND_LIB));
+        ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
+        param.packetHeader = _defaultHeader();
+        param.payloadHash = _defaultPayloadHash();
+
+        vm.expectEmit(address(dvn));
+        emit IFdcVerifierDVN.JobAssigned(_defaultHeader(), _defaultPayloadHash());
+        vm.prank(SEND_LIB);
+        dvn.assignJob(param, "");
+    }
+
     // ── Timelock ──────────────────────────────────────────────────────────────
 
     function testTimelockDurationInitiallyZero() public view {
@@ -780,7 +793,7 @@ contract FdcVerifierDVNTest is Test {
         dvn.setTimelockDuration(TIMELOCK);
         IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
             fdcSourceId: FDC_SOURCE_ID_B,
-            srcEndpointV2: SRC_ENDPOINT_B,
+            srcDvn: SRC_DVN_B,
             requiredConfirmations: REQ_CONFS_B
         });
         bytes memory encodedCall = abi.encodeCall(dvn.setSrcConfigs, (_eids(SRC_EID_B), _srcConfigs(config)));
@@ -956,7 +969,7 @@ contract FdcVerifierDVNTest is Test {
         // Queue a config for the EID and let it mature without executing it.
         IFdcVerifierDVN.SrcConfig memory config = IFdcVerifierDVN.SrcConfig({
             fdcSourceId: FDC_SOURCE_ID,
-            srcEndpointV2: SRC_ENDPOINT,
+            srcDvn: SRC_DVN,
             requiredConfirmations: REQ_CONFS
         });
         bytes memory encodedCall = abi.encodeCall(dvn.setSrcConfigs, (_eids(SRC_EID), _srcConfigs(config)));
@@ -1037,9 +1050,9 @@ contract FdcVerifierDVNTest is Test {
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
         assertEq(dvn.localEid(), LOCAL_EID, "localEid lost on upgrade");
-        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(SRC_EID);
+        (bytes32 fdcSourceId, address srcDvn, uint16 confirmations) = dvn.srcConfigs(SRC_EID);
         assertEq(fdcSourceId, FDC_SOURCE_ID, "source config lost on upgrade");
-        assertEq(srcEndpoint, SRC_ENDPOINT, "source endpoint lost on upgrade");
+        assertEq(srcDvn, SRC_DVN, "source DVN lost on upgrade");
         assertEq(confirmations, REQ_CONFS, "source confirmations lost on upgrade");
         assertTrue(dvn.isMessageLib(SEND_LIB), "message lib lost on upgrade");
         assertEq(dvn.getMessageLibs().length, 1, "message-lib set lost on upgrade");
@@ -1332,15 +1345,14 @@ contract FdcVerifierDVNTest is Test {
             _eids(SRC_EID_B),
             _srcConfigs(IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: FDC_SOURCE_ID_B,
-                srcEndpointV2: SRC_ENDPOINT_B,
+                srcDvn: SRC_DVN_B,
                 requiredConfirmations: REQ_CONFS_B
             })));
 
         bytes memory header = _header(1, NONCE, SRC_EID_B, SENDER, LOCAL_EID, RECEIVER);
-        IEVMTransaction.Proof memory proof = _proofFor(
-            _encodedPayload(header, GUID, _message()),
+        IEVMTransaction.Proof memory proof = _proofFor(header, _defaultPayloadHash(),
             FDC_SOURCE_ID_B,
-            SRC_ENDPOINT_B,
+            SRC_DVN_B,
             REQ_CONFS_B
         );
 
@@ -1463,10 +1475,9 @@ contract FdcVerifierDVNTest is Test {
     function testVerifyPacketAcceptsStrongerProof() public {
         // The config value is a floor; a proof requesting more confirmations
         // is stronger evidence, and the PROVEN value is what ULN records.
-        IEVMTransaction.Proof memory proof = _proofFor(
-            _encodedPayload(_defaultHeader(), GUID, _message()),
+        IEVMTransaction.Proof memory proof = _proofFor(_defaultHeader(), _defaultPayloadHash(),
             FDC_SOURCE_ID,
-            SRC_ENDPOINT,
+            SRC_DVN,
             REQ_CONFS + 10
         );
 
@@ -1491,10 +1502,9 @@ contract FdcVerifierDVNTest is Test {
     function testVerifyPacketUpgradesActiveVote() public {
         // A stronger proof may replace an active weaker vote...
         dvn.verifyPacket(_validProof());
-        IEVMTransaction.Proof memory stronger = _proofFor(
-            _encodedPayload(_defaultHeader(), GUID, _message()),
+        IEVMTransaction.Proof memory stronger = _proofFor(_defaultHeader(), _defaultPayloadHash(),
             FDC_SOURCE_ID,
-            SRC_ENDPOINT,
+            SRC_DVN,
             REQ_CONFS + 3
         );
         // The strengthening re-verification emits the proven count too, so
@@ -1534,7 +1544,7 @@ contract FdcVerifierDVNTest is Test {
             _eids(SRC_EID),
             _srcConfigs(IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: FDC_SOURCE_ID,
-                srcEndpointV2: SRC_ENDPOINT,
+                srcDvn: SRC_DVN,
                 requiredConfirmations: REQ_CONFS + 3
             })));
 
@@ -1555,10 +1565,9 @@ contract FdcVerifierDVNTest is Test {
         );
         dvn.verifyPacket(weak);
 
-        IEVMTransaction.Proof memory strong = _proofFor(
-            _encodedPayload(_defaultHeader(), GUID, _message()),
+        IEVMTransaction.Proof memory strong = _proofFor(_defaultHeader(), _defaultPayloadHash(),
             FDC_SOURCE_ID,
-            SRC_ENDPOINT,
+            SRC_DVN,
             REQ_CONFS + 3
         );
         dvn.verifyPacket(strong);
@@ -1616,65 +1625,15 @@ contract FdcVerifierDVNTest is Test {
         );
     }
 
-    function testVerifyPacketEmptyMessage() public {
-        // Minimum legal packet: header (81) + guid (32) with an empty message.
-        bytes memory payload = _encodedPayload(_defaultHeader(), GUID, bytes(""));
-        bytes32 payloadHash = _payloadHashOf(GUID, bytes(""));
-
-        dvn.verifyPacket(_proofWithPayload(payload));
-
-        assertTrue(_hasVote(_defaultHeader(), payloadHash));
-        assertEq(uln.lastPayloadHash(), payloadHash);
-    }
-
-    function testVerifyPacketMessageLengthBoundaries() public {
-        // Word-boundary message lengths around the in-place tail hash: the
-        // hashed region must match keccak256(guid || message) exactly at each.
-        uint256[4] memory lengths = [uint256(1), 31, 32, 33];
-        for (uint256 i = 0; i < lengths.length; i++) {
-            bytes memory message = new bytes(lengths[i]);
-            for (uint256 j = 0; j < message.length; j++) {
-                message[j] = bytes1(uint8(0xA0 + j));
-            }
-            // Distinct nonce per iteration => distinct packet/vote slot.
-            bytes memory header = _header(1, NONCE + uint64(i) + 1, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
-            bytes32 payloadHash = _payloadHashOf(GUID, message);
-
-            dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, message)));
-
-            assertEq(uln.lastPayloadHash(), payloadHash, "payload hash mismatch at boundary");
-            assertEq(uln.lastHeader(), header, "header mismatch at boundary");
-        }
-    }
-
-    function testVerifyPacketLargeMessage() public {
-        // A representative large packet: the in-place hash must stay exact
-        // with no dependence on the tail's size or content pattern.
-        bytes memory message = new bytes(16_384);
-        for (uint256 i = 0; i < message.length; i++) {
-            message[i] = bytes1(uint8(i % 251));
-        }
-        bytes32 payloadHash = _payloadHashOf(GUID, message);
-
-        dvn.verifyPacket(_proofWithPayload(_encodedPayload(_defaultHeader(), GUID, message)));
-
-        assertEq(uln.lastPayloadHash(), payloadHash);
-        assertTrue(_hasVote(_defaultHeader(), payloadHash));
-    }
-
-    function testFuzzVerifyPacketArbitraryTail(
-        bytes32 _guid,
-        bytes calldata _message
+    function testFuzzVerifyPacketForwardsTheLoggedPayloadHash(
+        bytes32 _payloadHash
     )
         public
     {
-        // Independent oracle: keccak256(guid || message) computed here, not
-        // via the contract's split.
-        bytes32 payloadHash = _payloadHashOf(_guid, _message);
+        // The DVN never sees the message, so it forwards the hash as logged.
+        dvn.verifyPacket(_proofFor(_defaultHeader(), _payloadHash, FDC_SOURCE_ID, SRC_DVN, REQ_CONFS));
 
-        dvn.verifyPacket(_proofWithPayload(_encodedPayload(_defaultHeader(), _guid, _message)));
-
-        assertEq(uln.lastPayloadHash(), payloadHash, "tail hash diverged from oracle");
+        assertEq(uln.lastPayloadHash(), _payloadHash, "payload hash not forwarded as logged");
         assertEq(uln.lastHeader(), _defaultHeader(), "header bytes corrupted");
     }
 
@@ -1683,7 +1642,7 @@ contract FdcVerifierDVNTest is Test {
 
         // A second packet differing only by nonce yields a distinct key.
         bytes memory header = _header(1, NONCE + 1, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
-        dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
+        dvn.verifyPacket(_proofWithHeader(header));
 
         assertEq(uln.callCount(), 2, "second packet not verified");
         assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
@@ -1828,29 +1787,42 @@ contract FdcVerifierDVNTest is Test {
     function testVerifyPacketRevertNoTopics() public {
         IEVMTransaction.Proof memory proof = _validProof();
         proof.data.responseBody.events[0].topics = new bytes32[](0);
-        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
+        vm.expectRevert(IFdcVerifierDVN.JobAssignedLogMissing.selector);
         dvn.verifyPacket(proof);
     }
 
-    function testVerifyPacketRevertPacketSentLogMissing() public {
+    function testVerifyPacketRevertJobAssignedLogMissing() public {
         IEVMTransaction.Proof memory proof = _validProof();
         bytes32[] memory topics = new bytes32[](1);
-        topics[0] = bytes32("not-packet-sent");
+        topics[0] = bytes32("not-job-assigned");
         proof.data.responseBody.events[0].topics = topics;
-        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
+        vm.expectRevert(IFdcVerifierDVN.JobAssignedLogMissing.selector);
         dvn.verifyPacket(proof);
     }
 
     function testVerifyPacketRevertExtraTopics() public {
-        // PacketSent declares no indexed parameters, so a genuine emission
+        // JobAssigned declares no indexed parameters, so a genuine emission
         // carries exactly one topic; the right signature followed by extra
         // topics is not that event's shape.
         IEVMTransaction.Proof memory proof = _validProof();
         bytes32[] memory topics = new bytes32[](2);
-        topics[0] = PACKET_SENT_SIG_T;
+        topics[0] = JOB_ASSIGNED_SIG_T;
         topics[1] = bytes32("extra");
         proof.data.responseBody.events[0].topics = topics;
-        vm.expectRevert(IFdcVerifierDVN.PacketSentLogMissing.selector);
+        vm.expectRevert(IFdcVerifierDVN.JobAssignedLogMissing.selector);
+        dvn.verifyPacket(proof);
+    }
+
+    function testVerifyPacketRevertPacketSentLog() public {
+        // The endpoint's own log, which also carries the message and the
+        // options, is not the one this DVN proves.
+        IEVMTransaction.Proof memory proof = _validProof();
+        bytes32[] memory topics = new bytes32[](1);
+        topics[0] = keccak256("PacketSent(bytes,bytes,address)");
+        proof.data.responseBody.events[0].topics = topics;
+        proof.data.responseBody.events[0].data =
+            abi.encode(abi.encodePacked(_defaultHeader(), GUID, _message()), bytes(""), SEND_LIB);
+        vm.expectRevert(IFdcVerifierDVN.JobAssignedLogMissing.selector);
         dvn.verifyPacket(proof);
     }
 
@@ -1868,53 +1840,48 @@ contract FdcVerifierDVNTest is Test {
 
     // ── verifyPacket: packet-header reverts ───────────────────────────────────
 
-    function testVerifyPacketRevertPacketTooShort() public {
-        // A 100-byte payload cannot hold header (81) + guid (32).
-        IEVMTransaction.Proof memory proof = _proofWithPayload(new bytes(100));
+    function testVerifyPacketRevertHeaderOneByteShort() public {
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].data = _jobData(new bytes(80), _defaultPayloadHash());
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.PacketTooShort.selector, 100)
+            abi.encodeWithSelector(IFdcVerifierDVN.WrongPacketHeaderLength.selector, 80)
         );
         dvn.verifyPacket(proof);
     }
 
-    function testVerifyPacketRevertOneByteBelowMinLength() public {
-        // Pins PACKET_MIN_LENGTH at the boundary. One byte short, the payload
-        // holds header (81) + a truncated 31-byte GUID and no message; if the
-        // floor slipped to 112 the DVN would hash those 31 bytes and cast a
-        // real ULN vote on a payloadHash no genuine packet can produce.
-        IEVMTransaction.Proof memory proof = _proofWithPayload(new bytes(112));
+    function testVerifyPacketRevertHeaderOneByteLong() public {
+        // An extra byte leaves every field where the codec reads it, so only
+        // the exact length rejects it; the ULN would key the vote by its hash.
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].data =
+            _jobData(abi.encodePacked(_defaultHeader(), bytes1(0)), _defaultPayloadHash());
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.PacketTooShort.selector, 112)
+            abi.encodeWithSelector(IFdcVerifierDVN.WrongPacketHeaderLength.selector, 82)
         );
         dvn.verifyPacket(proof);
     }
 
     function testVerifyPacketRevertCraftedEnvelopeOffset() public {
-        // A hand-built PacketSent envelope whose head word points past the
-        // canonical three words. Bounds checks accept it - the slice is in
-        // range - so without the offset pin the DVN would hash and vote on a
-        // byte range the encoder never produced. Pins the offset, not the
-        // bounds.
-        IEVMTransaction.Proof memory proof = _proofWithPayload(
-            _encodedPayload(_defaultHeader(), GUID, _message())
-        );
+        // A hand-built JobAssigned envelope whose head word points past the
+        // canonical two words. Bounds checks accept it - the slice is in
+        // range - so without the offset pin the DVN would vote on a byte
+        // range the encoder never produced. Pins the offset, not the bounds.
+        IEVMTransaction.Proof memory proof = _validProof();
         bytes memory good = proof.data.responseBody.events[0].data;
         // Shift the first member's offset one word forward and pad so the
-        // relocated length/payload still land inside the buffer.
-        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x80)), good);
+        // relocated length/header still land inside the buffer.
+        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x60)), good);
         proof.data.responseBody.events[0].data = crafted;
 
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.MalformedPacketSentData.selector, 0x80)
+            abi.encodeWithSelector(IFdcVerifierDVN.MalformedJobAssignedData.selector, 0x60)
         );
         dvn.verifyPacket(proof);
     }
 
     function testVerifyPacketRevertWrongPacketVersion() public {
         bytes memory header = _header(2, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
-        IEVMTransaction.Proof memory proof = _proofWithPayload(
-            _encodedPayload(header, GUID, _message())
-        );
+        IEVMTransaction.Proof memory proof = _proofWithHeader(header);
         vm.expectRevert(
             abi.encodeWithSelector(IFdcVerifierDVN.WrongPacketVersion.selector, 2)
         );
@@ -1923,9 +1890,7 @@ contract FdcVerifierDVNTest is Test {
 
     function testVerifyPacketRevertUnknownSource() public {
         bytes memory header = _header(1, NONCE, SRC_EID + 1, SENDER, LOCAL_EID, RECEIVER);
-        IEVMTransaction.Proof memory proof = _proofWithPayload(
-            _encodedPayload(header, GUID, _message())
-        );
+        IEVMTransaction.Proof memory proof = _proofWithHeader(header);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IFdcVerifierDVN.SrcNotConfigured.selector,
@@ -1947,9 +1912,7 @@ contract FdcVerifierDVNTest is Test {
 
     function testVerifyPacketRevertWrongPacketDstEid() public {
         bytes memory header = _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID + 1, RECEIVER);
-        IEVMTransaction.Proof memory proof = _proofWithPayload(
-            _encodedPayload(header, GUID, _message())
-        );
+        IEVMTransaction.Proof memory proof = _proofWithHeader(header);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IFdcVerifierDVN.WrongPacketDstEid.selector,
@@ -1978,7 +1941,7 @@ contract FdcVerifierDVNTest is Test {
         public
     {
         bytes memory header = _header(1, _nonce, SRC_EID, _sender, LOCAL_EID, _receiver);
-        bytes32 payloadHash = _payloadHashOf(GUID, _message());
+        bytes32 payloadHash = _defaultPayloadHash();
         bytes32 key = _keyOf(header, payloadHash);
 
         vm.expectEmit(true, true, true, true);
@@ -1994,7 +1957,7 @@ contract FdcVerifierDVNTest is Test {
             uint64(REQ_CONFS)
         );
 
-        dvn.verifyPacket(_proofWithPayload(_encodedPayload(header, GUID, _message())));
+        dvn.verifyPacket(_proofWithHeader(header));
 
         assertTrue(_hasVote(header, payloadHash));
         assertEq(uln.lastPayloadHash(), payloadHash);
@@ -2003,7 +1966,7 @@ contract FdcVerifierDVNTest is Test {
     // ── Review round: boundary, permissionless, reentrancy, roles ────────────
 
     function testProductionConstantsMatchIndependentCopies() public view {
-        assertEq(dvn.PACKET_SENT_SIG(), PACKET_SENT_SIG_T, "PacketSent signature drifted");
+        assertEq(dvn.JOB_ASSIGNED_SIG(), JOB_ASSIGNED_SIG_T, "JobAssigned signature drifted");
         assertEq(dvn.EVM_TRANSACTION_ATTESTATION_TYPE(), EVM_TX_TYPE_T, "attestation type drifted");
         assertEq(dvn.FDC_PROTOCOL_ID(), FDC_PROTOCOL_ID_T, "FDC protocol id drifted");
     }
@@ -2026,7 +1989,7 @@ contract FdcVerifierDVNTest is Test {
         // STRONG one: the inner vote lands first, the outer strengthens it.
         IEVMTransaction.Proof memory weak = _validProof();
         IEVMTransaction.Proof memory strong =
-            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS + 3);
+            _proofFor(_defaultHeader(), _defaultPayloadHash(), FDC_SOURCE_ID, SRC_DVN, REQ_CONFS + 3);
 
         relay.setReenter(address(dvn), abi.encodeCall(dvn.verifyPacket, (weak)));
         dvn.verifyPacket(strong);
@@ -2043,7 +2006,7 @@ contract FdcVerifierDVNTest is Test {
         // included — rolls back atomically.
         IEVMTransaction.Proof memory weak = _validProof();
         IEVMTransaction.Proof memory strong =
-            _proofFor(_encodedPayload(_defaultHeader(), GUID, _message()), FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS + 3);
+            _proofFor(_defaultHeader(), _defaultPayloadHash(), FDC_SOURCE_ID, SRC_DVN, REQ_CONFS + 3);
 
         relay.setReenter(address(dvn), abi.encodeCall(dvn.verifyPacket, (strong)));
         vm.expectRevert(
@@ -2275,39 +2238,29 @@ contract FdcVerifierDVNTest is Test {
         );
     }
 
-    function testVerifyPacketIgnoresSendLibraryField() public {
-        // Standing trust assumption (see AGENTS.md): the PacketSent
-        // sendLibrary field is not validated — only the emitter is.
-        IEVMTransaction.Proof memory proof = _validProof();
-        proof.data.responseBody.events[0].data =
-            abi.encode(_encodedPayload(_defaultHeader(), GUID, _message()), bytes(""), address(0xBAD));
-
-        dvn.verifyPacket(proof);
-        assertTrue(_hasVote(_defaultHeader(), _defaultPayloadHash()));
-    }
-
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// @dev A fully valid proof for the default packet from the default source.
     function _validProof() internal view returns (IEVMTransaction.Proof memory) {
-        return _proofWithPayload(_encodedPayload(_defaultHeader(), GUID, _message()));
+        return _proofWithHeader(_defaultHeader());
     }
 
-    /// @dev Wraps an encoded payload in an otherwise-valid proof from the
-    ///      default source.
-    function _proofWithPayload(
-        bytes memory _payload
+    /// @dev Wraps a header and the default payload hash in an otherwise-valid
+    ///      proof from the default source.
+    function _proofWithHeader(
+        bytes memory _header
     )
         internal view
         returns (IEVMTransaction.Proof memory)
     {
-        return _proofFor(_payload, FDC_SOURCE_ID, SRC_ENDPOINT, REQ_CONFS);
+        return _proofFor(_header, _defaultPayloadHash(), FDC_SOURCE_ID, SRC_DVN, REQ_CONFS);
     }
 
-    /// @dev Builds a valid proof for an arbitrary source: one PacketSent event
-    ///      emitted by the given endpoint, matching logIndex.
+    /// @dev Builds a valid proof for an arbitrary source: one JobAssigned event
+    ///      logged by the given source DVN, matching logIndex.
     function _proofFor(
-        bytes memory _payload,
+        bytes memory _header,
+        bytes32 _payloadHash,
         bytes32 _fdcSourceId,
         address _emitter,
         uint16 _confirmations
@@ -2317,12 +2270,12 @@ contract FdcVerifierDVNTest is Test {
     {
         IEVMTransaction.Event[] memory events = new IEVMTransaction.Event[](1);
         bytes32[] memory topics = new bytes32[](1);
-        topics[0] = PACKET_SENT_SIG_T;
+        topics[0] = JOB_ASSIGNED_SIG_T;
         events[0] = IEVMTransaction.Event({
             logIndex: LOG_INDEX,
             emitterAddress: _emitter,
             topics: topics,
-            data: abi.encode(_payload, bytes(""), SEND_LIB),
+            data: _jobData(_header, _payloadHash),
             removed: false
         });
 
@@ -2365,7 +2318,7 @@ contract FdcVerifierDVNTest is Test {
         return
             IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: FDC_SOURCE_ID,
-                srcEndpointV2: SRC_ENDPOINT,
+                srcDvn: SRC_DVN,
                 requiredConfirmations: REQ_CONFS
             });
     }
@@ -2425,15 +2378,15 @@ contract FdcVerifierDVNTest is Test {
         return _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
     }
 
-    function _encodedPayload(
+    /// @dev What assignJob logs for a job.
+    function _jobData(
         bytes memory _packetHeader,
-        bytes32 _guid,
-        bytes memory _msg
+        bytes32 _payloadHash
     )
         internal pure
         returns (bytes memory)
     {
-        return abi.encodePacked(_packetHeader, _guid, _msg);
+        return abi.encode(_packetHeader, _payloadHash);
     }
 
     function _payloadHashOf(
