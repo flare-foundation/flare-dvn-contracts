@@ -34,8 +34,8 @@ contract WireMyOFT is MyOFTScript {
     uint32 internal constant EXECUTOR_CONFIG_TYPE = 1;
     uint32 internal constant ULN_CONFIG_TYPE = 2;
 
-    /// The DVN's packet ceiling less the 113-byte header and guid. A larger
-    /// send takes a nonce the DVN never verifies, blocking the route behind it.
+    /// 4,096 bytes less the 113-byte header and guid. The DVN doesn't need
+    /// it: its proof carries neither the message nor the options.
     uint32 internal constant MAX_MESSAGE_SIZE = 4096 - 113;
 
     /// What the OApp asks of the DVN. The DVN enforces its own floor from its

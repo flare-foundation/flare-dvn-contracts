@@ -70,11 +70,9 @@ environment of every call. `pnpm test:tooling` runs them, as CI does.
 
 `pnpm wire_myoft <network> <remote-network>` points one chain's token at
 another's. Besides the peer, the libraries and the ULN config, it caps the
-token's message size at the DVN's packet ceiling less the 113 bytes of header
-and guid, as [the integration guide](./specs/Integration.md) asks of any OApp.
-A larger send then reverts at the source. Without the cap it would take a
-nonce the DVN never verifies, and every later packet on that route would wait
-behind it until the delegate skipped it.
+token's message size at 3,983 bytes, so a larger send reverts at the source.
+The DVN doesn't need the cap: its proof carries neither the message nor the
+options.
 
 ## What one run does
 
@@ -102,8 +100,8 @@ parse time rather than defaulting.
 | Key | Meaning |
 |---|---|
 | `relay` | the `Relay` this chain's DVN verifies against — canonical in home mode, a mirror otherwise |
-| `receiveUln302` | LayerZero receive library this DVN votes through |
-| `endpointV2` | this chain's LayerZero `EndpointV2`, fixed in the DVN implementation's code. Take it from LayerZero's published deployments: the run checks it has code, reports `localEid` and has `receiveUln302` registered, which proves consistency, not provenance |
+| `receiveUln302` | LayerZero receive library this DVN votes through; the run and the verifier require it to report itself a receive library, which a registered send library does not |
+| `endpointV2` | this chain's LayerZero `EndpointV2`, fixed in the DVN implementation's code. Take it from LayerZero's published deployments: the run requires it to equal the script's own per-chain pin (local is unpinned), and to have code, report `localEid`, have `receiveUln302` registered and answer `getSendContext` |
 | `localEid` | this chain's LayerZero endpoint id |
 | `owner` | governance; zero requires `keepDeployerAsOwner` |
 | `timelockDurationSeconds` | 0 disables the delay (warns); capped at 7 days |
@@ -300,7 +298,8 @@ because their correctness *is* being identical everywhere and a per-chain
 file is the one place that cannot enforce it. Redeploying onto a chain that
 already carries a stack therefore means bumping the version in code,
 deliberately — and that chain's address then stops matching the others, so
-record it as an exception in `deployment/deploys/`.
+record it as an exception in `deployment/deploys/`, and relax the `srcDvn`
+checks below for the sources that name it.
 
 **The address does not commit to the code**, unlike CREATE2. "The DVN is at
 0xABC everywhere" still has to be checked per chain, by code hash.
@@ -309,7 +308,9 @@ An **unsupported** chain id never gets that far: `_network()` rejects it
 before mesh selection, so onboarding a chain means updating `_network()`
 and `_isMainnetChain()` together. Adding it to only the former makes it a
 testnet-mesh chain, where its signer and pin satisfy neither constant and
-the run aborts — wrong, but loudly.
+the run aborts — wrong, but loudly. Its `EndpointV2` needs a pin too, in
+`_requirePinnedEndpoint` and in `verify-deployment.ts`'s `ENDPOINT_V2_PINS`;
+both refuse a chain without one.
 
 Each mesh has two constants in `DeployDvnStack.s.sol` — its account
 (`MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER`) and its pin
@@ -378,7 +379,8 @@ proxy's constructor arguments from the factory call and from the factory's
 Before anything is recorded, `verify-deployment.ts` reads the chain back
 and checks what actually landed:
 
-- the chain id behind the RPC;
+- the chain id behind the RPC, and `endpointV2` against the script's
+  per-chain pin;
 - **runtime code hashes** against pins, for the keyless CREATE2 deployer
   and the CREATE3 factory — the two fixed-address links;
 - for the application proxies and implementations, that code is
@@ -390,10 +392,22 @@ and checks what actually landed:
   sides, since a raw codehash can never match, and
   solc's metadata stripped, since a remapping moves it without changing a
   byte that runs (see `deployment/reference-builds.md`);
-- where the implementation holds one, the DVN's `endpoint` read through
-  the proxy and that Endpoint's eid;
+- that the DVN implementation holds an `endpoint`: the configs name each
+  source's DVN, which a build without one would take for its Endpoint. A
+  chain still running such a build fails here, and its sources' emitters
+  are not compared; verify it from the last revision before `srcEndpointV2`
+  became `srcDvn`, whose verifier and configs still describe that build;
+- the DVN's `endpoint` read through the proxy, that Endpoint's eid, and
+  that its `getSendContext` answers;
+- that `receiveUln302` is a receive library;
+- that each source's `srcDvn` is this chain's own DVN proxy, except on
+  `local`: a mesh shares one address, so any other names another stack's
+  logs, staging's for instance. The deploy script requires the same
+  wherever the mesh pin is active;
 - owner and timelock state, the DVN's wiring and message libraries, and
-  the complete enumerable source and destination configuration.
+  the complete enumerable source and destination configuration. With
+  `VERIFY_SENDS_CLOSED=1`, the message libraries must be none, as during a
+  migration that closes sends.
 
 A mismatch exits nonzero and the recorder never runs: the broadcast is
 final either way, so the gate protects only the curated record.
@@ -434,6 +448,7 @@ because the recorded initcode is another build's.
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
 VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
+VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>       # mid-migration, no library allowlisted
 ```
 
 **Prerequisite:** the verifier discovers the four deployed addresses by

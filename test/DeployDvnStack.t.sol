@@ -12,6 +12,7 @@ import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
 import {ICreate3Factory} from "../deployment/interface/ICreate3Factory.sol";
+import {MessageLibType} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/IMessageLib.sol";
 
 /// @dev A home Relay exposing only its role: the pre-flight must need
 ///      nothing else from it.
@@ -33,10 +34,11 @@ contract LegacyRelay {
     }
 }
 
-/// @dev Answers the two reads the deploy pre-flight makes of an EndpointV2.
+/// @dev Answers the reads the deploy pre-flight makes of an EndpointV2.
 contract StandInEndpoint {
     uint32 public eid;
     bool private registered = true;
+    bool private answersSendContext = true;
 
     constructor(
         uint32 _eid
@@ -60,8 +62,34 @@ contract StandInEndpoint {
         registered = _registered;
     }
 
+    function setAnswersSendContext(
+        bool _answers
+    )
+        external
+    {
+        answersSendContext = _answers;
+    }
+
     function isRegisteredLibrary(address) external view returns (bool) {
         return registered;
+    }
+
+    function getSendContext() external view returns (uint32, address) {
+        require(answersSendContext);
+        return (0, address(0));
+    }
+}
+
+/// @dev A registered message library of either kind, as `receiveUln302`.
+contract StandInMessageLib {
+    MessageLibType public messageLibType = MessageLibType.Receive;
+
+    function setMessageLibType(
+        MessageLibType _type
+    )
+        external
+    {
+        messageLibType = _type;
     }
 }
 
@@ -91,6 +119,10 @@ contract DeployHarness is DeployDvnStack {
 
     function splitNetworkName(string calldata _name) external pure returns (string memory, bool) {
         return _splitNetworkName(_name);
+    }
+
+    function requirePinnedEndpoint(string calldata _config) external view {
+        _requirePinnedEndpoint(_config);
     }
 
     function srcConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
@@ -306,6 +338,7 @@ contract DeployDvnStackTest is Test {
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
     address private constant ENDPOINT_V2 = address(0xE7D2);
+    address private constant RECEIVE_ULN_302 = address(0x0123);
     string private constant DST_ONE =
         "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]";
 
@@ -313,7 +346,7 @@ contract DeployDvnStackTest is Test {
         return string.concat(
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"receiveUln302\":\"", vm.toString(RECEIVE_ULN_302), "\",",
             "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
@@ -323,7 +356,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -347,7 +380,7 @@ contract DeployDvnStackTest is Test {
         return string.concat(
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"receiveUln302\":\"", vm.toString(RECEIVE_ULN_302), "\",",
             "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
@@ -355,7 +388,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -403,6 +436,7 @@ contract DeployDvnStackTest is Test {
         // both 40294 - so its Relay must be the one that signs the roots.
         relay.setSigningPolicySetter(address(0x5165));
         deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", RECEIVE_ULN_302);
     }
 
     // A harness at the mesh's canonical account: the deployer is what calls
@@ -432,9 +466,9 @@ contract DeployDvnStackTest is Test {
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
         assertTrue(dvn.isMessageLib(SEND_LIB), "send lib not allowlisted");
-        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(40161);
+        (bytes32 fdcSourceId, address srcDvn, uint16 confirmations) = dvn.srcConfigs(40161);
         assertEq(fdcSourceId, bytes32("testETH"), "source id");
-        assertEq(srcEndpoint, address(0xE1D), "source endpoint");
+        assertEq(srcDvn, TESTNET_EXPECTED_DVN_PROXY, "source DVN");
         assertEq(confirmations, 2, "source confirmations");
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
@@ -673,6 +707,7 @@ contract DeployDvnStackTest is Test {
         vm.warp(1_000_000);
         HomeRoleOnlyRelay relay = new HomeRoleOnlyRelay();
         deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", RECEIVE_ULN_302);
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
@@ -1070,7 +1105,7 @@ contract DeployDvnStackTest is Test {
         string memory srcConfig = string.concat(
             "{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcDvn\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}"
         );
         string memory json = vm.replace(
@@ -1379,6 +1414,7 @@ contract DeployDvnStackTest is Test {
             abi.encode(uint32(30295)),
             0x1a44076050125825900e736c501f859c50fE728c
         );
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", 0x2367325334447C5E1E0f1b3a6fB947b262F58312);
         vm.chainId(14);
 
         deployCodeTo("DeployDvnStack.t.sol:RunCaller", MAINNET_CANONICAL_DEPLOYER);
@@ -1410,6 +1446,63 @@ contract DeployDvnStackTest is Test {
         StandInEndpoint(ENDPOINT_V2).setRegistered(false);
         vm.expectRevert(bytes("receiveUln302 is not registered on endpointV2"));
         harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testARegisteredSendLibraryAsReceiveUln302Reverts() public {
+        // Registered, so only the library-type check can refuse it.
+        MockRelay relay = _relayForStack();
+        StandInMessageLib(RECEIVE_ULN_302).setMessageLibType(MessageLibType.Send);
+        vm.expectRevert(bytes("receiveUln302 is not a receive library"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointWithoutSendContextReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setAnswersSendContext(false);
+        vm.expectRevert(bytes("endpointV2 does not answer getSendContext"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAnEndpointOffThePinReverts() public {
+        vm.chainId(114);
+        vm.expectRevert(bytes("endpointV2 is not this chain's pinned EndpointV2"));
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testAChainWithoutAPinReverts() public {
+        vm.chainId(8453);
+        vm.expectRevert(bytes("no EndpointV2 pinned for this chain"));
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testLocalHasNoEndpointPin() public view {
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testEveryTrackedConfigNamesThePinnedEndpoint() public {
+        string[5] memory networks = ["coston2", "sepolia", "arbitrum-sepolia", "flare-staging", "ethereum-staging"];
+        uint256[5] memory chainIds = [uint256(114), 11155111, 421614, 14, 1];
+        for (uint256 i = 0; i < networks.length; i++) {
+            vm.chainId(chainIds[i]);
+            harness.requirePinnedEndpoint(
+                vm.readFile(string.concat("deployment/chain-config/", networks[i], ".json"))
+            );
+        }
+    }
+
+    function testASourceOffTheMeshAbortsAPinnedRun() public {
+        // Another stack's address, staging's say: same chain and FDC source,
+        // so only the mesh check tells the two apart.
+        MockRelay relay = _relayForStack();
+        DeployHarness canonical = _canonicalHarness();
+        vm.chainId(114);
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            vm.toString(TESTNET_EXPECTED_DVN_PROXY),
+            vm.toString(address(0x6C15C9444fAcBEC835A55131bC68373d88a37e61))
+        );
+        vm.expectRevert(bytes("srcDvn is not this mesh's DVN"));
+        canonical.runWith(json, address(canonical));
     }
 
     function testTheImplementationHoldsTheConfiguredEndpoint() public {

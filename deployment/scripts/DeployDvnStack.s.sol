@@ -7,6 +7,7 @@ import {Create3} from "@openzeppelin/contracts/utils/Create3.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
 import {ILayerZeroEndpointV2} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
+import {IMessageLib, MessageLibType} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/IMessageLib.sol";
 import {FdcVerifierDVN} from "../../contracts/dvn/implementation/FdcVerifierDVN.sol";
 import {FdcVerifierDVNProxy} from "../../contracts/dvn/implementation/FdcVerifierDVNProxy.sol";
 import {FdcDVNFeeLib} from "../../contracts/dvn/implementation/FdcDVNFeeLib.sol";
@@ -163,6 +164,7 @@ contract DeployDvnStack is Script {
         string memory config = vm.readFile(
             string.concat("deployment/chain-config/", _expectedNetwork, ".json")
         );
+        _requirePinnedEndpoint(config);
 
         // Explicit, so the broadcast signer is provably the checked account
         // rather than aligning with it by default.
@@ -376,9 +378,8 @@ contract DeployDvnStack is Script {
     }
 
     // The implementation holds the endpoint in its code, so a wrong one costs
-    // an upgrade. Nothing on chain names a chain's canonical EndpointV2, but
-    // the real one reports this chain's eid and has the configured receive
-    // library registered.
+    // an upgrade. run() pins the address per chain; these catch a wrong
+    // contract on any chain, local included.
     function _checkEndpoint(
         address _endpoint,
         uint32 _localEid,
@@ -391,6 +392,41 @@ contract DeployDvnStack is Script {
         require(
             ILayerZeroEndpointV2(_endpoint).isRegisteredLibrary(_receiveUln302),
             "receiveUln302 is not registered on endpointV2"
+        );
+        // A registered send library passes that check too, and no vote could
+        // ever be cast through it.
+        require(
+            IMessageLib(_receiveUln302).messageLibType() == MessageLibType.Receive,
+            "receiveUln302 is not a receive library"
+        );
+        // assignJob reads it on every send.
+        try ILayerZeroEndpointV2(_endpoint).getSendContext() returns (uint32, address) {}
+        catch {
+            revert("endpointV2 does not answer getSendContext");
+        }
+    }
+
+    // Each chain's EndpointV2, kept apart from the chain configs: nothing on
+    // chain names the real one, and the candidate answers the other checks
+    // itself. Local is unpinned.
+    function _requirePinnedEndpoint(
+        string memory _config
+    )
+        internal view
+    {
+        uint256 chainId = block.chainid;
+        address pinned;
+        if (chainId == 114 || chainId == 11155111 || chainId == 421614) {
+            pinned = 0x6EDCE65403992e310A62460808c4b910D972f10f;
+        } else if (chainId == 14 || chainId == 1) {
+            pinned = 0x1a44076050125825900e736c501f859c50fE728c;
+        } else if (chainId == 31337) {
+            return;
+        }
+        require(pinned != address(0), "no EndpointV2 pinned for this chain");
+        require(
+            vm.parseJsonAddress(_config, ".endpointV2") == pinned,
+            "endpointV2 is not this chain's pinned EndpointV2"
         );
     }
 
@@ -413,6 +449,9 @@ contract DeployDvnStack is Script {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;
         }
+        // srcDvn decides whose logs this DVN votes on, and a mesh shares one
+        // address, so where the pin is active every source must name it.
+        address meshDvn = _effectiveDvnPin(_configuredDvnPin());
         uint32[] memory srcEids = new uint32[](srcConfigCount);
         IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](srcConfigCount);
         for (uint256 i = 0; i < srcConfigCount; i++) {
@@ -425,6 +464,7 @@ contract DeployDvnStack is Script {
                 srcDvn: vm.parseJsonAddress(_config, string.concat(path, ".srcDvn")),
                 requiredConfirmations: requiredConfirmations
             });
+            require(meshDvn == address(0) || srcConfigs[i].srcDvn == meshDvn, "srcDvn is not this mesh's DVN");
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
             // setSrcConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.

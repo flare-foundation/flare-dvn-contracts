@@ -21,6 +21,14 @@ const KEYLESS_CREATE2_DEPLOYER_CODE_HASH = "0x2fa86add0aed31f33a762c9d88e807c475
 const CREATE3_FACTORY = "0x51a24B38b2a5793F65258Fd37EE92706FadeFE96" as const;
 const CREATE3_FACTORY_CODE_HASH = "0x0a117137c9c565cf27bc0aa3041fdac794f8dd6590d76119899ae80b8eae52b4";
 const ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+// Each chain's EndpointV2, from _requirePinnedEndpoint. Local is unpinned.
+const ENDPOINT_V2_PINS: Record<number, string> = {
+  114: "0x6EDCE65403992e310A62460808c4b910D972f10f",
+  11155111: "0x6EDCE65403992e310A62460808c4b910D972f10f",
+  421614: "0x6EDCE65403992e310A62460808c4b910D972f10f",
+  14: "0x1a44076050125825900e736c501f859c50fE728c",
+  1: "0x1a44076050125825900e736c501f859c50fE728c",
+};
 
 const CHAIN_IDS: Record<string, number> = {
   coston2: 114,
@@ -208,11 +216,18 @@ async function main(): Promise<void> {
   };
 
   const blockTag = process.env["VERIFY_BLOCK_TAG"] === "finalized" ? ("finalized" as const) : ("latest" as const);
+  // A migration that closes sends keeps the allowlist empty until it
+  // reopens them (docs/operations.md).
+  const sendsClosed = process.env["VERIFY_SENDS_CLOSED"] === "1";
   const client = createPublicClient({ transport: http(rpcUrl) });
   const at = { blockTag };
 
   // The chain behind the RPC is the one the record will claim.
   checkEq("chain id", chainId, await client.getChainId());
+  if (chainId !== CHAIN_IDS["local"]) {
+    check("an EndpointV2 is pinned for this chain", ENDPOINT_V2_PINS[chainId] !== undefined);
+    checkEq("endpointV2 is the chain's pinned EndpointV2", ENDPOINT_V2_PINS[chainId], config.endpointV2);
+  }
 
   // Custody: both fixed-address links hold their pinned runtimes.
   const keylessCode = await client.getCode({ address: KEYLESS_CREATE2_DEPLOYER, ...at });
@@ -249,6 +264,16 @@ async function main(): Promise<void> {
         : undefined;
     if (name === "DVN") {
       dvnHoldsEndpoint = reference?.immutables.includes("endpoint") ?? false;
+      // The configs name each source's DVN, which a build without the
+      // endpoint (one proving PacketSent) would take for its Endpoint.
+      if (reference !== undefined) {
+        check(
+          "DVN implementation is a build the config describes",
+          dvnHoldsEndpoint,
+          "a build holding the endpoint",
+          reference.dir
+        );
+      }
     }
     // The matched version goes in the name: check() keeps details only on
     // failure, and which reference a chain runs is the point of the check.
@@ -305,6 +330,18 @@ async function main(): Promise<void> {
     config.receiveUln302,
     await client.readContract({ address: dvn, abi: dvnAbi, functionName: "receiveUln302", ...at })
   );
+  // A send library would match the config just as well, and no vote could
+  // be cast through it. MessageLibType.Receive is 1.
+  checkEq(
+    "receiveUln302 is a receive library",
+    1,
+    await client.readContract({
+      address: config.receiveUln302 as `0x${string}`,
+      abi: parseAbi(["function messageLibType() view returns (uint8)"]),
+      functionName: "messageLibType",
+      ...at,
+    })
+  );
   checkEq(
     "DVN localEid",
     config.localEid,
@@ -328,6 +365,14 @@ async function main(): Promise<void> {
         ...at,
       })
     );
+    // assignJob reads it on every send; outside one it names no sender.
+    const [, sendingOApp] = (await client.readContract({
+      address: config.endpointV2 as `0x${string}`,
+      abi: parseAbi(["function getSendContext() view returns (uint32, address)"]),
+      functionName: "getSendContext",
+      ...at,
+    })) as readonly [number, string];
+    checkEq("EndpointV2 getSendContext", ZERO_ADDRESS, sendingOApp);
   }
   checkEq(
     "DVN feeLib",
@@ -340,10 +385,10 @@ async function main(): Promise<void> {
     functionName: "getMessageLibs",
     ...at,
   })) as readonly string[];
-  const wantLibs = (config.sendLibs ?? []).map((a) => a.toLowerCase()).sort();
+  const wantLibs = sendsClosed ? [] : (config.sendLibs ?? []).map((a) => a.toLowerCase()).sort();
   const gotLibs = [...messageLibs].map((a) => a.toLowerCase()).sort();
   check(
-    "DVN message libs",
+    sendsClosed ? "DVN message libs (sends closed)" : "DVN message libs",
     wantLibs.join(",") === gotLibs.join(","),
     `[${wantLibs.join(",")}]`,
     `[${gotLibs.join(",")}]`
@@ -396,7 +441,16 @@ async function main(): Promise<void> {
       ...at,
     })) as readonly [string, string, number];
     checkEq(`source ${srcConfig.srcEid} fdcSourceId`, srcConfig.fdcSourceId, fdcSourceId);
-    checkEq(`source ${srcConfig.srcEid} DVN`, srcConfig.srcDvn, srcDvn);
+    // A build without the endpoint stores the source's Endpoint here, and
+    // already failed above.
+    if (dvnHoldsEndpoint) {
+      checkEq(`source ${srcConfig.srcEid} DVN`, srcConfig.srcDvn, srcDvn);
+      // A mesh shares one address, so a source naming another is another
+      // stack's logs, e.g. staging's. Local lands wherever its key does.
+      if (chainId !== CHAIN_IDS["local"]) {
+        checkEq(`source ${srcConfig.srcEid} DVN is this mesh's DVN`, dvn, srcDvn);
+      }
+    }
     checkEq(`source ${srcConfig.srcEid} confirmations`, srcConfig.requiredConfirmations, requiredConfirmations);
   }
 

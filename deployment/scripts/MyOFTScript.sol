@@ -22,8 +22,8 @@ abstract contract MyOFTScript is Script {
         );
     }
 
-    /// @dev Kept here rather than in the chain config: nothing the DVN deploys
-    ///      reads this, and that config is the DVN's manifest. LayerZero puts
+    /// @dev Kept here rather than read from the chain config, which is the
+    ///      DVN's manifest. LayerZero puts
     ///      EndpointV2 at one address across most testnets and another across
     ///      most mainnets, which is why these agree - not a rule, so each is
     ///      stated and `DeployMyOFT` checks for code there.
