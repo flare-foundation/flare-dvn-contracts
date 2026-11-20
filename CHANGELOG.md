@@ -27,9 +27,9 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   config setters take arrays and `setSrcConfigs` is an upsert. Rules and
   reasoning in `docs/specs/TrustModel.md`.
 - Pause: role-gated circuit breaker (`PausableWithRoles`) guarding
-  `verifyPacket`, `getFee` and `assignJob` - a mesh-wide kill switch, meant
-  to be applied to every instance, so a quote requested while paused fails
-  rather than advertising a paused route.
+  `verifyPacket`, `getFee`, `assignJob` and `needsVerification` - a
+  mesh-wide kill switch, meant to be applied to every instance, so a quote
+  requested while paused fails rather than advertising a paused route.
 - Enumerable configuration surfaces: `getConfiguredSrcEids()` on the
   verifier and `getConfiguredDstEids()` on the fee lib, so the trusted
   sources and priced destinations are on-chain facts rather than event

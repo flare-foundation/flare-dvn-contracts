@@ -43,7 +43,9 @@ chain's execution and calldata pricing, and the depth of the Merkle proof.
 The proven log is the same size for every packet - it holds the header and
 payload hash, never the message or the options - so the globals are sized
 for the deepest supported proof, and must be revalidated whenever a target
-implementation changes.
+implementation changes. The fee pays for one such transaction per packet: a
+second proof, after the receiver raises its confirmations or to recover a
+nilified packet, earns nothing more.
 
 ### Root-relay gas leg
 

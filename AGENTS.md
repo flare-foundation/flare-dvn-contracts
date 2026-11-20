@@ -37,7 +37,7 @@ this one (`deployment/`).
 
 ## Tech Stack
 
-- Solidity `^0.8.27`, compiled with solc 0.8.35
+- Solidity `^0.8.35`, compiled with solc 0.8.35
 - Foundry (`forge`) for build, test, and coverage
 - Soldeer for Solidity dependency management
 - TypeScript for deployment helpers, run directly through `tsx`
@@ -305,8 +305,7 @@ What matters when changing the code:
   verifying, and neither quotes nor advertises a route it cannot serve. For
   a price while paused, read the fee lib directly.
 - Every proxy initializes with duration zero; production must set one
-  explicitly. The deployed testnet configs use zero, so upgrades there
-  execute immediately.
+  explicitly. The deployed testnet and staging configs use one hour.
 
 ### Incident response
 
@@ -388,8 +387,9 @@ authoritative for the exact symbols used.
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real
   `ReceiveUln302`)
-- `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2 machinery
-  exercised by integration tests
+- `@layerzerolabs-lz-evm-protocol-v2` — `ILayerZeroEndpointV2`, which
+  `assignJob` reads on every job, `ISendLib`, `PacketV1Codec`, and the
+  EndpointV2 machinery exercised by integration tests
 - `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` —
   upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
 - `forge-std` — Foundry test utilities

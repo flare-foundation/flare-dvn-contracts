@@ -66,8 +66,9 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
 
     /**
      * @notice Emitted when a message library assigns this DVN a job. This is
-     *         the log the destination instance proves, so a proof carries
-     *         neither the message nor the options and its size is fixed.
+     *         the log the destination instance proves, so a proof of it
+     *         alone, without the transaction's input, carries neither the
+     *         message nor the options.
      * @param packetHeader The packet's 81-byte header.
      * @param payloadHash `keccak256(guid + message)`.
      */
@@ -260,7 +261,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     error ZeroAddress();
 
     /**
-     * @notice Reverts when the proven packet header is not 81 bytes.
+     * @notice Reverts when a packet header, proven or assigned with a job, is
+     *         not 81 bytes.
      * @param have The observed header length.
      */
     error WrongPacketHeaderLength(
@@ -529,7 +531,8 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
     function receiveUln302() external view returns (address);
 
     /**
-     * @notice This chain's LayerZero endpoint id (expected packet destination).
+     * @notice This chain's LayerZero endpoint id: the destination of every
+     *         packet it verifies and the source of every job it logs.
      */
     function localEid() external view returns (uint32);
 

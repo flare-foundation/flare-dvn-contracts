@@ -46,8 +46,9 @@ per-chain upgrade owner can replace the verifying code outright.
 | `FdcDVNFeeLibProxy.sol` | The `ERC1967` proxy that fronts the fee lib. |
 
 `FdcVerifierDVN`'s receive side answers one question: *does this FDC proof prove
-that this exact LayerZero packet was emitted by a configured source chain's
-Endpoint, to this chain, with at least that source's required confirmations?*
+that a configured source chain's instance of this DVN was assigned this exact
+LayerZero packet, inside the Endpoint send that emitted it, to this chain,
+with at least that source's required confirmations?*
 Source chains are configured per LayerZero endpoint id, so one contract per
 destination chain covers all inbound pathways. The off-chain attestation, the
 relayer, and message delivery live in other repositories.

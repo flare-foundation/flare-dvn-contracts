@@ -173,6 +173,6 @@ case_is "-Dnotes alone is not a signer" "0:0" -- -Dnotes
 if [[ $failed -ne 0 ]]; then
   echo "" >&2
   echo "A deploy wrapper lost a guarantee the runbook depends on." >&2
-  echo "Restore it, or update this check together with the runbook in AGENTS.md." >&2
+  echo "Restore it, or update this check together with the runbook in docs/deployment.md." >&2
   exit 1
 fi

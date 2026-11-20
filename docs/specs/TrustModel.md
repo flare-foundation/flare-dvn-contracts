@@ -209,9 +209,9 @@ requires the caller to be on its allowlist and to be the library the sending
 OApp has selected for that destination, and the job's sender, destination,
 header version and source chain to match. `SendUln302` assigns jobs only
 from its endpoint-only `send`, passing the header and payload hash of the
-packet whose bytes the Endpoint then emits in `PacketSent`. Both logs come
-from one call frame, so a send that reverts leaves neither, and FDC attests
-only successful transactions.
+packet whose bytes the Endpoint then emits in `PacketSent`. Both logs are
+written inside the same send, so a send that reverts leaves neither, and
+`verifyPacket` accepts only a transaction FDC reports as successful.
 
 A verified job therefore stands for a real send by the OApp it names: the
 Endpoint vouches for the sender and the destination, and the selected
@@ -230,7 +230,10 @@ consequences:
   during its own send, from a refund callback say, can have another
   allowlisted library log a further job, but only for that send's sender
   and destination - its own packets, which it controls through its
-  selection anyway.
+  selection anyway. A change made earlier in the send, before this DVN is
+  assigned (the library calls the executor first), fails the library
+  already building the packet, and that send reverts: an OApp changes its
+  library between sends.
   Removing a library stops new jobs but revokes none already logged: they
   stay provable, so containing a compromised library also takes
   `removeSrcConfigs` for its chain on every destination. That is

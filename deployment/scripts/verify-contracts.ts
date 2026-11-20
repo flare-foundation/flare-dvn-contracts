@@ -680,8 +680,8 @@ for (const contract of contracts) {
     throw new Error(`Multiple sources for ${contract.contractName}: ${matches.join(", ")}`);
   }
 
-  // The proxies take constructor arguments; the implementations take none.
-  // `--guess-constructor-args` cannot serve the proxies: both land through
+  // The proxies and the verifier implementation take constructor arguments.
+  // `--guess-constructor-args` cannot serve the DVN proxy: it lands through
   // the CREATE3 factory, and an explorer answers "fetching of constructor
   // arguments is not supported for contracts created by contracts". The
   // broadcast record carries the initcode the factory was handed, so the

@@ -26,7 +26,7 @@ import {IFdcDVNFeeLib} from "../../userInterfaces/IFdcDVNFeeLib.sol";
  *      owner-timelock path; source removal and the role-gated pause are
  *      immediate. Removal
  *      does not clear stored ULN votes, so incident response must also
- *      rotate affected OApps' receive config (AGENTS.md).
+ *      rotate affected OApps' receive config (docs/operations.md).
  * @custom:security-contact security@flare.network
  */
 contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable {

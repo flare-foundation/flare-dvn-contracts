@@ -1046,8 +1046,8 @@ contract FdcVerifierDVNTest is Test {
 
     function testStaleQueuedAddResurrectsRemovedSource() public {
         // Executable documentation of an ACCEPTED risk (see the incident
-        // runbook in AGENTS.md): queue entries have no expiry or config
-        // generation, so a matured queued add survives a failed execution
+        // runbook in docs/operations.md): queue entries have no expiry or
+        // config generation, so a matured queued add survives a failed execution
         // (EVM atomicity restores the deleted entry) and can resurrect a
         // just-removed source with no fresh delay or approval. Operators must
         // cancel queued calls for an EID before removing it.

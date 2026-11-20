@@ -128,10 +128,12 @@ undo — prefer the reversible lever when both would work, and expect the
 timelock duration to be your recovery time.
 
 **Know the blast radius before pulling a send-side lever.** `SendUlnBase`
-sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
-`getFee` or `assignJob` fails the OApp's entire `quote()` and `send()` —
-not just the portion involving this DVN. That applies to
-`removeMessageLibs` and `removeDstConfigs` alike.
+sums DVN fees in a bare loop with no `try`/`catch`, so a `getFee` revert
+fails the OApp's entire `quote()` and an `assignJob` revert its entire
+`send()` — not just the portion involving this DVN. `removeDstConfigs`
+makes both revert. `removeMessageLibs` makes only `assignJob` revert:
+`getFee` does not check the allowlist, so quotes keep succeeding for sends
+that will revert.
 
 Being listed as an *optional* DVN buys an OApp no insulation from this:
 `optionalDVNThreshold` is consulted at commit time, never at pricing time,
@@ -293,14 +295,22 @@ version can become unprovable. Moving from proving `PacketSent` to proving
 `JobAssigned` is such an upgrade. Anyone can execute a matured timelocked
 call, so queue nothing early, and stop sales before anything else:
 
-1. **Find the OApps the drain will touch**: which use this DVN, which send
-   a reply from `lzReceive` through it, and which enforce their own message
-   ordering. Steps 5 and 9 depend on the answers.
+1. **Find the OApps the drain will touch**, from both sides: which list
+   this DVN in their send config, which require it only in their receive
+   config, which send a reply from `lzReceive` through it, and which
+   enforce their own message ordering. Steps 4, 5 and 9 depend on the
+   answers.
 2. **Cancel every pending call that could reopen sales or change the
    verifier mid-migration**: `addMessageLibs`, `upgradeToAndCall`, and any
    `setSrcConfigs` written for the old version.
 3. **Deploy the worker build for the new version**, but don't switch to it.
-4. **`removeMessageLibs` on every chain.** Immediate; new sends revert.
+4. **`removeMessageLibs` on every chain.** Immediate; new sends that assign
+   this DVN revert. An OApp that requires it only on the receive side keeps
+   sending, and the new version can't verify what it sends after the
+   upgrade, since no job was logged. Before this step, have each such OApp
+   stop sending, add this DVN to its send config, or drop it from its
+   receive config. One that stops stays stopped after step 9 until its
+   send config assigns this DVN or its receive quorum no longer needs it.
    `withdrawFee` needs the library allowlisted, so sweep fees before this
    step or after step 9.
 5. **Drain**: every in-flight packet verified and committed. A committed
@@ -312,23 +322,35 @@ call, so queue nothing early, and stop sales before anything else:
    never verified, `clear` with its guid and message once committed - and,
    for an OApp that enforces its own ordering, at its own counter too, with
    any value it carries knowingly given up. Acquire and archive the proofs
-   and relay their roots as you go.
+   and relay their roots as you go. Reconcile each source chain up to a
+   finalized block after its step 4, and record that block: every legacy
+   packet up to it is committed or deliberately abandoned, as read at a
+   finalized block on its destination. Before queueing step 7, confirm that
+   each receive-only OApp from step 4 has stopped sending or changed its
+   configuration, and keep the legacy `PacketSent` watcher running until
+   step 7 executes: anyone can execute a matured upgrade, so a packet found
+   only then may be too late to drain.
 6. **Freeze the build-info of the exact final build**, recorded in
    [`deployment/reference-builds.md`](../deployment/reference-builds.md),
    then deploy the new implementation on every chain, each with that
-   chain's `EndpointV2`.
+   chain's `EndpointV2`. Before queueing step 7, check that each one's
+   `endpoint()` returns the chain's pinned `EndpointV2`; a wrong one is
+   otherwise found only after the upgrade, and costs another.
 7. **Queue and execute `upgradeToAndCall` and the matching `setSrcConfigs`**
    on every chain. With no library allowlisted, their order does not matter.
-8. **Verify each chain, then switch the worker.** `pnpm verify_dvn` reads
-   the implementation address from a run's `forge-deploy-output.txt`, so
-   give it one that names the new implementation. Start the new watcher from
+8. **Verify each chain, then switch the worker.** Run
+   `VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>`, which expects no
+   library allowlisted. It reads the implementation address from a run's
+   `forge-deploy-output.txt`, so give it one that names the new
+   implementation. Start the new watcher from
    an explicit block at or before the first upgrade, not from the latest
    one, and stop legacy submissions. Drop pending legacy FDC work only for
    packets confirmed complete or deliberately abandoned, and keep the guid
    and message of every packet left waiting committed: executing or
    clearing it needs both.
-9. **Only then, queue and execute `addMessageLibs`** on every chain, and
-   execute the packets that waited on a reply.
+9. **Only then, queue and execute `addMessageLibs`** on every chain,
+   execute the packets that waited on a reply, and run `pnpm verify_dvn`
+   again without `VERIFY_SENDS_CLOSED`.
 
 No pause is needed: with the libraries removed until step 9, nothing can be
 sold under the old version. Validate later upgrades against both references

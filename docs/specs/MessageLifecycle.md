@@ -107,7 +107,8 @@ participates only if the OApp's *effective* config includes it** in
 config rather than from anything the OApp set explicitly. The two sides are
 separately decisive: the source-side effective config is what assigns and
 pays this DVN, the destination-side one at commit time is what makes its
-vote count. Either can include it without the other.
+vote count. Either can include it without the other, but a vote needs
+a job: this DVN proves only packets whose send side assigned it.
 
 **Workers** — off-chain actors the libraries pay and wait on. DVNs and the
 executor are priced the same way (`getFee`/`assignJob`, accrued to
@@ -211,10 +212,11 @@ Key facts:
 - Our `assignJob` logs `JobAssigned(packetHeader, payloadHash)` — the event
   the DVN later proves via FDC. `SendUlnBase._payDVNs` computes both from the
   packet whose bytes `EndpointV2` then emits in `PacketSent(encodedPayload,
-  options, sendLibrary)`, in the same call frame, so a send that reverts
+  options, sendLibrary)` within the same send, so a send that reverts
   leaves neither log. `PacketSent` also carries the message and the options;
-  `JobAssigned` carries neither, so its proof is the same size for every
-  packet.
+  `JobAssigned` carries neither, so a proof of it alone, without the
+  transaction's input, is the same size for every packet at a given Merkle
+  depth.
 
 ### 1c. Too much / too little supplied
 

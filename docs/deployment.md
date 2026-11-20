@@ -137,7 +137,9 @@ piece would sell jobs for a route nothing can verify; leaving out
 ## Current readiness
 
 `coston2`, `sepolia`, `arbitrum-sepolia`, `flare-staging` and
-`ethereum-staging` are deployed and their configs describe what is running:
+`ethereum-staging` are deployed and still run the first implementation,
+which proves `PacketSent`. Their configs describe this build, which reaches
+them through the migration in [operations](./operations.md):
 
 - `flare-staging` and `ethereum-staging` are the mainnet mesh's staging
   stacks, at `0x6C15C9444fAcBEC835A55131bC68373d88a37e61` on both chains,
