@@ -60,6 +60,8 @@ renames allowed for now, for [one deliberate
 rename](../deployment/reference-builds.md#allowed-renames). Which version each directory
 describes, its checksum, compiler, toolchain and deployed addresses are recorded
 in [`deployment/reference-builds.md`](../deployment/reference-builds.md).
+`test/FdcVerifierDVNUpgradeFromV1.t.sol` also deploys v1's bytecode from it,
+upgrades that proxy to the current implementation and reads its state back.
 
 The gate is per contract and per reference. `--referenceBuildInfoDirs` only
 makes snapshots available and compares nothing on its own, so each

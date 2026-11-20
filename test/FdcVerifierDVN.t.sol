@@ -1133,7 +1133,10 @@ contract FdcVerifierDVNTest is Test {
         MockFeeLib mockFeeLib = new MockFeeLib();
         dvn.setFeeLib(address(mockFeeLib));
 
-        address v2 = address(new FdcVerifierUpgradeMock(address(lzEndpoint)));
+        MockEndpoint nextEndpoint = new MockEndpoint();
+        nextEndpoint.setSendContext(SRC_EID, JOB_SENDER);
+        nextEndpoint.setSendLibrary(JOB_SENDER, SRC_EID, SEND_LIB);
+        address v2 = address(new FdcVerifierUpgradeMock(address(nextEndpoint)));
         dvn.upgradeToAndCall(v2, "");
 
         assertEq(FdcVerifierUpgradeMock(address(dvn)).version(), 2, "upgrade did not take");
@@ -1149,7 +1152,9 @@ contract FdcVerifierDVNTest is Test {
         assertEq(eids.length, 1, "configured source set lost on upgrade");
         assertEq(eids[0], SRC_EID, "configured source lost on upgrade");
         // The endpoint lives in the new implementation's code, not in storage.
-        assertEq(dvn.endpoint(), address(lzEndpoint), "endpoint not read through the upgraded proxy");
+        assertEq(dvn.endpoint(), address(nextEndpoint), "endpoint not read through the upgraded proxy");
+        // With the old endpoint out of its send, only the new one can admit this job.
+        lzEndpoint.setSendContext(0, address(0));
         vm.prank(SEND_LIB);
         dvn.assignJob(_assignJobParam(), "");
     }

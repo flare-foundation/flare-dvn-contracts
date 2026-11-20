@@ -11,7 +11,7 @@
     "build": "forge build",
     "test": "forge test -vvv",
     "test:tooling": "tsx --test \"test/tooling/*.test.ts\" && bash deployment/scripts/check-wrapper-flags.sh",
-    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --report lcov",
+    "coverage": "forge coverage --skip FdcVerifierDVNUlnIntegration --skip FdcVerifierDVNSendUln302 --report lcov",
     "lint-sol": "pnpm lint-sol-contracts && pnpm lint-sol-test && pnpm lint-sol-deployment",
     "lint-sol-contracts": "solhint \"contracts/**/*.sol\"",
     "lint-sol-test": "solhint \"test/**/*.sol\"",

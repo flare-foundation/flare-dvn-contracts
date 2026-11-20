@@ -118,10 +118,6 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     uint256 private constant VERIFY_GAS_BUDGET = 350_000;
     uint256 private constant VERIFY_CALL_DATA_BUDGET = 8_000;
 
-    // Part of what verifyGasUnits budgets for, and absent from a measurement
-    // taken inside a call.
-    uint256 private constant INTRINSIC_GAS = 21_000;
-
     // Regression ceiling on the stable fixture, a few percent above the 101,371
     // it reports today. The budget alone leaves enough slack that execution
     // could triple and still pass.
@@ -151,7 +147,8 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // solhint-disable-next-line no-console
         console2.log("verifyPacket gas, stable fixture (faithful Relay):", used);
         assertLt(used, STABLE_GAS_CEILING, "verifyPacket execution grew");
-        assertLt(used + INTRINSIC_GAS, VERIFY_GAS_BUDGET, "stable fixture no longer fits verifyGasUnits");
+        uint256 billed = used - _calldataGas(abi.encodeCall(FdcVerifierDVN.verifyPacket, (proof)));
+        assertLt(billed, VERIFY_GAS_BUDGET, "stable fixture no longer fits verifyGasUnits");
     }
 
     function testWorstCaseProofFitsTheCallDataBudget() public view {
@@ -161,7 +158,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         ).length;
 
         // solhint-disable-next-line no-console
-        console2.log("verifyPacket calldata bytes at the declared ceiling:", encoded);
+        console2.log("verifyPacket calldata bytes at the deepest proof:", encoded);
         assertLe(encoded, VERIFY_CALL_DATA_BUDGET, "worst case no longer fits verifyCallDataSize");
     }
 
@@ -170,10 +167,10 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         FdcVerifierDVN measured = _faithfulStack(proof);
 
         measured.verifyPacket(proof);
-        uint256 billed = _lastCallGas() + INTRINSIC_GAS;
+        uint256 billed = _lastCallGas() - _calldataGas(abi.encodeCall(FdcVerifierDVN.verifyPacket, (proof)));
 
         // solhint-disable-next-line no-console
-        console2.log("verifyPacket gas at the declared ceiling (faithful Relay):", billed);
+        console2.log("verifyPacket gas at the deepest proof (faithful Relay):", billed);
         assertLe(billed, VERIFY_GAS_BUDGET, "worst case no longer fits verifyGasUnits");
         assertLe(
             billed * GAS_HEADROOM_NUMERATOR,
@@ -182,12 +179,25 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         );
     }
 
-    /// @dev The preceding call's own gas, as the EVM accounted for it. A
-    ///      `gasleft()` delta measures the test frame instead, and how forge
-    ///      meters that frame changed between 1.6 and 1.7 - inflating every
-    ///      execution measurement about 1.7x while leaving real cost untouched.
+    /// @dev The preceding call's own gas, as the EVM accounted for it. Under
+    ///      isolation, pinned in foundry.toml, that call is its own
+    ///      transaction, so this includes the 21,000 overhead, which
+    ///      verifyGasUnits budgets for, and its calldata gas, which it does
+    ///      not. A `gasleft()` delta measures the test frame instead.
     function _lastCallGas() private returns (uint256) {
         return uint256(vm.lastCallGas().gasTotalUsed);
+    }
+
+    // EIP-2028 calldata pricing; the cancun target has no EIP-7623 floor.
+    function _calldataGas(
+        bytes memory _data
+    )
+        private pure
+        returns (uint256 gas)
+    {
+        for (uint256 i = 0; i < _data.length; i++) {
+            gas += _data[i] == 0 ? 4 : 16;
+        }
     }
 
     /// @dev A second DVN on the same ULN, behind a Relay that does production
@@ -328,7 +338,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
                 )
             )
         );
-        sendLib = new AssigningSendLib(address(source), REQ_CONFS);
+        sendLib = new AssigningSendLib(address(endpoint), address(source), REQ_CONFS);
         source.addMessageLibs(_addresses(address(sendLib)));
         endpoint.registerLibrary(address(sendLib));
         endpoint.setDefaultSendLibrary(LOCAL_EID, address(sendLib));

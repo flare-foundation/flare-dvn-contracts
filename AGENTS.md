@@ -386,7 +386,8 @@ authoritative for the exact symbols used.
 - `flare-periphery` — FDC and Relay interfaces
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real
-  `ReceiveUln302`)
+  `ReceiveUln302`, and deploy `SendUln302` from the package's compiled
+  artifact, since its source needs `solidity-bytes-utils`)
 - `@layerzerolabs-lz-evm-protocol-v2` — `ILayerZeroEndpointV2`, which
   `assignJob` reads on every job, `ISendLib`, `PacketV1Codec`, and the
   EndpointV2 machinery exercised by integration tests

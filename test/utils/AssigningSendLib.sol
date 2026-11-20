@@ -17,20 +17,26 @@ import {ILayerZeroDVN} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/i
  *         this repo doesn't carry.
  */
 contract AssigningSendLib is ISendLib {
+    address public immutable endpoint;
     address public immutable dvn;
     uint64 public immutable confirmations;
 
     // Gas the DVN's assignJob took inside the last send.
     uint256 public lastAssignJobGas;
 
+    error OnlyEndpoint();
+
     constructor(
+        address _endpoint,
         address _dvn,
         uint64 _confirmations
     ) {
+        endpoint = _endpoint;
         dvn = _dvn;
         confirmations = _confirmations;
     }
 
+    // Endpoint-only, as SendUln302's is.
     function send(
         Packet calldata _packet,
         bytes calldata,
@@ -39,6 +45,7 @@ contract AssigningSendLib is ISendLib {
         external
         returns (MessagingFee memory, bytes memory)
     {
+        require(msg.sender == endpoint, OnlyEndpoint());
         bytes memory header = PacketV1Codec.encodePacketHeader(_packet);
         bytes memory payload = PacketV1Codec.encodePayload(_packet);
         uint256 before = gasleft();

@@ -80,7 +80,7 @@ void test("an immutable not holding the implementation's own address is not a ma
   assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, EXPECTED), false);
 });
 
-/** A runtime whose __self (id 7) sits at byte 4 and whose endpoint (id 9) sits at bytes 40 and 76. */
+/** A runtime whose __self (id 7) sits at byte 4 and whose endpoint (id 9) sits at bytes 40 and 72. */
 function withEndpoint(
   self: string,
   endpoint: string,
