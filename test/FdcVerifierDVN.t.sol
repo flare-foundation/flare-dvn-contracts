@@ -54,7 +54,7 @@ contract FdcVerifierDVNTest is Test {
     // Independent copies of production constants: fixtures must not read
     // them from the contract under test, or a mistyped production constant
     // would follow itself.
-    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32)");
+    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32,uint64)");
     bytes32 private constant EVM_TX_TYPE_T = bytes32("EVMTransaction");
     uint256 private constant FDC_PROTOCOL_ID_T = 200;
 
@@ -749,7 +749,7 @@ contract FdcVerifierDVNTest is Test {
         ILayerZeroDVN.AssignJobParam memory param = _assignJobParam();
 
         vm.expectEmit(address(dvn));
-        emit IFdcVerifierDVN.JobAssigned(param.packetHeader, param.payloadHash);
+        emit IFdcVerifierDVN.JobAssigned(param.packetHeader, param.payloadHash, param.confirmations);
         vm.prank(SEND_LIB);
         dvn.assignJob(param, "");
     }
@@ -1958,20 +1958,43 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketDoesNotEnforceLoggedConfirmations() public {
+        // The logged count is the worker's target, not a bound: a proof
+        // below it, at the source floor, still votes at the proven count.
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].data =
+            _jobData(_defaultHeader(), _defaultPayloadHash(), uint64(REQ_CONFS) + 100);
+
+        vm.expectEmit(true, true, true, true);
+        emit Verified(
+            _defaultKey(),
+            VOTING_ROUND,
+            RECEIVER,
+            SRC_EID,
+            LOCAL_EID,
+            SENDER,
+            NONCE,
+            _defaultPayloadHash(),
+            uint64(REQ_CONFS)
+        );
+        dvn.verifyPacket(proof);
+        assertEq(uln.lastConfirmations(), uint64(REQ_CONFS), "logged count reached the vote");
+    }
+
     function testVerifyPacketRevertCraftedEnvelopeOffset() public {
         // A hand-built JobAssigned envelope whose head word points past the
-        // canonical two words. Bounds checks accept it - the slice is in
+        // canonical three words. Bounds checks accept it - the slice is in
         // range - so without the offset pin the DVN would vote on a byte
         // range the encoder never produced. Pins the offset, not the bounds.
         IEVMTransaction.Proof memory proof = _validProof();
         bytes memory good = proof.data.responseBody.events[0].data;
         // Shift the first member's offset one word forward and pad so the
         // relocated length/header still land inside the buffer.
-        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x60)), good);
+        bytes memory crafted = abi.encodePacked(bytes32(uint256(0x80)), good);
         proof.data.responseBody.events[0].data = crafted;
 
         vm.expectRevert(
-            abi.encodeWithSelector(IFdcVerifierDVN.MalformedJobAssignedData.selector, 0x60)
+            abi.encodeWithSelector(IFdcVerifierDVN.MalformedJobAssignedData.selector, 0x80)
         );
         dvn.verifyPacket(proof);
     }
@@ -2492,7 +2515,7 @@ contract FdcVerifierDVNTest is Test {
         return _header(1, NONCE, SRC_EID, SENDER, LOCAL_EID, RECEIVER);
     }
 
-    /// @dev What assignJob logs for a job.
+    /// @dev What assignJob logs for a job at the default confirmations.
     function _jobData(
         bytes memory _packetHeader,
         bytes32 _payloadHash
@@ -2500,7 +2523,18 @@ contract FdcVerifierDVNTest is Test {
         internal pure
         returns (bytes memory)
     {
-        return abi.encode(_packetHeader, _payloadHash);
+        return _jobData(_packetHeader, _payloadHash, REQ_CONFS);
+    }
+
+    function _jobData(
+        bytes memory _packetHeader,
+        bytes32 _payloadHash,
+        uint64 _confirmations
+    )
+        internal pure
+        returns (bytes memory)
+    {
+        return abi.encode(_packetHeader, _payloadHash, _confirmations);
     }
 
     function _payloadHashOf(

@@ -57,7 +57,12 @@ Set `confirmations` in your `UlnConfig` as you would for any DVN, with
 one hard ceiling: **65,535**. FDC's confirmation field is a `uint16`, so
 a requirement above that cannot be proven and both entry points reject it
 (`ConfirmationsExceedFdcMax`). An OApp needing deeper confirmations than
-that is not misconfigured, just incompatible with an FDC-backed DVN.
+that is not misconfigured, just incompatible with an FDC-backed DVN. A proof
+can also be requested only while the source transaction is within the
+history limit FDC sets for its chain, which it checks against the
+transaction's timestamp (the attestation's `lowestUsedTimestamp`), so the
+effective ceiling is whichever comes first; on the chains this DVN supports
+today, that is the 65,535.
 
 Note that **two** confirmation values are yours, on different chains, and
 they are honored by different things. The `confirmations` in your *send*-side
@@ -65,14 +70,20 @@ config is passed to the DVN with the job and is what you pay for; the one in
 your *receive*-side config is what the commit is checked against. Our worker
 proves the greatest of those two and this DVN's own per-source floor, so a
 deep send-side value is not served by a shallower destination requirement.
+The one exception is a send-side value your transaction cannot reach within
+FDC's history limit: the worker alerts its operator and proves the greater
+of the other two, if the transaction can reach it. Nor does a value below that floor speed this DVN up: it
+never votes below it, so where your quorum needs its vote, your packets wait
+at least that long.
 
 Only two of those three are enforced on-chain, though: this DVN's per-source
 floor, at verification, and your receive-side value, at commit. Your
-send-side value never reaches the destination chain — it is source-chain
-calldata, absent from the attested log — so it is a service commitment by
-the worker, not something the contracts can hold anyone to. `verifyPacket`
+send-side value is logged with the job and proven, but deliberately not
+enforced, so it is a service commitment by the worker, not something the
+contracts hold anyone to. `verifyPacket`
 is permissionless, so a third party submitting a shallower proof can have
-your packet committed at any depth your receive config accepts. **If you
+your packet committed at any depth that meets this DVN's floor and your
+receive config. **If you
 need an enforceable delay, put it in your receive-side `confirmations`.**
 
 Resolve the receive value through the effective configuration rather than

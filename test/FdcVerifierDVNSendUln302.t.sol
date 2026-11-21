@@ -55,7 +55,7 @@ contract FdcVerifierDVNSendUln302Test is Test {
 
     uint32 private constant EID = 202;
     bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
-    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32)");
+    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32,uint64)");
     bytes32 private constant PACKET_SENT_SIG_T = keccak256("PacketSent(bytes,bytes,address)");
     uint64 private constant SEND_CONFS = 15;
     uint32 private constant LOG_INDEX = 5;
@@ -128,8 +128,8 @@ contract FdcVerifierDVNSendUln302Test is Test {
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].emitter == address(s.dvn) && logs[i].topics[0] == JOB_ASSIGNED_SIG_T) {
                 jobs++;
-                assertEq(logs[i].data.length, 192, "job log grew with the message or options");
-                (bytes memory header, ) = abi.decode(logs[i].data, (bytes, bytes32));
+                assertEq(logs[i].data.length, 224, "job log grew with the message or options");
+                (bytes memory header, , ) = abi.decode(logs[i].data, (bytes, bytes32, uint64));
                 assertEq(uint64(bytes8(_slice(header, 1, 8))), jobs, "nonce out of order");
             }
         }
@@ -320,8 +320,10 @@ contract FdcVerifierDVNSendUln302Test is Test {
             }
         }
         assertEq(found, 1, "not exactly one job logged");
-        assertEq(job.data.length, 192, "job log is not fixed-size");
-        (header, payloadHash) = abi.decode(job.data, (bytes, bytes32));
+        assertEq(job.data.length, 224, "job log is not fixed-size");
+        uint64 confirmations;
+        (header, payloadHash, confirmations) = abi.decode(job.data, (bytes, bytes32, uint64));
+        assertEq(confirmations, SEND_CONFS, "logged confirmations are not the send config's");
         assertEq(header, _slice(packet, 0, 81), "job header is not PacketSent's");
         assertEq(
             payloadHash, keccak256(_slice(packet, 81, packet.length - 81)), "job payload hash is not PacketSent's"

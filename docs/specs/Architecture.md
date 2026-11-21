@@ -27,7 +27,8 @@ Implements LayerZero's `ILayerZeroDVN`:
   non-empty per-DVN options rather than silently ignoring them.
 - **`assignJob`** — restricted to allowlisted message libraries, and to
   the library the sending OApp selected, during that Endpoint send. Sells
-  the job and logs it as `JobAssigned(packetHeader, payloadHash)`; the fee
+  the job and logs it as `JobAssigned(packetHeader, payloadHash,
+  confirmations)`; the fee
   accrues inside the send library, not here.
 - **`verifyPacket`** — permissionless. Takes an FDC `EVMTransaction`
   proof of the `JobAssigned` log this DVN's source-chain instance wrote,

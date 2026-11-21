@@ -71,10 +71,14 @@ interface IFdcVerifierDVN is ILayerZeroDVN {
      *         message nor the options.
      * @param packetHeader The packet's 81-byte header.
      * @param payloadHash `keccak256(guid + message)`.
+     * @param confirmations The send-side confirmations assigned with the job.
+     *        It tells the worker how deep to prove; `verifyPacket` does not
+     *        enforce it.
      */
     event JobAssigned(
         bytes packetHeader,
-        bytes32 payloadHash
+        bytes32 payloadHash,
+        uint64 confirmations
     );
 
     /**

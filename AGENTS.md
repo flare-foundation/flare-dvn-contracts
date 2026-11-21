@@ -186,8 +186,9 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
    `listEvents` is set, exactly one requested and one returned log with
    matching index, transaction status is success, and the log is not removed.
 4. Confirms the single event is `JobAssigned` and reads the packet header
-   (exactly 81 bytes) and payload hash from it. The log holds nothing else,
-   so the proof's size does not depend on the message or the options.
+   (exactly 81 bytes) and payload hash from it. The log holds only those and
+   the job's confirmations, which `verifyPacket` does not read, so the
+   proof's size does not depend on the message or the options.
 5. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
    from calldata, and checks the packet version and that the destination EID is
    this chain (`localEid`). Using their library rather than replicating the
@@ -212,7 +213,7 @@ The DVN moves no value at any point and needs no payable `receive` or
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
 libraries (set at initialization, then `addMessageLibs`/`removeMessageLibs`);
 `getFee` is permissionless. Both reject non-empty per-DVN options.
-`assignJob` logs `JobAssigned(packetHeader, payloadHash)` from what the
+`assignJob` logs `JobAssigned(packetHeader, payloadHash, confirmations)` from what the
 library passes, and that log is what the destination proves. It does so only
 inside the Endpoint send it describes: the implementation holds the chain's
 `EndpointV2` (an immutable set by its constructor), asks it for the send in

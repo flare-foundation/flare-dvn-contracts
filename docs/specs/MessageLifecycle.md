@@ -131,8 +131,9 @@ struct Packet { uint64 nonce; uint32 srcEid; address sender; uint32 dstEid;
 `encodedPayload = header (81 bytes) ++ guid (32 bytes) ++ message`,
 where the header is `version(1) | nonce | srcEid | sender | dstEid | receiver`
 and the guid is `keccak256(nonce, path)`. `PacketSent` carries this whole;
-`SendUlnBase` hands every DVN it assigns only the header and the payload
-hash `keccak256(guid ++ message)`, which is all our DVN logs and proves.
+`SendUlnBase` hands every DVN it assigns the header and the payload
+hash `keccak256(guid ++ message)`, never the message itself; our DVN logs
+and proves those two and the job's confirmations.
 The ULN keys `hashLookup` on `keccak256(header)` and that payload hash — the
 guid is part of the hashed payload.
 
@@ -192,7 +193,7 @@ OApp → EndpointV2.send{value: fee}(params, _refundAddress)       EndpointV2.so
             └─ SendUlnBase._assignJobs                           SendUlnBase.sol:58
                  └─ for each DVN: ILayerZeroDVN(dvn).assignJob(...)   SendUlnBase.sol:81
                       ours checks the Endpoint's send context, then
-                      logs JobAssigned(header, payloadHash)
+                      logs JobAssigned(header, payloadHash, confirmations)
                       fee = returned;  _fees[dvn] += fee              SendUlnBase.sol:83
   ⟵ MessagingFee (the AUTHORITATIVE fee), then EndpointV2 enforces the supplied value
 ```
@@ -209,8 +210,10 @@ Key facts:
 - The DVN's fee is credited to `mapping(address worker => uint256) public fees`
   (`SendLibBase.sol:43`) inside the send library — **accrued, not yet
   received.**
-- Our `assignJob` logs `JobAssigned(packetHeader, payloadHash)` — the event
-  the DVN later proves via FDC. `SendUlnBase._payDVNs` computes both from the
+- Our `assignJob` logs `JobAssigned(packetHeader, payloadHash,
+  confirmations)` — the event the DVN later proves via FDC. `confirmations`
+  is the job's, from the sender's send-side ULN config.
+  `SendUlnBase._payDVNs` computes the header and payload hash from the
   packet whose bytes `EndpointV2` then emits in `PacketSent(encodedPayload,
   options, sendLibrary)` within the same send, so a send that reverts
   leaves neither log. `PacketSent` also carries the message and the options;
@@ -317,20 +320,24 @@ any time), determine whether the supported `ReceiveUln302` is the route's
 current *or* an unexpired grace library - the Endpoint accepts either, and the
 vote commits under whichever library it goes through, so read the ULN config
 from that library - and prove at least the **greatest of three** values: the
-`confirmations` assigned with the job on the source chain
-(`AssignJobParam.confirmations`, from the *sender's* send-side ULN config -
-capture it when the job is taken, since it cannot be reconstructed later from
-mutable config), this DVN's source-config floor, and the receiver's current
-effective receive-ULN `confirmations`. Gate `needsVerification` on the same
-target. Proving only the destination's requirement would commit a packet at
-less depth than the sender paid for. Note what that maximum is and is not: the
-chain enforces the last two — the source floor in `verifyPacket`, the
-receiver's value at commit — while the send-side value is source-chain
-calldata that never reaches the destination, so it binds this worker and
-nothing else. `verifyPacket` is permissionless, so a third party can submit a
-shallower proof and have the packet committed at any depth the receive config
-accepts; no destination-chain check can prevent that without a second
-attestation of our own source-side state. The deploy-time warning checks only
+`confirmations` assigned with the job on the source chain (logged in
+`JobAssigned`, from the *sender's* send-side ULN config at send time), this
+DVN's source-config floor, and the receiver's current effective receive-ULN
+`confirmations`. Proving only the destination's requirement would commit a
+packet at less depth than the sender paid for. One value can leave that
+target: a sender's value the source transaction cannot reach while FDC can
+still attest it is reported to the operator and dropped, leaving the greater
+of the other two. Gate `needsVerification` on the target that remains, the
+one the proof will carry; probing at a dropped one buys a proof the DVN then
+rejects as `AlreadyVerified`. If what remains is itself out of reach, this
+DVN cannot cast a vote that counts: report it rather than buy a proof.
+Note what that maximum is and is not: the chain enforces the last
+two — the source floor in `verifyPacket`, the receiver's value at commit —
+while the send-side value, though logged and proven, is deliberately not
+enforced, so it binds this worker and nothing else. `verifyPacket` is
+permissionless, so a third party can submit a shallower proof and have the
+packet committed at any depth that meets this DVN's floor and the receive
+config. The deploy-time warning checks only
 the chain's default ULN config; onboarding checks do not replace this job-time
 read. Requirements above 65,535 cannot be proven (FDC's field is `uint16`).
 Both entry points reject them (`ConfirmationsExceedFdcMax`): the send side for

@@ -13,8 +13,9 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
 - `FdcVerifierDVN` — UUPS verifier (behind `FdcVerifierDVNProxy`) that proves,
   with an FDC `EVMTransaction` attestation, the `JobAssigned` log its source
   instance wrote in `assignJob`, and forwards the vote to `ReceiveUln302`. The
-  log holds the packet header and payload hash only, so a proof's size does
-  not depend on the message or the options. `assignJob` logs a job only
+  log holds the packet header, the payload hash and the job's confirmations,
+  never the message or the options, so a proof's size does not depend on
+  them. `assignJob` logs a job only
   inside the `EndpointV2` send it describes, from the sending OApp's
   selected library; the implementation takes that Endpoint in its
   constructor. Sources configured per LayerZero endpoint id; a

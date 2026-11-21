@@ -48,7 +48,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
 
     // Independent copies of production constants (fixtures must not read
     // them from the contract under test).
-    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32)");
+    bytes32 private constant JOB_ASSIGNED_SIG_T = keccak256("JobAssigned(bytes,bytes32,uint64)");
     bytes32 private constant EVM_TX_TYPE_T = bytes32("EVMTransaction");
 
     // Packet field fixtures. Nonce 1: the real Endpoint's execution path
@@ -118,7 +118,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     uint256 private constant VERIFY_GAS_BUDGET = 350_000;
     uint256 private constant VERIFY_CALL_DATA_BUDGET = 8_000;
 
-    // Regression ceiling on the stable fixture, a few percent above the 101,371
+    // Regression ceiling on the stable fixture, a few percent above the 101,654
     // it reports today. The budget alone leaves enough slack that execution
     // could triple and still pass.
     uint256 private constant STABLE_GAS_CEILING = 108_000;
@@ -126,7 +126,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
     // The worst case the configured budgets must cover: a proof deep enough
     // for 65,536 attestations in one round - FDC rounds hold orders of
     // magnitude fewer. The proven log carries neither the message nor the
-    // options, so nothing else varies. Encodes to 1,924 bytes today.
+    // options, so nothing else varies. Encodes to 1,956 bytes today.
     uint256 private constant MAX_PROOF_DEPTH = 16;
 
     // The worst case must both fit the configured budget and leave half of it
@@ -266,7 +266,7 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         // solhint-disable-next-line check-send-result
         endpoint.send(MessagingParams(LOCAL_EID, receiverB32, _message(), "", false), address(this));
         Vm.Log memory job = _onlyJob(vm.getRecordedLogs(), address(source));
-        assertEq(job.data.length, 192, "job log is not fixed-size");
+        assertEq(job.data.length, 224, "job log is not fixed-size");
         // solhint-disable-next-line no-console
         console2.log("assignJob gas inside a real send:", sendLib.lastAssignJobGas());
 
@@ -277,7 +277,9 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
         proof.data.responseBody.events[0].data = job.data;
         dvn.verifyPacket(proof);
 
-        (bytes memory header, bytes32 payloadHash) = abi.decode(job.data, (bytes, bytes32));
+        (bytes memory header, bytes32 payloadHash, uint64 confirmations) =
+            abi.decode(job.data, (bytes, bytes32, uint64));
+        assertEq(confirmations, REQ_CONFS, "the log does not carry the assigned confirmations");
         uln.commitVerification(header, payloadHash);
         endpoint.lzReceive(Origin(LOCAL_EID, _selfB32(), 1), address(oapp), _loopbackGuid(1), _message(), "");
         assertEq(oapp.lastMessage(), _message(), "the logged job did not deliver");
@@ -706,7 +708,8 @@ contract FdcVerifierDVNUlnIntegrationTest is Test {
             logIndex: LOG_INDEX,
             emitterAddress: SRC_DVN,
             topics: topics,
-            data: abi.encode(_headerForNonce(_nonce), _payloadHash()),
+            // The log is the send's: a deeper re-proof changes only the request.
+            data: abi.encode(_headerForNonce(_nonce), _payloadHash(), uint64(REQ_CONFS)),
             removed: false
         });
 

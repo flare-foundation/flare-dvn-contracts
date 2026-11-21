@@ -187,7 +187,7 @@ repository; this repo cannot enforce or verify them.
   `provideInput` false. Anything more adds bytes the price does not cover:
   the transaction's other logs, or its calldata, which holds the options a
   sender can pad.
-- It proves at least the greatest of the sender's, this DVN's and the
+- It picks how deep to prove from the sender's, this DVN's and the
   receiver's confirmation requirements — a security rule rather than a
   pricing one, so it lives in
   [the message lifecycle](./MessageLifecycle.md#proving-deep-enough).
@@ -195,7 +195,7 @@ repository; this repo cannot enforce or verify them.
 ### Proof size
 
 What an OApp sends does not move the cost: requested as above, the proof
-carries the packet header and payload hash only. Only the Merkle proof's depth varies, and the
+carries the packet header, the payload hash and the job's confirmations only. Only the Merkle proof's depth varies, and the
 budget tests size the inputs for a proof deep enough for 65,536 attestations
 in one round, more than any FDC round holds.
 

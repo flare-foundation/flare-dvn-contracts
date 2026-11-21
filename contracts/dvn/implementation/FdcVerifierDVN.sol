@@ -36,12 +36,12 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
 
     uint256 public constant FDC_PROTOCOL_ID = 200;
     bytes32 public constant EVM_TRANSACTION_ATTESTATION_TYPE = bytes32("EVMTransaction");
-    bytes32 public constant JOB_ASSIGNED_SIG = keccak256("JobAssigned(bytes,bytes32)");
+    bytes32 public constant JOB_ASSIGNED_SIG = keccak256("JobAssigned(bytes,bytes32,uint64)");
     uint256 public constant PACKET_HEADER_LENGTH = 81;
 
-    // `JobAssigned`'s ABI head is two words, so the header always starts
+    // `JobAssigned`'s ABI head is three words, so the header always starts
     // here. Any other value is a crafted envelope, not an encoding.
-    uint256 public constant JOB_ASSIGNED_DATA_OFFSET = 0x40;
+    uint256 public constant JOB_ASSIGNED_DATA_OFFSET = 0x60;
     uint8 public constant PACKET_VERSION = 1;
     uint8 public constant TX_STATUS_SUCCESS = 1;
 
@@ -184,7 +184,7 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         _fee = _quote(_param.dstEid, _param.confirmations, _param.sender, _options);
         // The destination proves this log rather than PacketSent, which also
         // carries the message and the options.
-        emit JobAssigned(_param.packetHeader, _param.payloadHash);
+        emit JobAssigned(_param.packetHeader, _param.payloadHash, _param.confirmations);
     }
 
     /// @inheritdoc IIFdcVerifierDVN
@@ -512,7 +512,8 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
     // Slices the header out of the log's ABI tuple, keeping it in calldata for
     // PacketV1Codec and verify(); abi.decode would copy to memory. The offset
     // is pinned because an in-bounds crafted one would select other bytes
-    // rather than revert.
+    // rather than revert. The third head word, the job's confirmations, is
+    // for the worker and not enforced.
     function _jobFromEventData(
         bytes calldata _data
     )

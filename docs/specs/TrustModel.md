@@ -195,10 +195,11 @@ permissionless, so anyone holding a valid proof can submit it.
 One consequence is worth stating plainly: a vote lands at whatever depth the
 submitted proof carries, bounded below only by this DVN's per-source floor
 and, at commit, by the receiver's own `confirmations`. The send-side
-`confirmations` an OApp pays for is not among them — it is source-chain
-calldata, absent from the attested log, so no destination-chain check can
-reach it. It binds the worker as a service commitment; the chain enforces the
-other two. See [the integration guide](./Integration.md).
+`confirmations` an OApp pays for is not among them. `JobAssigned` logs it for
+the worker, but `verifyPacket` deliberately does not enforce it: the logged
+value is fixed at send, so one set too high would strand packets already sent
+even after the OApp lowered it. It binds the worker as a service commitment;
+the chain enforces the other two. See [the integration guide](./Integration.md).
 
 ## What a logged job stands for
 
