@@ -170,35 +170,37 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
-1. Calls `relay.verify` with **no value**. `verifyPacket` is non-payable and
-   computes no fee: every supported deployment charges this DVN nothing for
-   protocol 200 — a mirror because it exempts this DVN, a home Relay because
-   its fee is zero by construction and cannot be set. The fail-closed case
-   is a mirror whose exemption lapses while its fee is nonzero: the Relay
-   rejects the zero-value call rather than being paid. Paying Relay fees
-   would first require a separately audited DVN upgrade. See
-   [deployment](docs/deployment.md) for the check that enforces the
-   exemption.
-2. Verifies the FDC attestation leaf against the `Relay` Merkle root
-   (`relay.verify`). Authenticity follows the configured Relay: native Flare
-   consensus, or the mirror trust described in the trust model.
-3. Validates the attested response shape: attestation type is `EVMTransaction`,
+1. Validates the attested response shape: attestation type is `EVMTransaction`,
    `listEvents` is set, exactly one requested and one returned log with
    matching index, transaction status is success, and the log is not removed.
-4. Confirms the single event is `JobAssigned` and reads the packet header
+2. Confirms the single event is `JobAssigned` and reads the packet header
    (exactly 81 bytes) and payload hash from it. The log holds only those and
    the job's confirmations, which `verifyPacket` does not read, so the
    proof's size does not depend on the message or the options.
-5. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
+3. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
    from calldata, and checks the packet version and that the destination EID is
    this chain (`localEid`). Using their library rather than replicating the
    offsets keeps one definition of the wire format — the same one
    `ReceiveUln302` parses the header with.
-6. Loads the `SrcConfig` for the header's source EID (must be configured)
+4. Loads the `SrcConfig` for the header's source EID (must be configured)
    and checks the attestation source id, that the requested confirmations meet
    the config's floor (stronger proofs are accepted), and that the emitter is
    this DVN's proxy on that chain (`srcDvn`).
-7. Requires the submission to create or **strengthen** this DVN's live ULN vote
+5. Verifies the FDC attestation leaf against the `Relay` Merkle root
+   (`relay.verify`), only now, so a mirror's fee exemption checks only
+   responses claiming one of this DVN's jobs; the Relay decides whether the
+   claim is genuine. Authenticity follows the configured Relay: native
+   Flare consensus, or the mirror trust described in the trust model. The
+   call carries **no value**. `verifyPacket` is non-payable
+   and computes no fee: every supported deployment charges this DVN nothing
+   for protocol 200 — a mirror because it exempts this DVN, a home Relay
+   because its fee is zero by construction and cannot be set. The
+   fail-closed case is a mirror whose exemption lapses while its fee is
+   nonzero: the Relay rejects the zero-value call rather than being paid.
+   Paying Relay fees would first require a separately audited DVN upgrade.
+   See [deployment](docs/deployment.md) for the check that enforces the
+   exemption.
+6. Requires the submission to create or **strengthen** this DVN's live ULN vote
    (no-downgrade guard; a redundant submission reverts with `AlreadyVerified`
    atomically — the gas is still spent), then calls
    `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —

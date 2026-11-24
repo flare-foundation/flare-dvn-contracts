@@ -262,19 +262,20 @@ chain.*
 
 `FdcVerifierDVN.verifyPacket(proof)` — **permissionless** and **non-payable**
 (anyone with a valid proof may call; `whenNotPaused` is the only gate):
-1. `relay.verify(FDC_PROTOCOL_ID=200, votingRound, leaf, merkleProof)` with
-   **no value** — proves the attestation against the FDC root. The DVN
-   computes no fee and carries none: every supported deployment charges it
-   nothing for protocol 200, so verification costs the caller only gas.
-   If a mirror loses its exemption while requiring a nonzero fee, it
-   rejects the zero-value call and the whole verification fails closed. If
-   anything later reverts, so does this call (the gas is still spent).
-2. Validate the attestation shape and decode the job: exactly one requested
+1. Validate the attestation shape and decode the job: exactly one requested
    and returned event, successful transaction, non-removed `JobAssigned` log
    with the right signature, an 81-byte header, supported version, and
    destination EID == this chain. The payload hash is taken as logged.
-3. Check the **source config** (`fdcSourceId`, `srcDvn` == the
+2. Check the **source config** (`fdcSourceId`, `srcDvn` == the
    `JobAssigned` emitter, `requiredConfirmations` floor).
+3. `relay.verify(FDC_PROTOCOL_ID=200, votingRound, leaf, merkleProof)` with
+   **no value** — proves the attestation against the FDC root. Unrelated
+   attestations are rejected before this fee-exempt call. The DVN computes
+   no fee and carries none: every supported deployment charges it nothing
+   for protocol 200, so verification costs the caller only gas. If a mirror
+   loses its exemption while requiring a nonzero fee, it rejects the
+   zero-value call and the whole verification fails closed. If anything
+   later reverts, so does this call (the gas is still spent).
 4. **No-downgrade guard** on the live vote, then forward:
    `ReceiveUln302.verify(header, payloadHash, provenConfirmations)` and emit
    `Verified`.

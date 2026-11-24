@@ -1765,6 +1765,15 @@ contract FdcVerifierDVNTest is Test {
         dvn.verifyPacket(proof);
     }
 
+    function testVerifyPacketChecksTheJobBeforeTheRelay() public {
+        // Unrelated attestations are rejected before the fee-exempt Relay call.
+        relay.setVerifyRevert(true);
+        IEVMTransaction.Proof memory proof = _validProof();
+        proof.data.responseBody.events[0].emitterAddress = address(0xBAD);
+        vm.expectRevert(abi.encodeWithSelector(IFdcVerifierDVN.WrongEmitter.selector, address(0xBAD)));
+        dvn.verifyPacket(proof);
+    }
+
     // ── verifyPacket: response-envelope reverts ───────────────────────────────
 
     function testVerifyPacketRevertWrongAttestationType() public {

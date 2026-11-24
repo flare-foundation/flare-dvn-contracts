@@ -141,9 +141,12 @@ depends on the Relay's role:
 the DVN on that Relay's fee-exemption allowlist before it verifies there,
 and to keep it there for as long as it does.** Free verification by this DVN
 is a deliberate decision, not an accident of how a Relay happens to be
-configured. The exemption is accordingly a deployment precondition rather
-than a nicety: it is asserted against the DVN's own address before a
-deployment is recorded, and it stays set from then on.
+configured. Anyone may call `verifyPacket`, so the exemption serves every
+caller; `verifyPacket` checks the claimed job before asking the Relay, so
+the only proofs checked for free claim one of this DVN's jobs. The
+exemption is accordingly a deployment precondition rather than a nicety: it
+is asserted against the DVN's own address before a deployment is recorded,
+and it stays set from then on.
 [Deployment](../deployment.md) covers that check; [the operator
 runbook](../operations.md) covers the one case that needs it set again, a
 replacement mirror Relay. Paid Relay verification is not planned: the

@@ -112,20 +112,6 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
         external
         whenNotPaused
     {
-        // The canonical Relay reverts internally on an invalid Merkle proof;
-        // InvalidProof() only fires if a Relay returns false without
-        // reverting. A bad proof reverts this call either way.
-        bytes32 leaf = keccak256(abi.encode(_proof.data));
-        require(
-            relay.verify(
-                FDC_PROTOCOL_ID,
-                _proof.data.votingRound,
-                leaf,
-                _proof.merkleProof
-            ),
-            InvalidProof()
-        );
-
         IEVMTransaction.Event calldata jobAssigned = _validateJobAssignedLog(_proof.data);
 
         (bytes calldata header, bytes32 payloadHash) = _jobFromEventData(jobAssigned.data);
@@ -144,6 +130,20 @@ contract FdcVerifierDVN is IIFdcVerifierDVN, PausableWithRoles, UUPSUpgradeable 
             WrongConfirmations(provenConfirmations, config.requiredConfirmations)
         );
         require(jobAssigned.emitterAddress == config.srcDvn, WrongEmitter(jobAssigned.emitterAddress));
+
+        // Unrelated attestations are rejected before the fee-exempt Relay call.
+        // The canonical Relay reverts internally on an invalid Merkle proof;
+        // InvalidProof() only fires if a Relay returns false without
+        // reverting. A bad proof reverts this call either way.
+        require(
+            relay.verify(
+                FDC_PROTOCOL_ID,
+                _proof.data.votingRound,
+                keccak256(abi.encode(_proof.data)),
+                _proof.merkleProof
+            ),
+            InvalidProof()
+        );
 
         // ReceiveUln302.verify overwrites this DVN's live vote; accept only
         // a new or stronger vote. A commit clears it when the config it
