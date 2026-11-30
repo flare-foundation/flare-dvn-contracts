@@ -48,6 +48,16 @@ script` leaves out only `*.t.sol` and `*.s.sol` files.
 |---|---|---|
 | `FdcVerifierDVN` | `0x66ac19d9be751c255fc68d0ed45266cf88898f8d18e0056d93c5fa72240efc42` | `endpoint` (3496, 32), (5161, 32); `__self` (5257, 32), (5445, 32) |
 
+### Deployments
+
+Matched by `pnpm verify_dvn <network>`, as for v1 below.
+
+| Chain | Implementation | Address | Matched |
+|---|---|---|---|
+| Coston2 | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 51/51 |
+| Sepolia | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 52/52 |
+| Arbitrum Sepolia | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 52/52 |
+
 ## build-info-v1
 
 | | |
@@ -90,11 +100,8 @@ rather than a claim recorded once.
 
 | Chain | Implementation | Address | Matched |
 |---|---|---|---|
-| Coston2 | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 36/36 |
 | Coston2 | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 36/36 |
-| Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 37/37 |
 | Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 37/37 |
-| Arbitrum Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-29, 42/42 |
 | Arbitrum Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-29, 42/42 |
 
 Each implementation carries the same address on all three chains. Only the
