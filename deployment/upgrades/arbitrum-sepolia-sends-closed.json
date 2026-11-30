@@ -5,7 +5,8 @@
   "meta": {
     "name": "Close sends and queue the FdcVerifierDVN upgrade on arbitrum-sepolia",
     "description": "removeMessageLibs executes now. upgradeToAndCall, setSrcConfigs and addMessageLibs are queued; after the timelock executeTimelockedCall them in that order, addMessageLibs only after every chain is upgraded.",
-    "createdFromSafeAddress": "0x7F40b5B310c6CCfd6025D9bFc1FE6dB30aa0741b"
+    "createdFromSafeAddress": "0x7F40b5B310c6CCfd6025D9bFc1FE6dB30aa0741b",
+    "checksum": "0xc5671c3eb76a4cd522a35ecbc4b0ee500af1052b89d361f93896f1a800cf35b4"
   },
   "transactions": [
     {

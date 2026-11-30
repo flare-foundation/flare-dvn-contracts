@@ -5,7 +5,8 @@
   "meta": {
     "name": "Close sends and queue the FdcVerifierDVN upgrade on coston2",
     "description": "removeMessageLibs executes now. upgradeToAndCall, setSrcConfigs and addMessageLibs are queued; after the timelock executeTimelockedCall them in that order, addMessageLibs only after every chain is upgraded.",
-    "createdFromSafeAddress": "0xC83Ec6a4aFf2099942836860A28C7e248Fabc32C"
+    "createdFromSafeAddress": "0xC83Ec6a4aFf2099942836860A28C7e248Fabc32C",
+    "checksum": "0x673a3a6ad8aafe5740cd5a8d985c1f6a6d35749e3581f5d601f45f6a30477e04"
   },
   "transactions": [
     {
