@@ -188,8 +188,14 @@ contract DeployDvnStack is Script {
     // only on the fork it simulates against.
     function prepareUpgrade(string calldata _expectedNetwork) external {
         _requireNetwork(_expectedNetwork);
-        // A failed run must not leave an earlier candidate's batch behind.
-        string memory batch = string.concat("deployment/upgrades/", _expectedNetwork, ".json");
+        // A failed run must not leave an earlier candidate's batch behind. The
+        // batch is written unchecked; the wrapper moves it to `<network>.json`
+        // only once it carries its checksum.
+        string memory signed = string.concat("deployment/upgrades/", _expectedNetwork, ".json");
+        string memory batch = string.concat("deployment/upgrades/", _expectedNetwork, ".unchecked.json");
+        if (vm.exists(signed)) {
+            vm.removeFile(signed);
+        }
         if (vm.exists(batch)) {
             vm.removeFile(batch);
         }
@@ -1289,7 +1295,7 @@ contract DeployDvnStack is Script {
                 "]}\n"
             )
         );
-        console2.log(string.concat("Safe batch of the owner's calls: ", _path));
+        console2.log(string.concat("Safe batch of the owner's calls, before its checksum: ", _path));
     }
 
     function _safeTransaction(

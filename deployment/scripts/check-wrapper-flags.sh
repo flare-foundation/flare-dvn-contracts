@@ -52,6 +52,26 @@ check "deploy-dvn.sh verifies this run's output" 'verify-deployment\.ts "\$NETWO
 # shellcheck disable=SC2016
 check "prepare-dvn-upgrade.sh verifies the recorded implementation" \
   'verify-deployment\.ts "\$NETWORK" --implementation-only' "deployment/scripts/prepare-dvn-upgrade.sh"
+# The path that gets signed only ever holds a checksummed batch: the script
+# writes it unchecked elsewhere, and the rename after the checksum publishes
+# it. An interrupted run can leave only the unchecked file and the checksum's
+# partial write, which the next run clears before anything can fail.
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh clears an interrupted run's files first" \
+  '^rm -f "\$BATCH" "\$UNCHECKED" "\$UNCHECKED\.tmp"$' "deployment/scripts/prepare-dvn-upgrade.sh"
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh checksums the unchecked batch" \
+  'checksum-safe-batch\.ts "\$UNCHECKED"' "deployment/scripts/prepare-dvn-upgrade.sh"
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh publishes the batch only by renaming it" \
+  '^mv "\$UNCHECKED" "\$BATCH"$' "deployment/scripts/prepare-dvn-upgrade.sh"
+if awk '/checksum-safe-batch\.ts "\$UNCHECKED"/ { c = NR } /^mv "\$UNCHECKED" "\$BATCH"$/ { m = NR } END { exit !(c && m && c < m) }' \
+  deployment/scripts/prepare-dvn-upgrade.sh; then
+  echo "ok    prepare-dvn-upgrade.sh renames only after the checksum"
+else
+  echo "FAIL  prepare-dvn-upgrade.sh renames only after the checksum" >&2
+  failed=1
+fi
 
 # The mock's wrapper is a second front door to a deploy, with no
 # canonical-deployer check behind it to catch a wrong signer after the fact -

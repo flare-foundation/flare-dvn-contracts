@@ -7,6 +7,9 @@ broadcast/
 dependencies/
 forge-deploy-output.txt
 deployment/deploys/local.json
+# A batch before its checksum, and the checksum tool's partial write.
+deployment/upgrades/*.unchecked.json
+deployment/upgrades/*.tmp
 
 # coverage
 coverage/

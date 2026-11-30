@@ -21,7 +21,9 @@ if [[ ! "$NETWORK" =~ ^[a-z0-9-]+$ ]]; then
 fi
 # Before any check can fail, so a failed run never leaves an earlier
 # candidate's batch to be signed.
-rm -f "deployment/upgrades/$NETWORK.json"
+BATCH="deployment/upgrades/$NETWORK.json"
+UNCHECKED="deployment/upgrades/$NETWORK.unchecked.json"
+rm -f "$BATCH" "$UNCHECKED" "$UNCHECKED.tmp"
 CHAIN="${NETWORK%-staging}"
 NETWORK_UPPER=$(echo "$CHAIN" | tr '[:lower:]-' '[:upper:]_')
 RPC_ENV_VAR="${NETWORK_UPPER}_RPC_URL"
@@ -52,3 +54,11 @@ forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --rpc-url "${!RPC_ENV_VAR}" \
   --offline \
   --sig "prepareUpgrade(string)" "$NETWORK"
+
+# Transaction Builder warns on importing a batch without its checksum. The
+# script writes the batch unchecked; it reaches the path that gets signed only
+# by the rename, once checksummed, so an interrupted run leaves nothing there.
+pnpm exec tsx deployment/scripts/checksum-safe-batch.ts "$UNCHECKED" \
+  || { rm -f "$UNCHECKED"; exit 1; }
+mv "$UNCHECKED" "$BATCH"
+echo "Safe batch of the owner's calls: $BATCH"

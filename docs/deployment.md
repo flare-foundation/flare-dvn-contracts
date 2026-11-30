@@ -505,10 +505,21 @@ executed by another account once the timelock has passed, the upgrade
 first, and read back to check that every source holds its config and that
 nothing else moved. It signs nothing. The calls go to
 `deployment/upgrades/<network>.json` as a Safe Transaction Builder batch,
-and the run prints the `executeTimelockedCall` calls that follow, in the
-order to send them. A run deletes the network's earlier batch first, so a
-failed one leaves none behind. An upgrade that needs migration data is not
-covered: the upgrade call carries none.
+with the checksum Transaction Builder verifies on import, and the run
+prints the `executeTimelockedCall` calls that follow, in the order to send
+them. A run deletes the network's earlier batch first, and the batch
+reaches that path only once it carries its checksum, so a failed or
+interrupted run leaves none behind. Run only one `prepare_dvn_upgrade` per
+network at a time in a given checkout: runs share those paths, and each
+reads the chain's sources, so two overlapping runs can publish either one's
+batch. An upgrade that needs migration data is not covered: the upgrade
+call carries none.
+
+The checksum covers every field except the batch's name, and not the order
+of keys. A batch whose transactions or other fields were edited by hand
+imports with a warning that it changed since it was saved; `pnpm exec tsx
+deployment/scripts/checksum-safe-batch.ts <batch>` gives it a checksum
+again, so check its calls before running that.
 
 ## Recovering from an interrupted run
 
