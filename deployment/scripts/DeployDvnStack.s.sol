@@ -2,7 +2,9 @@
 pragma solidity ^0.8.35;
 
 import {Script, console2} from "forge-std/Script.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Create3} from "@openzeppelin/contracts/utils/Create3.sol";
 import {IRelay} from "flare-periphery/src/flare/IRelay.sol";
 import {UlnBase, UlnConfig} from "@layerzerolabs/lz-evm-messagelib-v2/contracts/uln/UlnBase.sol";
@@ -16,6 +18,7 @@ import {IFdcVerifierDVN} from "../../contracts/userInterfaces/IFdcVerifierDVN.so
 import {IFdcDVNFeeLib} from "../../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {IIFdcDVNFeeLib} from "../../contracts/dvn/interface/IIFdcDVNFeeLib.sol";
 import {OwnableWithTimelock} from "../../contracts/utils/implementation/OwnableWithTimelock.sol";
+import {IOwnableWithTimelock} from "../../contracts/userInterfaces/IOwnableWithTimelock.sol";
 import {IRelayFeeExemption} from "../interface/IRelayFeeExemption.sol";
 import {ICreate3Factory} from "../interface/ICreate3Factory.sol";
 import {Create3FactoryCode} from "./Create3FactoryCode.sol";
@@ -44,6 +47,11 @@ import {Create3FactoryCode} from "./Create3FactoryCode.sol";
  *      the contracts deployed here - independent of each other: the timelock is armed
  *      where the config gives a nonzero duration, ownership transferred
  *      where it names an owner that is neither zero nor the deployer.
+ *
+ * Two more entry points serve an upgrade of a deployed stack's verifier:
+ * `deployImplementation` deploys the new implementation alone, and
+ * `prepareUpgrade` writes the owner's calls that queue it and rehearses them
+ * on a fork (docs/operations.md, "Upgrades").
  *
  * Helpers keep run() small enough for non-via-IR coverage builds.
  */
@@ -144,27 +152,15 @@ contract DeployDvnStack is Script {
     /// @notice Reverts when a JSON integer exceeds the target width.
     error ConfigValueOutOfRange(uint256 value, uint8 bits);
 
-    // `_expectedNetwork` is the deployer's intent and names the config; its
-    // chain must be the one behind --rpc-url. A mismatch means the wrong RPC
-    // URL.
     function run(string calldata _expectedNetwork) external {
         // Whatever forge signs with: --private-key, --account or --ledger, so
         // the keystore and hardware-wallet paths both work. Forge's unsigned
         // default sender fails the canonical-deployer check on real networks.
         address deployer = msg.sender;
 
-        (string memory chain, bool staging) = _splitNetworkName(_expectedNetwork);
-        string memory network = _network();
-        require(
-            keccak256(bytes(chain)) == keccak256(bytes(network)),
-            string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", network)
-        );
+        (string memory network, bool staging) = _requireNetwork(_expectedNetwork);
         _requireCanonicalDeployer(network, deployer);
-        console2.log(string.concat("NETWORK: ", _expectedNetwork));
-        string memory config = vm.readFile(
-            string.concat("deployment/chain-config/", _expectedNetwork, ".json")
-        );
-        _requirePinnedEndpoint(config);
+        string memory config = _readConfig(_expectedNetwork);
 
         // Explicit, so the broadcast signer is provably the checked account
         // rather than aligning with it by default.
@@ -173,6 +169,41 @@ contract DeployDvnStack is Script {
         vm.stopBroadcast();
 
         _logDeploymentInfo();
+    }
+
+    // Any account may sign: an implementation is a nonce deployment, and the
+    // proxy OApps configure is not touched until its owner upgrades it.
+    function deployImplementation(string calldata _expectedNetwork) external {
+        _requireNetwork(_expectedNetwork);
+        string memory config = _readConfig(_expectedNetwork);
+
+        vm.startBroadcast(msg.sender);
+        _deployImplementation(config);
+        vm.stopBroadcast();
+
+        _logImplementation(dvnImplementation, "FdcVerifierDVN");
+    }
+
+    // Run without --broadcast: it sends nothing, and impersonates the owner
+    // only on the fork it simulates against.
+    function prepareUpgrade(string calldata _expectedNetwork) external {
+        _requireNetwork(_expectedNetwork);
+        // A failed run must not leave an earlier candidate's batch behind.
+        string memory batch = string.concat("deployment/upgrades/", _expectedNetwork, ".json");
+        if (vm.exists(batch)) {
+            vm.removeFile(batch);
+        }
+        string memory config = _readConfig(_expectedNetwork);
+        string memory record = vm.readFile(string.concat("deployment/deploys/", _expectedNetwork, ".json"));
+        address proxy = _recordedAddress(record, "FdcVerifierDVN");
+        address implementation = _recordedAddress(record, "FdcVerifierDVNImplementation");
+        (bytes memory upgradeCall, bytes memory srcConfigsCall) = _prepareUpgrade(config, proxy, implementation);
+        // The rehearsal left both as they were.
+        address owner = FdcVerifierDVN(proxy).owner();
+        bool timelocked = FdcVerifierDVN(proxy).getTimelockDurationSeconds() > 0;
+
+        _logUpgrade(proxy, owner, implementation, upgradeCall, srcConfigsCall, timelocked);
+        _writeSafeBatch(_expectedNetwork, batch, owner, proxy, upgradeCall, srcConfigsCall, timelocked);
     }
 
     // The whole orchestration, broadcast-free, so tests can drive it with
@@ -406,6 +437,21 @@ contract DeployDvnStack is Script {
         }
     }
 
+    // The verifier implementation alone, held to the checks _deployDvn makes.
+    function _deployImplementation(
+        string memory _config
+    )
+        internal
+    {
+        address endpointV2 = vm.parseJsonAddress(_config, ".endpointV2");
+        _checkEndpoint(
+            endpointV2,
+            _toUint32(vm.parseJsonUint(_config, ".localEid")),
+            vm.parseJsonAddress(_config, ".receiveUln302")
+        );
+        dvnImplementation = address(new FdcVerifierDVN(endpointV2));
+    }
+
     // Each chain's EndpointV2, kept apart from the chain configs: nothing on
     // chain names the real one, and the candidate answers the other checks
     // itself. Local is unpinned.
@@ -436,46 +482,57 @@ contract DeployDvnStack is Script {
     )
         internal
     {
-        address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
-        // The setter takes the whole batch, so size the arrays first.
-        uint256 srcConfigCount = 0;
-        while (_srcConfigExists(_config, srcConfigCount)) {
-            srcConfigCount++;
-        }
+        (uint32[] memory srcEids, IFdcVerifierDVN.SrcConfig[] memory srcConfigs) = _parseSrcConfigs(_config);
         // A source-less DVN still quotes and accepts send-side jobs but cannot
         // verify any inbound packet; valid only for a send-only chain or a
         // deploy that adds sources later via setSrcConfigs.
-        if (srcConfigCount == 0) {
+        if (srcEids.length == 0) {
             console2.log("WARNING: no sources configured - the DVN cannot verify inbound packets yet");
             return;
         }
         // srcDvn decides whose logs this DVN votes on, and a mesh shares one
         // address, so where the pin is active every source must name it.
         address meshDvn = _effectiveDvnPin(_configuredDvnPin());
-        uint32[] memory srcEids = new uint32[](srcConfigCount);
-        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](srcConfigCount);
-        for (uint256 i = 0; i < srcConfigCount; i++) {
+        address receiveUln302 = vm.parseJsonAddress(_config, ".receiveUln302");
+        for (uint256 i = 0; i < srcEids.length; i++) {
+            require(meshDvn == address(0) || srcConfigs[i].srcDvn == meshDvn, "srcDvn is not this mesh's DVN");
+            console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEids[i]), "..."));
+            _checkDefaultUlnConfirmations(receiveUln302, srcEids[i], srcConfigs[i].requiredConfirmations);
+        }
+        deployedDvn.setSrcConfigs(srcEids, srcConfigs);
+    }
+
+    // The config's sources, in the shape setSrcConfigs takes.
+    function _parseSrcConfigs(
+        string memory _config
+    )
+        internal view
+        returns (uint32[] memory _srcEids, IFdcVerifierDVN.SrcConfig[] memory _srcConfigs)
+    {
+        // The setter takes the whole batch, so size the arrays first.
+        uint256 count = 0;
+        while (_srcConfigExists(_config, count)) {
+            count++;
+        }
+        _srcEids = new uint32[](count);
+        _srcConfigs = new IFdcVerifierDVN.SrcConfig[](count);
+        for (uint256 i = 0; i < count; i++) {
             string memory path = string.concat(".srcConfigs[", vm.toString(i), "]");
-            uint16 requiredConfirmations = _toUint16(
-                vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
-            );
-            srcConfigs[i] = IFdcVerifierDVN.SrcConfig({
+            _srcConfigs[i] = IFdcVerifierDVN.SrcConfig({
                 fdcSourceId: vm.parseJsonBytes32(_config, string.concat(path, ".fdcSourceId")),
                 srcDvn: vm.parseJsonAddress(_config, string.concat(path, ".srcDvn")),
-                requiredConfirmations: requiredConfirmations
+                requiredConfirmations: _toUint16(
+                    vm.parseJsonUint(_config, string.concat(path, ".requiredConfirmations"))
+                )
             });
-            require(meshDvn == address(0) || srcConfigs[i].srcDvn == meshDvn, "srcDvn is not this mesh's DVN");
             uint32 srcEid = _toUint32(vm.parseJsonUint(_config, string.concat(path, ".srcEid")));
             // setSrcConfigs is an upsert, so a duplicated eid would silently
             // overwrite an earlier entry; reject it.
             for (uint256 j = 0; j < i; j++) {
-                require(srcEids[j] != srcEid, "duplicate srcEid in srcConfigs");
+                require(_srcEids[j] != srcEid, "duplicate srcEid in srcConfigs");
             }
-            srcEids[i] = srcEid;
-            console2.log(string.concat("Setting source config for srcEid ", vm.toString(srcEid), "..."));
-            _checkDefaultUlnConfirmations(receiveUln302, srcEid, requiredConfirmations);
+            _srcEids[i] = srcEid;
         }
-        deployedDvn.setSrcConfigs(srcEids, srcConfigs);
     }
 
     // 5. Grant pause roles before enabling the timelock or handing over
@@ -836,6 +893,35 @@ contract DeployDvnStack is Script {
         return Create3.computeAddress(keccak256(abi.encode(_deployer, _salt)), CREATE3_FACTORY);
     }
 
+    // `_expectedNetwork` is the operator's intent and names the config; its
+    // chain must be the one behind --rpc-url. A mismatch means the wrong RPC
+    // URL.
+    function _requireNetwork(
+        string calldata _expectedNetwork
+    )
+        internal view
+        returns (string memory _chain, bool _staging)
+    {
+        string memory asked;
+        (asked, _staging) = _splitNetworkName(_expectedNetwork);
+        _chain = _network();
+        require(
+            keccak256(bytes(asked)) == keccak256(bytes(_chain)),
+            string.concat("network mismatch: asked for ", _expectedNetwork, ", the RPC is ", _chain)
+        );
+    }
+
+    function _readConfig(
+        string calldata _expectedNetwork
+    )
+        internal view
+        returns (string memory _config)
+    {
+        console2.log(string.concat("NETWORK: ", _expectedNetwork));
+        _config = vm.readFile(string.concat("deployment/chain-config/", _expectedNetwork, ".json"));
+        _requirePinnedEndpoint(_config);
+    }
+
     function _network() internal view returns (string memory) {
         uint256 chainId = block.chainid;
         if (chainId == 114) {
@@ -946,6 +1032,280 @@ contract DeployDvnStack is Script {
                 )
             );
         }
+    }
+
+    // The owner's calls: the upgrade, and the config's rows for the sources
+    // whose srcDvn on chain is another address, as v1 stored the source's
+    // Endpoint there; empty when none is. Otherwise the sources must be the
+    // chain's, so that call changes nothing else.
+    function _prepareUpgrade(
+        string memory _config,
+        address _proxy,
+        address _implementation
+    )
+        internal
+        returns (bytes memory _upgradeCall, bytes memory _srcConfigsCall)
+    {
+        require(_proxy.code.length > 0, "the recorded DVN proxy has no code");
+        require(_implementation.code.length > 0, "the recorded implementation has no code");
+        require(_implementationOf(_proxy) != _implementation, "the proxy already runs the recorded implementation");
+        require(
+            FdcVerifierDVN(_implementation).endpoint() == vm.parseJsonAddress(_config, ".endpointV2"),
+            "the recorded implementation holds another endpoint"
+        );
+        (uint32[] memory srcEids, IFdcVerifierDVN.SrcConfig[] memory srcConfigs) = _parseSrcConfigs(_config);
+        bool[] memory rewrite = _requireTheChainsSources(FdcVerifierDVN(_proxy), srcEids, srcConfigs);
+
+        _upgradeCall = abi.encodeCall(FdcVerifierDVN.upgradeToAndCall, (_implementation, ""));
+        _srcConfigsCall = _rewriteCall(srcEids, srcConfigs, rewrite);
+        _rehearseUpgrade(FdcVerifierDVN(_proxy), _upgradeCall, _srcConfigsCall);
+        for (uint256 i = 0; i < srcEids.length; i++) {
+            (bytes32 fdcSourceId, address srcDvn, uint16 requiredConfirmations) =
+                FdcVerifierDVN(_proxy).srcConfigs(srcEids[i]);
+            require(
+                fdcSourceId == srcConfigs[i].fdcSourceId && srcDvn == srcConfigs[i].srcDvn
+                    && requiredConfirmations == srcConfigs[i].requiredConfirmations,
+                "rehearsal: a source does not hold its config"
+            );
+        }
+    }
+
+    // setSrcConfigs with the marked rows only, so the batch writes back nothing
+    // it did not have to.
+    function _rewriteCall(
+        uint32[] memory _srcEids,
+        IFdcVerifierDVN.SrcConfig[] memory _srcConfigs,
+        bool[] memory _rewrite
+    )
+        internal pure
+        returns (bytes memory)
+    {
+        uint256 count = 0;
+        for (uint256 i = 0; i < _rewrite.length; i++) {
+            if (_rewrite[i]) {
+                count++;
+            }
+        }
+        if (count == 0) {
+            return "";
+        }
+        uint32[] memory srcEids = new uint32[](count);
+        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](count);
+        uint256 next = 0;
+        for (uint256 i = 0; i < _rewrite.length; i++) {
+            if (_rewrite[i]) {
+                srcEids[next] = _srcEids[i];
+                srcConfigs[next] = _srcConfigs[i];
+                next++;
+            }
+        }
+        return abi.encodeCall(FdcVerifierDVN.setSrcConfigs, (srcEids, srcConfigs));
+    }
+
+    // Marks the sources whose srcDvn has to be rewritten.
+    function _requireTheChainsSources(
+        FdcVerifierDVN _dvn,
+        uint32[] memory _srcEids,
+        IFdcVerifierDVN.SrcConfig[] memory _srcConfigs
+    )
+        internal view
+        returns (bool[] memory _rewrite)
+    {
+        // Together with the per-source match and the config's own duplicate
+        // check, the two sets are equal.
+        require(
+            _dvn.getConfiguredSrcEids().length == _srcEids.length, "the config names other sources than the chain"
+        );
+        _rewrite = new bool[](_srcEids.length);
+        for (uint256 i = 0; i < _srcEids.length; i++) {
+            (bytes32 fdcSourceId, address srcDvn, uint16 requiredConfirmations) = _dvn.srcConfigs(_srcEids[i]);
+            require(
+                fdcSourceId == _srcConfigs[i].fdcSourceId
+                    && requiredConfirmations == _srcConfigs[i].requiredConfirmations,
+                "a source's FDC id or floor is not the chain's"
+            );
+            // A mesh shares one address. Local lands wherever its key does.
+            require(block.chainid == 31337 || _srcConfigs[i].srcDvn == address(_dvn), "srcDvn is not this DVN");
+            _rewrite[i] = srcDvn != _srcConfigs[i].srcDvn;
+        }
+    }
+
+    // As on chain: queued by the owner, executed after the timelock by
+    // anyone, the upgrade first. A revert surfaces as it would on chain.
+    function _rehearseUpgrade(
+        FdcVerifierDVN _dvn,
+        bytes memory _upgradeCall,
+        bytes memory _srcConfigsCall
+    )
+        internal
+    {
+        bytes32 unchangedBefore = _upgradeKeeps(_dvn);
+        address owner = _dvn.owner();
+        uint256 delay = _dvn.getTimelockDurationSeconds();
+        bool rewriteSources = _srcConfigsCall.length > 0;
+        _callAs(owner, address(_dvn), _upgradeCall);
+        if (rewriteSources) {
+            _callAs(owner, address(_dvn), _srcConfigsCall);
+        }
+        if (delay > 0) {
+            vm.warp(block.timestamp + delay);
+            _dvn.executeTimelockedCall(_upgradeCall);
+            if (rewriteSources) {
+                _dvn.executeTimelockedCall(_srcConfigsCall);
+            }
+        }
+        require(_upgradeKeeps(_dvn) == unchangedBefore, "rehearsal: the upgrade changed other state");
+    }
+
+    // What the upgrade must leave alone, as the new code reads it.
+    function _upgradeKeeps(
+        FdcVerifierDVN _dvn
+    )
+        internal view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encode(
+                _dvn.owner(),
+                _dvn.getTimelockDurationSeconds(),
+                _dvn.isPaused(),
+                _dvn.getPausers(),
+                _dvn.getUnpausers(),
+                _dvn.localEid(),
+                _dvn.relay(),
+                _dvn.receiveUln302(),
+                _dvn.feeLib(),
+                _dvn.getMessageLibs(),
+                _dvn.getConfiguredSrcEids()
+            )
+        );
+    }
+
+    function _callAs(
+        address _from,
+        address _to,
+        bytes memory _data
+    )
+        internal
+    {
+        vm.prank(_from);
+        // Bubbles the revert, as the Safe would see it.
+        Address.functionCall(_to, _data);
+    }
+
+    function _implementationOf(
+        address _proxy
+    )
+        internal view
+        returns (address)
+    {
+        return address(uint160(uint256(vm.load(_proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
+    }
+
+    // The address save-deployed-addresses.ts recorded under `_name`.
+    function _recordedAddress(
+        string memory _record,
+        string memory _name
+    )
+        internal view
+        returns (address)
+    {
+        for (uint256 i = 0; vm.keyExistsJson(_record, string.concat("$[", vm.toString(i), "]")); i++) {
+            string memory entry = string.concat("$[", vm.toString(i), "]");
+            string memory name = vm.parseJsonString(_record, string.concat(entry, ".name"));
+            if (keccak256(bytes(name)) == keccak256(bytes(_name))) {
+                return vm.parseJsonAddress(_record, string.concat(entry, ".address"));
+            }
+        }
+        revert(string.concat("no ", _name, " in the deploy record"));
+    }
+
+    function _logUpgrade(
+        address _proxy,
+        address _owner,
+        address _implementation,
+        bytes memory _upgradeCall,
+        bytes memory _srcConfigsCall,
+        bool _timelocked
+    )
+        internal pure
+    {
+        console2.log("Rehearsed on a fork, through the timelock where there is one, and read back.");
+        console2.log("DVN proxy:     ", _proxy);
+        console2.log("Owner:         ", _owner);
+        console2.log("Upgrades to:   ", _implementation);
+        bool rewriteSources = _srcConfigsCall.length > 0;
+        console2.log("The owner queues, to the proxy, the upgrade:");
+        console2.logBytes(_upgradeCall);
+        if (rewriteSources) {
+            console2.log("and the source configs:");
+            console2.logBytes(_srcConfigsCall);
+        } else {
+            console2.log("Every source already names this DVN, so there are no source configs to queue.");
+        }
+        if (!_timelocked) {
+            console2.log("No timelock: these execute at once, and there is nothing to execute later.");
+            return;
+        }
+        console2.log("After the timelock, any account executes, to the proxy and in this order:");
+        console2.logBytes(abi.encodeCall(IOwnableWithTimelock.executeTimelockedCall, (_upgradeCall)));
+        if (rewriteSources) {
+            console2.logBytes(abi.encodeCall(IOwnableWithTimelock.executeTimelockedCall, (_srcConfigsCall)));
+        }
+    }
+
+    // The owner's calls as one batch for the Safe Transaction Builder.
+    function _writeSafeBatch(
+        string calldata _expectedNetwork,
+        string memory _path,
+        address _owner,
+        address _proxy,
+        bytes memory _upgradeCall,
+        bytes memory _srcConfigsCall,
+        bool _timelocked
+    )
+        internal
+    {
+        vm.createDir("deployment/upgrades", true);
+        vm.writeFile(
+            _path,
+            string.concat(
+                "{\"version\":\"1.0\",\"chainId\":\"",
+                vm.toString(block.chainid),
+                "\",\"createdAt\":",
+                vm.toString(vm.unixTime()),
+                _timelocked
+                    ? ",\"meta\":{\"name\":\"Queue the FdcVerifierDVN upgrade on "
+                    : ",\"meta\":{\"name\":\"Upgrade the FdcVerifierDVN on ",
+                _expectedNetwork,
+                _timelocked
+                    ? "\",\"description\":\"Then, after the timelock, executeTimelockedCall each, in this order.\","
+                    : "\",\"description\":\"No timelock: these execute at once.\",",
+                "\"createdFromSafeAddress\":\"",
+                vm.toString(_owner),
+                "\"},\"transactions\":[",
+                _safeTransaction(_proxy, _upgradeCall),
+                _srcConfigsCall.length > 0 ? string.concat(",", _safeTransaction(_proxy, _srcConfigsCall)) : "",
+                "]}\n"
+            )
+        );
+        console2.log(string.concat("Safe batch of the owner's calls: ", _path));
+    }
+
+    function _safeTransaction(
+        address _to,
+        bytes memory _data
+    )
+        internal pure
+        returns (string memory)
+    {
+        return string.concat(
+            "{\"to\":\"",
+            vm.toString(_to),
+            "\",\"value\":\"0\",\"data\":\"",
+            vm.toString(_data),
+            "\",\"contractMethod\":null,\"contractInputsValues\":null}"
+        );
     }
 
     function _logDeploymentInfo() internal view {

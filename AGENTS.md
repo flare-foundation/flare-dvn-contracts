@@ -117,12 +117,14 @@ pnpm audit:deps          # no high or critical advisory left unaccepted
 ```bash
 pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local
 pnpm deploy_dvn <chain>-staging   # that chain's staging stack
+pnpm deploy_dvn <network> --implementation-only   # a new verifier implementation
+pnpm prepare_dvn_upgrade <network>                # the owner's upgrade batch, rehearsed on a fork
 ```
 
 The [deployment guide](docs/deployment.md) is the reference: what a run does,
 the config schema, everything the run refuses and warns on, the two
 meshes and their pins, the staging stack beside production on each chain,
-post-broadcast verification, recovery from an
+post-broadcast verification, upgrading the verifier, recovery from an
 interrupted run, `Relay` onboarding, and the order production activation has
 to happen in. Read it before changing `DeployDvnStack` or the wrapper.
 

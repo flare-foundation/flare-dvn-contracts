@@ -43,6 +43,16 @@ check "the --resume rejection exits nonzero" 'exit 2'
 # nothing about a real run.
 check "deploy-dvn.sh runs the signer preflight" '^signer_preflight '
 
+# The gate before the record must read this run's addresses: without the
+# flag it reads the record, which still holds the previous run's.
+# shellcheck disable=SC2016
+check "deploy-dvn.sh verifies this run's output" 'verify-deployment\.ts "\$NETWORK" --forge-output'
+# The batch upgrades to whatever the record names, so that address is checked
+# against the frozen builds before the batch is written.
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh verifies the recorded implementation" \
+  'verify-deployment\.ts "\$NETWORK" --implementation-only' "deployment/scripts/prepare-dvn-upgrade.sh"
+
 # The mock's wrapper is a second front door to a deploy, with no
 # canonical-deployer check behind it to catch a wrong signer after the fact -
 # so the same classification has to run, and --resume has to be refused for the

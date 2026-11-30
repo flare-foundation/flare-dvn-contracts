@@ -10,6 +10,11 @@ import { addressWord, immutableNames, isCompiledRuntime } from "./reference-buil
 // final either way - this gates only the curated record, so a reorg, RPC
 // discontinuity or partially landed run is investigated instead of recorded.
 //
+// Usage: verify-deployment.ts <network> [--forge-output] [--implementation-only]
+// The addresses come from the network's record, or with --forge-output from
+// the run the deploy wrapper just made. --implementation-only checks a
+// verifier implementation deployed alone, before its proxy is upgraded to it.
+//
 // Reads default to the latest block: --slow already waited for each
 // transaction's confirmation. Set VERIFY_BLOCK_TAG=finalized for reorg-proof
 // reads at the cost of waiting out the chain's finality delay.
@@ -95,13 +100,53 @@ function checkEidSet(name: string, expected: number[], actual: readonly number[]
 }
 
 // The same forge-output convention the recorder parses; verification runs
-// first, so a mismatch stops the record from ever being written.
+// first, so a mismatch stops the record from ever being written. Exactly one
+// line per name: the recorder keeps the last, so with two this would check
+// one address and record another.
 function deployedAddress(output: string, name: string): `0x${string}` {
-  const match = output.match(new RegExp(`^\\s*DEPLOYED:\\s*${name},\\s*[^:]+:\\s*(0x[a-fA-F0-9]{40})$`, "m"));
-  if (!match?.[1]) {
-    throw new Error(`No DEPLOYED line for ${name} in forge output`);
+  const matches = [
+    ...output.matchAll(new RegExp(`^\\s*DEPLOYED:\\s*${name},\\s*[^:]+:\\s*(0x[a-fA-F0-9]{40})$`, "gm")),
+  ];
+  const address = matches[0]?.[1];
+  if (matches.length !== 1 || address === undefined) {
+    throw new Error(`Expected one DEPLOYED line for ${name} in forge output, found ${matches.length}`);
   }
-  return getAddress(match[1]);
+  return getAddress(address);
+}
+
+// Where each named address comes from: the run's output, which must be this
+// network's, or the record save-deployed-addresses.ts keeps. The recorder
+// saves every row of the output, so it may hold only the rows checked here.
+function addressSource(
+  network: string,
+  fromForgeOutput: boolean,
+  checked: readonly string[]
+): (name: string) => `0x${string}` {
+  if (fromForgeOutput) {
+    const output = fs.readFileSync("forge-deploy-output.txt", "utf8");
+    const runs = [...output.matchAll(/^\s*NETWORK:\s*([a-zA-Z0-9_-]+)/gm)].map((m) => m[1]);
+    if (runs.length !== 1 || runs[0] !== network) {
+      throw new Error(`forge-deploy-output.txt names ${runs.join(", ") || "no network"}, not one run on ${network}`);
+    }
+    // The recorder's own pattern, so a row it would save cannot escape this.
+    const rows = [...output.matchAll(/^\s*(?:DEPLOYED|WIRED):\s*([^,]+),\s*([^:]+):\s*(0x[a-fA-F0-9]{40})$/gm)]
+      .map((m) => (m[1] ?? "").trim())
+      .sort();
+    const expected = [...checked].sort();
+    if (rows.join(",") !== expected.join(",")) {
+      throw new Error(`forge-deploy-output.txt records [${rows.join(", ")}], expected [${expected.join(", ")}]`);
+    }
+    return (name) => deployedAddress(output, name);
+  }
+  const recordPath = `deployment/deploys/${network}.json`;
+  const record = JSON.parse(fs.readFileSync(recordPath, "utf8")) as { name: string; address: string }[];
+  return (name) => {
+    const entry = record.find((c) => c.name === name);
+    if (!entry) {
+      throw new Error(`No ${name} in ${recordPath}`);
+    }
+    return getAddress(entry.address);
+  };
 }
 
 // The frozen reference builds under deployment/build-info-v*/, which the
@@ -178,10 +223,13 @@ function matchingReferenceBuild(
 }
 
 async function main(): Promise<void> {
-  const network = process.argv[2];
+  const [network, ...flags] = process.argv.slice(2);
   const chainId = network === undefined ? undefined : CHAIN_IDS[chainOf(network)];
-  if (!network || chainId === undefined) {
-    throw new Error(`Usage: verify-deployment.ts <${Object.keys(CHAIN_IDS).join("|")}>[-staging]`);
+  const known = ["--forge-output", "--implementation-only"];
+  if (!network || chainId === undefined || flags.some((f) => !known.includes(f))) {
+    throw new Error(
+      `Usage: verify-deployment.ts <${Object.keys(CHAIN_IDS).join("|")}>[-staging] [--forge-output] [--implementation-only]`
+    );
   }
   const rpcEnv = rpcEnvVar(network);
   const rpcUrl = process.env[rpcEnv];
@@ -189,11 +237,14 @@ async function main(): Promise<void> {
     throw new Error(`${rpcEnv} is required`);
   }
 
-  const output = fs.readFileSync("forge-deploy-output.txt", "utf8");
-  const dvn = deployedAddress(output, "FdcVerifierDVN");
-  const dvnImplementation = deployedAddress(output, "FdcVerifierDVNImplementation");
-  const feeLib = deployedAddress(output, "FdcDVNFeeLib");
-  const feeLibImplementation = deployedAddress(output, "FdcDVNFeeLibImplementation");
+  const implementationOnly = flags.includes("--implementation-only");
+  const address = addressSource(
+    network,
+    flags.includes("--forge-output"),
+    implementationOnly
+      ? ["FdcVerifierDVNImplementation"]
+      : ["FdcVerifierDVN", "FdcVerifierDVNImplementation", "FdcDVNFeeLib", "FdcDVNFeeLibImplementation"]
+  );
   const config = JSON.parse(fs.readFileSync(`deployment/chain-config/${network}.json`, "utf8")) as {
     relay: string;
     receiveUln302: string;
@@ -228,6 +279,89 @@ async function main(): Promise<void> {
     check("an EndpointV2 is pinned for this chain", ENDPOINT_V2_PINS[chainId] !== undefined);
     checkEq("endpointV2 is the chain's pinned EndpointV2", ENDPOINT_V2_PINS[chainId], config.endpointV2);
   }
+
+  // A send library would match the config just as well, and no vote could
+  // be cast through it. MessageLibType.Receive is 1.
+  const checkReceiveLibrary = async (): Promise<void> => {
+    checkEq(
+      "receiveUln302 is a receive library",
+      1,
+      await client.readContract({
+        address: config.receiveUln302 as `0x${string}`,
+        abi: parseAbi(["function messageLibType() view returns (uint8)"]),
+        functionName: "messageLibType",
+        ...at,
+      })
+    );
+  };
+  // The Endpoint a build holding one asks on every send.
+  const checkEndpointV2 = async (): Promise<void> => {
+    check(
+      "receiveUln302 is registered on EndpointV2",
+      (await client.readContract({
+        address: config.endpointV2 as `0x${string}`,
+        abi: parseAbi(["function isRegisteredLibrary(address) view returns (bool)"]),
+        functionName: "isRegisteredLibrary",
+        args: [config.receiveUln302 as `0x${string}`],
+        ...at,
+      })) === true
+    );
+    checkEq(
+      "EndpointV2 eid",
+      config.localEid,
+      await client.readContract({
+        address: config.endpointV2 as `0x${string}`,
+        abi: parseAbi(["function eid() view returns (uint32)"]),
+        functionName: "eid",
+        ...at,
+      })
+    );
+    // assignJob reads it on every send; outside one it names no sender.
+    const [, sendingOApp] = (await client.readContract({
+      address: config.endpointV2 as `0x${string}`,
+      abi: parseAbi(["function getSendContext() view returns (uint32, address)"]),
+      functionName: "getSendContext",
+      ...at,
+    })) as readonly [number, string];
+    checkEq("EndpointV2 getSendContext", ZERO_ADDRESS, sendingOApp);
+  };
+
+  if (implementationOnly) {
+    // Before the proxy is upgraded to it, so the slot and the wiring still
+    // describe the old one; prepare_dvn_upgrade rehearses the upgrade itself.
+    const implementation = address("FdcVerifierDVNImplementation");
+    const code = (await client.getCode({ address: implementation, ...at })) ?? "0x";
+    check("DVN implementation has code", code.length > 2);
+    const reference =
+      code.length > 2
+        ? matchingReferenceBuild("FdcVerifierDVN", implementation, code, config.endpointV2 as `0x${string}`)
+        : undefined;
+    check(
+      reference === undefined
+        ? "DVN implementation is a frozen reference build"
+        : `DVN implementation is frozen reference ${reference.dir}`,
+      reference !== undefined,
+      `one of ${referenceBuildDirs().join(", ") || "(none frozen)"}`,
+      `none (raw keccak ${keccak256(code)})`
+    );
+    const holdsEndpoint = reference?.immutables.includes("endpoint") ?? false;
+    check("DVN implementation is a build the config describes", holdsEndpoint);
+    if (holdsEndpoint) {
+      checkEq(
+        "DVN implementation endpoint",
+        config.endpointV2,
+        await client.readContract({ address: implementation, abi: dvnAbi, functionName: "endpoint", ...at })
+      );
+    }
+    await checkReceiveLibrary();
+    await checkEndpointV2();
+    finish(network, blockTag);
+    return;
+  }
+  const dvn = address("FdcVerifierDVN");
+  const dvnImplementation = address("FdcVerifierDVNImplementation");
+  const feeLib = address("FdcDVNFeeLib");
+  const feeLibImplementation = address("FdcDVNFeeLibImplementation");
 
   // Custody: both fixed-address links hold their pinned runtimes.
   const keylessCode = await client.getCode({ address: KEYLESS_CREATE2_DEPLOYER, ...at });
@@ -330,18 +464,7 @@ async function main(): Promise<void> {
     config.receiveUln302,
     await client.readContract({ address: dvn, abi: dvnAbi, functionName: "receiveUln302", ...at })
   );
-  // A send library would match the config just as well, and no vote could
-  // be cast through it. MessageLibType.Receive is 1.
-  checkEq(
-    "receiveUln302 is a receive library",
-    1,
-    await client.readContract({
-      address: config.receiveUln302 as `0x${string}`,
-      abi: parseAbi(["function messageLibType() view returns (uint8)"]),
-      functionName: "messageLibType",
-      ...at,
-    })
-  );
+  await checkReceiveLibrary();
   checkEq(
     "DVN localEid",
     config.localEid,
@@ -355,24 +478,7 @@ async function main(): Promise<void> {
       config.endpointV2,
       await client.readContract({ address: dvn, abi: dvnAbi, functionName: "endpoint", ...at })
     );
-    checkEq(
-      "EndpointV2 eid",
-      config.localEid,
-      await client.readContract({
-        address: config.endpointV2 as `0x${string}`,
-        abi: parseAbi(["function eid() view returns (uint32)"]),
-        functionName: "eid",
-        ...at,
-      })
-    );
-    // assignJob reads it on every send; outside one it names no sender.
-    const [, sendingOApp] = (await client.readContract({
-      address: config.endpointV2 as `0x${string}`,
-      abi: parseAbi(["function getSendContext() view returns (uint32, address)"]),
-      functionName: "getSendContext",
-      ...at,
-    })) as readonly [number, string];
-    checkEq("EndpointV2 getSendContext", ZERO_ADDRESS, sendingOApp);
+    await checkEndpointV2();
   }
   checkEq(
     "DVN feeLib",

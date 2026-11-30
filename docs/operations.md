@@ -281,11 +281,14 @@ The procedure, in order:
 4. **Exercise the migration through the timelock's self-call path** on a
    fork before queueing it. An ordinary `onlyOwner` entry point is not a
    valid migration target just because the owner could call it directly.
+   For a verifier upgrade without migration data, `pnpm
+   prepare_dvn_upgrade` does this ([deployment guide](./deployment.md#upgrading-the-verifier)).
 5. **Queue the exact calldata**, wait out the delay, then execute with
    the identical bytes — the queue is keyed by their hash.
 6. **Read back the ERC-1967 implementation slot and the critical
-   configuration** after execution. The upgrade transaction succeeding is
-   not evidence that the migration produced the state you intended.
+   configuration** after execution, with `pnpm verify_dvn <network>`. The
+   upgrade transaction succeeding is not evidence that the migration
+   produced the state you intended.
 
 ### When an upgrade changes what `verifyPacket` accepts
 
@@ -332,17 +335,19 @@ call, so queue nothing early, and stop sales before anything else:
    only then may be too late to drain.
 6. **Freeze the build-info of the exact final build**, recorded in
    [`deployment/reference-builds.md`](../deployment/reference-builds.md),
-   then deploy the new implementation on every chain, each with that
-   chain's `EndpointV2`. Before queueing step 7, check that each one's
-   `endpoint()` returns the chain's pinned `EndpointV2`; a wrong one is
-   otherwise found only after the upgrade, and costs another.
+   then deploy the new implementation on every chain with
+   `pnpm deploy_dvn <network> --implementation-only`, each with that
+   chain's `EndpointV2`. The run records an implementation only after
+   checking that its `endpoint()` is the chain's pinned `EndpointV2`; a
+   wrong one is otherwise found only after the upgrade, and costs another.
 7. **Queue and execute `upgradeToAndCall` and the matching `setSrcConfigs`**
-   on every chain. With no library allowlisted, their order does not matter.
+   on every chain. `pnpm prepare_dvn_upgrade <network>` writes the two as
+   the owner's Safe batch and rehearses them on a fork first. With no library
+   allowlisted, their order does not matter.
 8. **Verify each chain, then switch the worker.** Run
    `VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>`, which expects no
-   library allowlisted. It reads the implementation address from a run's
-   `forge-deploy-output.txt`, so give it one that names the new
-   implementation. Start the new watcher from
+   library allowlisted. It reads the addresses from the record, which
+   step 6 pointed at the new implementation. Start the new watcher from
    an explicit block at or before the first upgrade, not from the latest
    one, and stop legacy submissions. Drop pending legacy FDC work only for
    packets confirmed complete or deliberately abandoned, and keep the guid
@@ -355,6 +360,44 @@ call, so queue nothing early, and stop sales before anything else:
 No pause is needed: with the libraries removed until step 9, nothing can be
 sold under the old version. Validate later upgrades against both references
 while either version is live.
+
+### Upgrading with sends open
+
+Where every OApp that uses a stack is yours, closing sends buys little. What
+it prevents is a packet sent under the old version and not verified before
+its destination upgrades: no new proof can verify it, and its OApp's
+delegate has to `skip` it, giving up what it carried. Holding your own sends
+for the window, and checking that nothing is in flight, prevents that as
+well.
+
+On each chain the owner queues the upgrade and, from the first version, the
+rewritten sources, in the one batch `pnpm prepare_dvn_upgrade <network>`
+writes. Once the timelock has passed, execute every chain's calls back to
+back, the upgrade first, then run `pnpm verify_dvn <network>`.
+
+Anyone can execute a matured call, so a chain can pass through a state in
+between:
+
+- **Sources rewritten, not yet upgraded.** The first version compares
+  `PacketSent`'s emitter, the Endpoint, with this DVN, and rejects every
+  proof on those routes until the upgrade executes.
+- **Upgraded, sources not yet rewritten.** The new version compares
+  `JobAssigned`'s emitter with the source's Endpoint, and rejects every proof
+  on those routes until the sources are rewritten.
+- **Across chains.** A source still on the first version logs no
+  `JobAssigned`, so an upgraded destination cannot verify what it sends. An
+  upgraded source still emits `PacketSent`, which a destination not yet
+  upgraded verifies as before.
+
+To finish a partly executed upgrade, read the implementation slot, each
+source's `srcDvn` and `getExecuteTimelockedCallTimestamp` for each queued
+call, then execute only what is missing. Change no source between preparing
+the batch and executing it, since the batch writes back the rows it read. If
+one has to change, cancel the queued `setSrcConfigs` with
+`cancelTimelockedCall`. Before the upgrade has executed, cancel it too and
+prepare again. After, `prepare_dvn_upgrade` refuses the implementation the
+proxy already runs, so queue the corrected `setSrcConfigs` alone, execute it
+once the timelock has passed, and run `pnpm verify_dvn <network>`.
 
 
 ## Withdrawing fees

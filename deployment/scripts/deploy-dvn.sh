@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: deployment/scripts/deploy-dvn.sh <network> [forge args...]
+# Usage: deployment/scripts/deploy-dvn.sh <network> [--implementation-only] [forge args...]
 # Networks: coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local, or
 # <chain>-staging for that chain's staging stack
 #
@@ -9,6 +9,10 @@ set -euo pipefail
 #   deployment/scripts/deploy-dvn.sh coston2
 #   deployment/scripts/deploy-dvn.sh coston2 --account dvn-deployer --sender 0x...
 #   deployment/scripts/deploy-dvn.sh coston2 --ledger --sender 0x...
+#
+# --implementation-only deploys a new verifier implementation for the
+# deployed stack to upgrade to, and records it in place of the old one. Any
+# account may sign it.
 #
 # Extra arguments are passed through to `forge script`. Supply your own signer
 # flag and DEPLOYER_PRIVATE_KEY is neither required nor used, so a keystore or
@@ -22,7 +26,17 @@ fi
 
 NETWORK="$1"
 shift
-FORGE_ARGS=(${@+"$@"})
+FORGE_ARGS=()
+SCRIPT_SIG="run(string)"
+VERIFY_MODE=()
+for arg in ${@+"$@"}; do
+  if [[ "$arg" == "--implementation-only" ]]; then
+    SCRIPT_SIG="deployImplementation(string)"
+    VERIFY_MODE=(--implementation-only)
+  else
+    FORGE_ARGS+=("$arg")
+  fi
+done
 
 # --resume replays the signed broadcast queue without re-simulating run():
 # the network and canonical-signer checks would not re-run, nothing would be
@@ -92,7 +106,7 @@ forge script deployment/scripts/DeployDvnStack.s.sol:DeployDvnStack \
   --offline \
   --slow \
   --skip-simulation \
-  --sig "run(string)" "$NETWORK" \
+  --sig "$SCRIPT_SIG" "$NETWORK" \
   --broadcast \
   ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} | tee forge-deploy-output.txt
 
@@ -104,7 +118,8 @@ unset DEPLOYER_PRIVATE_KEY
 # Verify what actually landed before recording it: the broadcast is final
 # either way, but the curated record must state verified chain state, not
 # simulation output. A mismatch aborts here and the recorder never runs.
+# --forge-output checks this run's addresses, not the record's.
 # pnpm exec runs the lockfile-pinned tsx from node_modules (no registry
 # fetch); it fails loudly if dependencies are missing rather than downloading.
-pnpm exec tsx deployment/scripts/verify-deployment.ts "$NETWORK"
+pnpm exec tsx deployment/scripts/verify-deployment.ts "$NETWORK" --forge-output ${VERIFY_MODE[@]+"${VERIFY_MODE[@]}"}
 pnpm exec tsx deployment/scripts/save-deployed-addresses.ts

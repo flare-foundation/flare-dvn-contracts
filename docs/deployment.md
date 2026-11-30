@@ -399,8 +399,8 @@ and checks what actually landed:
   chain still running such a build fails here, and its sources' emitters
   are not compared; verify it from the last revision before `srcEndpointV2`
   became `srcDvn`, whose verifier and configs still describe that build;
-- the DVN's `endpoint` read through the proxy, that Endpoint's eid, and
-  that its `getSendContext` answers;
+- the DVN's `endpoint` read through the proxy, that Endpoint's eid, that it
+  registers `receiveUln302`, and that its `getSendContext` answers;
 - that `receiveUln302` is a receive library;
 - that each source's `srcDvn` is this chain's own DVN proxy, except on
   `local`: a mesh shares one address, so any other names another stack's
@@ -453,14 +453,62 @@ VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
 VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>       # mid-migration, no library allowlisted
 ```
 
-**Prerequisite:** the verifier discovers the four deployed addresses by
-parsing `forge-deploy-output.txt`, which the wrapper writes and which is
-gitignored. A re-run therefore only works while that file is still present
-and belongs to the run you mean to check — it is not standalone against an
-arbitrary deployment.
+A re-run checks the addresses in `deployment/deploys/<network>.json`, and
+reads `<CHAIN>_RPC_URL` from the environment: unlike the wrappers, it does
+not load `.env`. The wrapper's own check passes `--forge-output` instead, so
+the gate before the record checks the run it just made, from the gitignored
+`forge-deploy-output.txt`. It refuses that file unless it holds exactly one
+run, on this network, with one address per name.
 
 Addresses then land in `deployment/deploys/<network>.json`, proxies and
 implementations separately.
+
+## Upgrading the verifier
+
+Two commands prepare an upgrade of a deployed stack's verifier; the owner
+then queues it, and anyone executes it once the timelock has passed. When
+the new version changes what `verifyPacket` accepts, the order across
+chains matters as well: the operations guide covers it
+[with sends closed](./operations.md#when-an-upgrade-changes-what-verifypacket-accepts)
+and [with sends open](./operations.md#upgrading-with-sends-open).
+
+```bash
+pnpm deploy_dvn <network> --implementation-only   # the new implementation
+pnpm prepare_dvn_upgrade <network>                # the owner's Safe batch, rehearsed on a fork
+pnpm verify_dvn <network>                         # once both calls have executed
+```
+
+`--implementation-only` deploys an `FdcVerifierDVN` with the config's
+`endpointV2`, after the same pin and Endpoint checks a full run makes. Any
+account may sign it: an implementation is a nonce deployment, and nothing
+points at it until the owner upgrades. Before recording it, the wrapper
+checks it alone: its code must be a frozen reference build holding the
+configured `endpoint`, and the Endpoint and `receiveUln302` checks repeat.
+The record then names it in place of the old implementation, so
+`pnpm verify_dvn` fails on the ERC-1967 slot until the upgrade executes.
+
+`prepare_dvn_upgrade` reads the proxy and the new implementation from the
+record, and first repeats the implementation-only check on that address. It
+then builds the owner's calls: `upgradeToAndCall` to that implementation
+and, for the sources whose `srcDvn` on chain is another address,
+`setSrcConfigs` with their rows from the config. Upgrading from the first
+version needs both: it stored each source's Endpoint where later versions
+read `srcDvn`. It refuses:
+
+- a config whose sources differ from the chain's in anything but `srcDvn`;
+- a `srcDvn` other than the proxy, except on `local`;
+- an implementation that holds another endpoint, or that the proxy already
+  runs.
+
+It then rehearses the calls on a fork of the chain: queued as the owner,
+executed by another account once the timelock has passed, the upgrade
+first, and read back to check that every source holds its config and that
+nothing else moved. It signs nothing. The calls go to
+`deployment/upgrades/<network>.json` as a Safe Transaction Builder batch,
+and the run prints the `executeTimelockedCall` calls that follow, in the
+order to send them. A run deletes the network's earlier batch first, so a
+failed one leaves none behind. An upgrade that needs migration data is not
+covered: the upgrade call carries none.
 
 ## Recovering from an interrupted run
 

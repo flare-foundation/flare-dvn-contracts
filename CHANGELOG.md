@@ -45,7 +45,9 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   lib, DVN, configs, roles, timelock and handover in one run, the DVN at a
   CREATE3 address shared across its mesh, and a `<chain>-staging` stack
   beside production at its own address — plus TypeScript post-broadcast
-  verification gating the address record. Details in `docs/deployment.md`.
+  verification gating the address record. For an upgrade, the same script
+  deploys a verifier implementation alone and writes the owner's Safe batch
+  that queues it, rehearsed on a fork. Details in `docs/deployment.md`.
 - GitLab CI (lint, typecheck, format, test, coverage, spellcheck, scanners) and
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/

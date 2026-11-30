@@ -13,6 +13,9 @@ libs = [
 ]
 fs_permissions = [
     { access = "read", path = "deployment/chain-config/" },
+    # prepareUpgrade reads the deployed addresses and writes the Safe batch.
+    { access = "read", path = "deployment/deploys/" },
+    { access = "read-write", path = "deployment/upgrades/" },
     # The frozen v1 build, for the test that upgrades its bytecode.
     { access = "read", path = "deployment/build-info-v1/" },
     # SendUln302's shipped artifact; its source does not compile here.
