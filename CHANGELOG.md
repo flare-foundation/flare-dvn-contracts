@@ -50,4 +50,4 @@ Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to
   blocking OpenZeppelin upgrade-safety validation.
 - Foundry unit + integration suites (incl. the real pinned `EndpointV2`/
   `ReceiveUln302`).
-- Tooling: upgrade CI gate now checks storage layout against a frozen reference build.
+- Tooling: upgrade CI gate now checks storage layout against the frozen reference builds.

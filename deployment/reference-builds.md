@@ -22,9 +22,31 @@ match, so a version that adds one has to extend the check.
 moved from proving `PacketSent` to proving its own `JobAssigned` log. The
 validator's `@custom:oz-renamed-from` annotation cannot express it, since solc
 keeps no documentation on struct members. The flag also hides two fields of
-one type swapping names, so once v2 is frozen, compare candidates against it
-without the flag, keep the flag on the v1 comparison only, and drop it when
-no chain runs v1 and v1 leaves the references.
+one type swapping names, so only the v1 comparison carries it: candidates are
+compared against v2 without it. Drop it when no chain runs v1 and v1 leaves
+the references.
+
+## build-info-v2
+
+| | |
+|---|---|
+| Source commit | `e4cb559b5a4396a4be2692d71e11c29b7d003a2b` |
+| Snapshot | `deployment/build-info-v2/0e05df3ae30b561c.json` |
+| sha256 | `22367ebbc9e4ad20ec04ca4288ca49e5d387de996cefafcbfcebac67adb497b2` |
+| Compiler | solc 0.8.35, via-ir, optimizer 200 runs, cancun — the `foundry.toml` default profile, which `upgrade_validation` inherits |
+| Toolchain | forge 1.8.3, commit `cae51ad458f6abb64852b7709eb784352429825d` |
+| Build | `pnpm build:upgrade-info`, run on the source commit's tree. Reproducible in the same checkout path: a second build there matches the sha256. Build-info records absolute paths, so a build elsewhere has another digest, with the same executable code and storage layout |
+
+The verifier that proves its own `JobAssigned` log. It keeps v1's storage,
+with `SrcConfig.srcEndpointV2` renamed `srcDvn`, and adds the `endpoint`
+immutable. The fee lib did not change, and its deployments stay on v1. The
+snapshot is larger than v1's because the tree now also holds the mock OFT, its
+script and more test helpers, which the build compiles: `--skip test --skip
+script` leaves out only `*.t.sol` and `*.s.sol` files.
+
+| Implementation | keccak256 of `deployedBytecode` | immutable ranges (offset, length) |
+|---|---|---|
+| `FdcVerifierDVN` | `0x66ac19d9be751c255fc68d0ed45266cf88898f8d18e0056d93c5fa72240efc42` | `endpoint` (3496, 32), (5161, 32); `__self` (5257, 32), (5445, 32) |
 
 ## build-info-v1
 
