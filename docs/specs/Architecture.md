@@ -25,11 +25,17 @@ Implements LayerZero's `ILayerZeroDVN`:
 - **`getFee`** — permissionless quote. Delegates to the fee lib. Reverts
   for an unconfigured destination rather than quoting zero, and rejects
   non-empty per-DVN options rather than silently ignoring them.
-- **`assignJob`** — restricted to allowlisted message libraries. Sells
-  the job; the fee accrues inside the send library, not here.
+- **`assignJob`** — restricted to allowlisted message libraries, and to
+  the library the sending OApp selected, during that Endpoint send. Sells
+  the job and logs it as `JobAssigned(packetHeader, payloadHash,
+  confirmations)`; the fee
+  accrues inside the send library, not here.
 - **`verifyPacket`** — permissionless. Takes an FDC `EVMTransaction`
-  proof of a source `PacketSent` log, re-derives the packet, and forwards
-  a vote to `ReceiveUln302`.
+  proof of the `JobAssigned` log this DVN's source-chain instance wrote,
+  reads the header and payload hash from it, and forwards a vote to
+  `ReceiveUln302`. The log carries neither the message nor the options, so
+  a proof of it alone, without the transaction's input, is the same size
+  for every packet at a given Merkle depth.
 - **`needsVerification`** — a live vote-strength probe: it reads only this
   DVN's cell in `ReceiveUln302` and answers whether a vote is absent or
   below the requested depth, and reverts while the DVN is paused. It is not
@@ -38,22 +44,27 @@ Implements LayerZero's `ILayerZeroDVN`:
   either way.
 
 Immutable-in-practice configuration, set at initialization with no
-setter: `relay` and `localEid`. Getting one wrong costs an upgrade or a
-redeployment. `receiveUln302` starts the same way but is governance-set
+setter: `relay` and `localEid`. The chain's `EndpointV2`, which
+`assignJob` asks for the send in progress, is truly immutable: the
+implementation's constructor sets it. Getting any of them wrong costs an
+upgrade or a redeployment. `receiveUln302` starts the same way but is governance-set
 afterwards, through the timelocked `setReceiveUln302` — one pointer for
 the whole chain, not per route. The deploy script checks what it can before
 deploying — nonzero values, the Relay answering the ABI it must, and that
 Relay's home-or-mirror role against `fdcHomeEid` — and re-reads the
-deployed proxy afterwards to confirm it holds the manifest's values. Note
-what that does *not* prove: manifest equality is not address provenance,
-so confirming `localEid` against the canonical Endpoint and
-`receiveUln302` against the registered library remains an operator
-preflight step.
+deployed proxy afterwards to confirm it holds the manifest's values. The
+`EndpointV2` must also equal the script's own per-chain pin, kept apart
+from the manifest (local is unpinned), report `localEid`, have
+`receiveUln302` registered and answer `getSendContext`. Note what that does
+*not* prove: the pin is this repository's record of LayerZero's published
+deployments, so confirming it against them remains an operator step, as
+does confirming that `receiveUln302` is LayerZero's `ReceiveUln302` rather
+than any library registered on that Endpoint.
 
 Governance-set configuration: `feeLib` (replaceable), the message-library
 allowlist, and one `SrcConfig` per source endpoint id — the FDC source
-id for that chain, the expected source `EndpointV2`, and a
-confirmations floor. The configured source ids are enumerable on-chain
+id for that chain, this DVN's proxy there (`srcDvn`, the expected
+`JobAssigned` emitter), and a confirmations floor. The configured source ids are enumerable on-chain
 through `getConfiguredSrcEids()`, so the trusted origin set is a fact
 readable from the contract rather than an event replay.
 
@@ -136,8 +147,7 @@ does not collide with a leaf's provided each namespace identifier is
 unique and derived correctly — which the raw-slot tests are what actually
 enforce, pinning every field position including packed offsets.
 
-OpenZeppelin's upgrade validator also runs in CI, but note what it does
-today: it runs **referenceless**, so it catches present-version hazards
-and checks annotated namespace schemas. It cannot yet compare against a
-deployed version, because there isn't one; wiring a frozen reference build
-is a first-deployment step.
+OpenZeppelin's upgrade validator also runs in CI. It catches
+present-version hazards, checks annotated namespace schemas, and compares
+each candidate's storage against the frozen build-info of the deployed
+implementation (see [the reference build](../development.md#the-reference-build)).

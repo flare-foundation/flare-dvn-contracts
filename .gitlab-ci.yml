@@ -309,10 +309,10 @@ coverage:
   before_script:
   - forge soldeer install
   script:
-  # The ULN integration suite compiles the real EndpointV2, which cannot build
-  # without via_ir; forge coverage disables via_ir, so skip that file to keep
-  # accurate (non-IR) coverage instrumentation for the unit suites.
-  - forge coverage --skip FdcVerifierDVNUlnIntegration --report summary --report lcov
+  # The two integration suites compile the real EndpointV2, which cannot
+  # build without via_ir; forge coverage disables via_ir, so skip those files
+  # to keep accurate (non-IR) coverage instrumentation for the unit suites.
+  - forge coverage --skip FdcVerifierDVNUlnIntegration --skip FdcVerifierDVNSendUln302 --report summary --report lcov
   # The pipeline's coverage figure comes from coverage-reports, which measures
   # the pruned report; two jobs reporting it would make GitLab average them.
   artifacts:

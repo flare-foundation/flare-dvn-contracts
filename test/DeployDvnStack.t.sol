@@ -4,6 +4,8 @@ pragma solidity 0.8.35;
 import {Test} from "forge-std/Test.sol";
 import {DeployDvnStack} from "../deployment/scripts/DeployDvnStack.s.sol";
 import {FdcVerifierDVN} from "../contracts/dvn/implementation/FdcVerifierDVN.sol";
+import {IFdcVerifierDVN} from "../contracts/userInterfaces/IFdcVerifierDVN.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {FdcDVNFeeLib} from "../contracts/dvn/implementation/FdcDVNFeeLib.sol";
 import {IFdcDVNFeeLib} from "../contracts/userInterfaces/IFdcDVNFeeLib.sol";
 import {MockRelay} from "./utils/MockRelay.sol";
@@ -12,6 +14,7 @@ import {KeylessCreate2DeployerCode} from "./utils/KeylessCreate2DeployerCode.sol
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Create3FactoryCode} from "../deployment/scripts/Create3FactoryCode.sol";
 import {ICreate3Factory} from "../deployment/interface/ICreate3Factory.sol";
+import {MessageLibType} from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/IMessageLib.sol";
 
 /// @dev A home Relay exposing only its role: the pre-flight must need
 ///      nothing else from it.
@@ -33,6 +36,65 @@ contract LegacyRelay {
     }
 }
 
+/// @dev Answers the reads the deploy pre-flight makes of an EndpointV2.
+contract StandInEndpoint {
+    uint32 public eid;
+    bool private registered = true;
+    bool private answersSendContext = true;
+
+    constructor(
+        uint32 _eid
+    ) {
+        eid = _eid;
+    }
+
+    function setEid(
+        uint32 _eid
+    )
+        external
+    {
+        eid = _eid;
+    }
+
+    function setRegistered(
+        bool _registered
+    )
+        external
+    {
+        registered = _registered;
+    }
+
+    function setAnswersSendContext(
+        bool _answers
+    )
+        external
+    {
+        answersSendContext = _answers;
+    }
+
+    function isRegisteredLibrary(address) external view returns (bool) {
+        return registered;
+    }
+
+    function getSendContext() external view returns (uint32, address) {
+        require(answersSendContext);
+        return (0, address(0));
+    }
+}
+
+/// @dev A registered message library of either kind, as `receiveUln302`.
+contract StandInMessageLib {
+    MessageLibType public messageLibType = MessageLibType.Receive;
+
+    function setMessageLibType(
+        MessageLibType _type
+    )
+        external
+    {
+        messageLibType = _type;
+    }
+}
+
 /// @dev Calls run() as the account placed at its address: the script reads its
 ///      signer from msg.sender, and forge refuses to broadcast under a prank.
 contract RunCaller {
@@ -44,6 +106,41 @@ contract RunCaller {
     {
         _script.run(_network);
     }
+
+    function deployImplementation(
+        DeployDvnStack _script,
+        string calldata _network
+    )
+        external
+    {
+        _script.deployImplementation(_network);
+    }
+}
+
+/// @dev A version that reads the owner from somewhere else, as one with a
+///      broken storage layout would.
+contract OwnerElsewhereVerifier is FdcVerifierDVN {
+    constructor(
+        address _endpoint
+    )
+        FdcVerifierDVN(_endpoint)
+    {}
+
+    function owner() public pure override returns (address) {
+        return address(0xE15E);
+    }
+}
+
+/// @dev A version whose timelock executes nothing, so a call queued for it
+///      is never carried out.
+contract InertTimelockVerifier is FdcVerifierDVN {
+    constructor(
+        address _endpoint
+    )
+        FdcVerifierDVN(_endpoint)
+    {}
+
+    function executeTimelockedCall(bytes calldata) external pure override {}
 }
 
 // Exposes the script's internals (casts, sentinels, and the broadcast-free
@@ -59,6 +156,10 @@ contract DeployHarness is DeployDvnStack {
 
     function splitNetworkName(string calldata _name) external pure returns (string memory, bool) {
         return _splitNetworkName(_name);
+    }
+
+    function requirePinnedEndpoint(string calldata _config) external view {
+        _requirePinnedEndpoint(_config);
     }
 
     function srcConfigExists(string calldata _config, uint256 _index) external view returns (bool) {
@@ -148,6 +249,25 @@ contract DeployHarness is DeployDvnStack {
         external view
     {
         _checkDefaultUlnConfirmations(_receiveUln302, _srcEid, _required);
+    }
+
+    function deployImplementationWith(string calldata _config) external {
+        _deployImplementation(_config);
+    }
+
+    function prepareUpgradeWith(
+        string calldata _config,
+        address _proxy,
+        address _implementation
+    )
+        external
+        returns (bytes memory, bytes memory)
+    {
+        return _prepareUpgrade(_config, _proxy, _implementation);
+    }
+
+    function recordedAddress(string calldata _record, string calldata _name) external view returns (address) {
+        return _recordedAddress(_record, _name);
     }
 
     function getImplementations() external view returns (address, address) {
@@ -273,6 +393,8 @@ contract DeployDvnStackTest is Test {
     address private constant UNPAUSER = address(0xA2);
     address private constant SEND_LIB = address(0x5EDB);
     address private constant PRICE_FEED = address(0xFEED);
+    address private constant ENDPOINT_V2 = address(0xE7D2);
+    address private constant RECEIVE_ULN_302 = address(0x0123);
     string private constant DST_ONE =
         "[{\"dstEid\":40161,\"fixedUsd\":\"300000000000000000\",\"minFeeWei\":\"0\"}]";
 
@@ -280,7 +402,8 @@ contract DeployDvnStackTest is Test {
         return string.concat(
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"receiveUln302\":\"", vm.toString(RECEIVE_ULN_302), "\",",
+            "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":", vm.toString(TIMELOCK_SECONDS), ",",
@@ -289,7 +412,7 @@ contract DeployDvnStackTest is Test {
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -313,14 +436,15 @@ contract DeployDvnStackTest is Test {
         return string.concat(
             "{",
             "\"relay\":\"", vm.toString(_relay), "\",",
-            "\"receiveUln302\":\"", vm.toString(address(0x0123)), "\",",
+            "\"receiveUln302\":\"", vm.toString(RECEIVE_ULN_302), "\",",
+            "\"endpointV2\":\"", vm.toString(ENDPOINT_V2), "\",",
             "\"localEid\":40294,",
             "\"owner\":\"", vm.toString(GOV), "\",",
             "\"timelockDurationSeconds\":0,",
             "\"sendLibs\":[\"", vm.toString(SEND_LIB), "\"],",
             "\"srcConfigs\":[{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}],",
             "\"feeLib\":{\"priceFeed\":\"", vm.toString(PRICE_FEED), "\",",
             "\"srcNativeDecimals\":18,",
@@ -367,6 +491,8 @@ contract DeployDvnStackTest is Test {
         // The fixtures model the FDC home chain - localEid and fdcHomeEid are
         // both 40294 - so its Relay must be the one that signs the roots.
         relay.setSigningPolicySetter(address(0x5165));
+        deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", RECEIVE_ULN_302);
     }
 
     // A harness at the mesh's canonical account: the deployer is what calls
@@ -396,9 +522,9 @@ contract DeployDvnStackTest is Test {
         // DVN wired to the fee lib, send lib, source, and pause roles.
         assertEq(address(dvn.feeLib()), address(feeLib), "DVN fee lib");
         assertTrue(dvn.isMessageLib(SEND_LIB), "send lib not allowlisted");
-        (bytes32 fdcSourceId, address srcEndpoint, uint16 confirmations) = dvn.srcConfigs(40161);
+        (bytes32 fdcSourceId, address srcDvn, uint16 confirmations) = dvn.srcConfigs(40161);
         assertEq(fdcSourceId, bytes32("testETH"), "source id");
-        assertEq(srcEndpoint, address(0xE1D), "source endpoint");
+        assertEq(srcDvn, TESTNET_EXPECTED_DVN_PROXY, "source DVN");
         assertEq(confirmations, 2, "source confirmations");
         assertTrue(dvn.isPauser(PAUSER), "pauser not granted");
         assertTrue(dvn.isUnpauser(UNPAUSER), "unpauser not granted");
@@ -636,6 +762,8 @@ contract DeployDvnStackTest is Test {
         _placeKeylessCreate2Deployer();
         vm.warp(1_000_000);
         HomeRoleOnlyRelay relay = new HomeRoleOnlyRelay();
+        deployCodeTo("DeployDvnStack.t.sol:StandInEndpoint", abi.encode(uint32(40294)), ENDPOINT_V2);
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", RECEIVE_ULN_302);
 
         harness.runWith(_fullConfig(address(relay)), address(harness));
 
@@ -674,6 +802,7 @@ contract DeployDvnStackTest is Test {
             "\"localEid\":40161"
         );
 
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
         harness.runWith(json, address(harness));
 
         assertTrue(address(harness.getDeployedDvn()) != address(0), "stack did not deploy");
@@ -1032,7 +1161,7 @@ contract DeployDvnStackTest is Test {
         string memory srcConfig = string.concat(
             "{\"srcEid\":40161,",
             "\"fdcSourceId\":\"0x7465737445544800000000000000000000000000000000000000000000000000\",",
-            "\"srcEndpointV2\":\"", vm.toString(address(0xE1D)), "\",",
+            "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",",
             "\"requiredConfirmations\":2}"
         );
         string memory json = vm.replace(
@@ -1092,6 +1221,7 @@ contract DeployDvnStackTest is Test {
             "\"localEid\":40161"
         );
 
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
         harness.runWith(json, address(harness));
 
         assertEq(harness.getDeployedFeeLib().fdcHomeEid(), 40294, "home eid should survive the deploy");
@@ -1335,6 +1465,12 @@ contract DeployDvnStackTest is Test {
         // Flare's Relay is the home one, so its stand-in needs only that role.
         _placeKeylessCreate2Deployer();
         deployCodeTo("DeployDvnStack.t.sol:HomeRoleOnlyRelay", 0x5A2Eb0cdB4Aa8253924a488A77EdfD24Bb64407f);
+        deployCodeTo(
+            "DeployDvnStack.t.sol:StandInEndpoint",
+            abi.encode(uint32(30295)),
+            0x1a44076050125825900e736c501f859c50fE728c
+        );
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", 0x2367325334447C5E1E0f1b3a6fB947b262F58312);
         vm.chainId(14);
 
         deployCodeTo("DeployDvnStack.t.sol:RunCaller", MAINNET_CANONICAL_DEPLOYER);
@@ -1343,6 +1479,92 @@ contract DeployDvnStackTest is Test {
         FdcVerifierDVN dvn = harness.getDeployedDvn();
         assertEq(address(dvn), 0x6C15C9444fAcBEC835A55131bC68373d88a37e61, "staging left its published address");
         assertEq(dvn.owner(), 0x11d8748Aac5cb5cdBc3774CB28A92F62a0391551, "staging was not handed to its Safe");
+    }
+
+    // ── _checkEndpoint() ─────────────────────────────────────────────────────
+
+    function testEndpointWithoutCodeReverts() public {
+        MockRelay relay = _relayForStack();
+        vm.etch(ENDPOINT_V2, "");
+        vm.expectRevert(bytes("endpointV2 has no code"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointOfAnotherChainReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setEid(40161);
+        vm.expectRevert(bytes("endpointV2 reports another eid than localEid"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointWithoutTheReceiveLibraryReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setRegistered(false);
+        vm.expectRevert(bytes("receiveUln302 is not registered on endpointV2"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testARegisteredSendLibraryAsReceiveUln302Reverts() public {
+        // Registered, so only the library-type check can refuse it.
+        MockRelay relay = _relayForStack();
+        StandInMessageLib(RECEIVE_ULN_302).setMessageLibType(MessageLibType.Send);
+        vm.expectRevert(bytes("receiveUln302 is not a receive library"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testEndpointWithoutSendContextReverts() public {
+        MockRelay relay = _relayForStack();
+        StandInEndpoint(ENDPOINT_V2).setAnswersSendContext(false);
+        vm.expectRevert(bytes("endpointV2 does not answer getSendContext"));
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+    }
+
+    function testAnEndpointOffThePinReverts() public {
+        vm.chainId(114);
+        vm.expectRevert(bytes("endpointV2 is not this chain's pinned EndpointV2"));
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testAChainWithoutAPinReverts() public {
+        vm.chainId(8453);
+        vm.expectRevert(bytes("no EndpointV2 pinned for this chain"));
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testLocalHasNoEndpointPin() public view {
+        harness.requirePinnedEndpoint(_fullConfig(address(0x5E1A)));
+    }
+
+    function testEveryTrackedConfigNamesThePinnedEndpoint() public {
+        string[5] memory networks = ["coston2", "sepolia", "arbitrum-sepolia", "flare-staging", "ethereum-staging"];
+        uint256[5] memory chainIds = [uint256(114), 11155111, 421614, 14, 1];
+        for (uint256 i = 0; i < networks.length; i++) {
+            vm.chainId(chainIds[i]);
+            harness.requirePinnedEndpoint(
+                vm.readFile(string.concat("deployment/chain-config/", networks[i], ".json"))
+            );
+        }
+    }
+
+    function testASourceOffTheMeshAbortsAPinnedRun() public {
+        // Another stack's address, staging's say: same chain and FDC source,
+        // so only the mesh check tells the two apart.
+        MockRelay relay = _relayForStack();
+        DeployHarness canonical = _canonicalHarness();
+        vm.chainId(114);
+        string memory json = vm.replace(
+            _fullConfig(address(relay)),
+            vm.toString(TESTNET_EXPECTED_DVN_PROXY),
+            vm.toString(address(0x6C15C9444fAcBEC835A55131bC68373d88a37e61))
+        );
+        vm.expectRevert(bytes("srcDvn is not this mesh's DVN"));
+        canonical.runWith(json, address(canonical));
+    }
+
+    function testTheImplementationHoldsTheConfiguredEndpoint() public {
+        MockRelay relay = _relayForStack();
+        harness.runWith(_fullConfig(address(relay)), address(harness));
+        assertEq(harness.getDeployedDvn().endpoint(), ENDPOINT_V2, "proxy reads another endpoint");
     }
 
     function testTimelockDurationAboveMaxReverts() public {
@@ -1394,5 +1616,237 @@ contract DeployDvnStackTest is Test {
         // truncating the loop.
         vm.expectRevert();
         harness.runWith(json, address(harness));
+    }
+
+    // ── deployImplementation() ───────────────────────────────────────────────
+
+    function testAnImplementationRunDeploysOnlyTheVerifier() public {
+        // Coston2's tracked config against stand-ins at its addresses, signed
+        // by an account that is not the mesh's.
+        deployCodeTo(
+            "DeployDvnStack.t.sol:StandInEndpoint",
+            abi.encode(uint32(40294)),
+            0x6EDCE65403992e310A62460808c4b910D972f10f
+        );
+        deployCodeTo("DeployDvnStack.t.sol:StandInMessageLib", 0x1d186C560281B8F1AF831957ED5047fD3AB902F9);
+        vm.chainId(114);
+        address signer = address(0xA11CE);
+        deployCodeTo("DeployDvnStack.t.sol:RunCaller", signer);
+
+        RunCaller(signer).deployImplementation(harness, "coston2");
+
+        (address feeLibImplementation, address dvnImplementation) = harness.getImplementations();
+        assertEq(
+            FdcVerifierDVN(dvnImplementation).endpoint(),
+            0x6EDCE65403992e310A62460808c4b910D972f10f,
+            "implementation holds another endpoint"
+        );
+        assertEq(feeLibImplementation, address(0), "a fee lib was deployed");
+        assertEq(address(harness.getDeployedDvn()), address(0), "a proxy was deployed");
+    }
+
+    function testAnImplementationRunChecksTheNetwork() public {
+        vm.chainId(11155111);
+        vm.expectRevert(bytes("network mismatch: asked for coston2, the RPC is sepolia"));
+        harness.deployImplementation("coston2");
+    }
+
+    function testAnImplementationRunChecksTheEndpoint() public {
+        MockRelay relay = _relayForStack();
+        vm.etch(ENDPOINT_V2, "");
+        vm.expectRevert(bytes("endpointV2 has no code"));
+        harness.deployImplementationWith(_fullConfig(address(relay)));
+    }
+
+    // ── prepareUpgrade() ─────────────────────────────────────────────────────
+
+    function testAnUpgradeRehearsalRewritesSourcesNamingAnotherAddress() public {
+        // The chain's source names the fixture's pin, as a v1 source names its
+        // Endpoint; the config names this proxy.
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        string memory namingTheProxy =
+            vm.replace(config, vm.toString(TESTNET_EXPECTED_DVN_PROXY), vm.toString(address(dvn)));
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+
+        (bytes memory upgradeCall, bytes memory srcConfigsCall) =
+            harness.prepareUpgradeWith(namingTheProxy, address(dvn), next);
+
+        assertEq(upgradeCall, abi.encodeCall(FdcVerifierDVN.upgradeToAndCall, (next, "")), "upgrade call");
+        uint32[] memory srcEids = new uint32[](1);
+        srcEids[0] = 40161;
+        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](1);
+        srcConfigs[0] = IFdcVerifierDVN.SrcConfig(bytes32("testETH"), address(dvn), 2);
+        assertEq(
+            srcConfigsCall, abi.encodeCall(FdcVerifierDVN.setSrcConfigs, (srcEids, srcConfigs)), "source configs call"
+        );
+        assertEq(_implementationOf(address(dvn)), next, "the rehearsal did not upgrade");
+        (, address srcDvn,) = dvn.srcConfigs(40161);
+        assertEq(srcDvn, address(dvn), "the rehearsal did not rewrite the source");
+    }
+
+    function testAnUpgradeRehearsalRewritesOnlyTheSourcesThatNeedIt() public {
+        // On chain both sources name the fixture's pin; the config moves only
+        // the first to this proxy.
+        MockRelay relay = _relayForStack();
+        string memory config = _fullConfig(address(relay));
+        harness.runWith(_twoSources(config, TESTNET_EXPECTED_DVN_PROXY), address(harness));
+        FdcVerifierDVN dvn = harness.getDeployedDvn();
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+
+        (, bytes memory srcConfigsCall) =
+            harness.prepareUpgradeWith(_twoSources(config, address(dvn)), address(dvn), next);
+
+        uint32[] memory srcEids = new uint32[](1);
+        srcEids[0] = 40161;
+        IFdcVerifierDVN.SrcConfig[] memory srcConfigs = new IFdcVerifierDVN.SrcConfig[](1);
+        srcConfigs[0] = IFdcVerifierDVN.SrcConfig(bytes32("testETH"), address(dvn), 2);
+        assertEq(
+            srcConfigsCall,
+            abi.encodeCall(FdcVerifierDVN.setSrcConfigs, (srcEids, srcConfigs)),
+            "rewrites a source that needs no change"
+        );
+    }
+
+    function testAnUpgradeRehearsalCatchesASourceLeftUnwritten() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        string memory namingTheProxy =
+            vm.replace(config, vm.toString(TESTNET_EXPECTED_DVN_PROXY), vm.toString(address(dvn)));
+        address next = address(new InertTimelockVerifier(ENDPOINT_V2));
+        vm.expectRevert(bytes("rehearsal: a source does not hold its config"));
+        harness.prepareUpgradeWith(namingTheProxy, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalLeavesMatchingSourcesAlone() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+
+        (, bytes memory srcConfigsCall) = harness.prepareUpgradeWith(config, address(dvn), next);
+
+        assertEq(srcConfigsCall.length, 0, "queues source configs the chain already holds");
+        assertEq(_implementationOf(address(dvn)), next, "the rehearsal did not upgrade");
+    }
+
+    function testAnUpgradeRehearsalNeedsTheProxy() public {
+        (string memory config,) = _deployedStack();
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+        vm.expectRevert(bytes("the recorded DVN proxy has no code"));
+        harness.prepareUpgradeWith(config, address(0xDEAD), next);
+    }
+
+    function testAnUpgradeRehearsalNeedsTheImplementation() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        vm.expectRevert(bytes("the recorded implementation has no code"));
+        harness.prepareUpgradeWith(config, address(dvn), address(0xDEAD));
+    }
+
+    function testAnUpgradeRehearsalRefusesTheRunningImplementation() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        (, address running) = harness.getImplementations();
+        vm.expectRevert(bytes("the proxy already runs the recorded implementation"));
+        harness.prepareUpgradeWith(config, address(dvn), running);
+    }
+
+    function testAnUpgradeRehearsalRefusesAnotherEndpoint() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        address next = address(new FdcVerifierDVN(address(0xE7D3)));
+        vm.expectRevert(bytes("the recorded implementation holds another endpoint"));
+        harness.prepareUpgradeWith(config, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalRefusesAnotherSourceSet() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        string memory twoSources = vm.replace(
+            config,
+            "\"requiredConfirmations\":2}]",
+            string.concat(
+                "\"requiredConfirmations\":2},{\"srcEid\":40231,",
+                "\"fdcSourceId\":\"0x7465737441524200000000000000000000000000000000000000000000000000\",",
+                "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",\"requiredConfirmations\":2}]"
+            )
+        );
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+        vm.expectRevert(bytes("the config names other sources than the chain"));
+        harness.prepareUpgradeWith(twoSources, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalRefusesAnotherFloor() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        string memory deeper = vm.replace(config, "\"requiredConfirmations\":2}]", "\"requiredConfirmations\":3}]");
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+        vm.expectRevert(bytes("a source's FDC id or floor is not the chain's"));
+        harness.prepareUpgradeWith(deeper, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalRefusesAnotherFdcSource() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        string memory renamed = vm.replace(
+            config,
+            "0x7465737445544800000000000000000000000000000000000000000000000000",
+            "0x7465737441524200000000000000000000000000000000000000000000000000"
+        );
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+        vm.expectRevert(bytes("a source's FDC id or floor is not the chain's"));
+        harness.prepareUpgradeWith(renamed, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalRefusesAnotherMeshesDvn() public {
+        // The fixture's sources name the testnet pin, not this proxy.
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        address next = address(new FdcVerifierDVN(ENDPOINT_V2));
+        vm.chainId(114);
+        vm.expectRevert(bytes("srcDvn is not this DVN"));
+        harness.prepareUpgradeWith(config, address(dvn), next);
+    }
+
+    function testAnUpgradeRehearsalCatchesAVersionThatReadsOtherState() public {
+        (string memory config, FdcVerifierDVN dvn) = _deployedStack();
+        address next = address(new OwnerElsewhereVerifier(ENDPOINT_V2));
+        vm.expectRevert(bytes("rehearsal: the upgrade changed other state"));
+        harness.prepareUpgradeWith(config, address(dvn), next);
+    }
+
+    function testTheRecordNamesEachAddress() public view {
+        string memory record = string.concat(
+            "[{\"name\":\"FdcVerifierDVNImplementation\",\"contractName\":\"FdcVerifierDVN.sol\",",
+            "\"address\":\"0x0000000000000000000000000000000000000001\"},",
+            "{\"name\":\"FdcVerifierDVN\",\"contractName\":\"FdcVerifierDVNProxy.sol\",",
+            "\"address\":\"0x0000000000000000000000000000000000000002\"}]"
+        );
+        assertEq(harness.recordedAddress(record, "FdcVerifierDVN"), address(2), "proxy");
+        assertEq(harness.recordedAddress(record, "FdcVerifierDVNImplementation"), address(1), "implementation");
+    }
+
+    function testARecordWithoutTheNameReverts() public {
+        vm.expectRevert(bytes("no FdcVerifierDVN in the deploy record"));
+        harness.recordedAddress("[]", "FdcVerifierDVN");
+    }
+
+    // The config's source, naming `_firstDvn`, followed by a second one that
+    // names the fixture's pin.
+    function _twoSources(string memory _config, address _firstDvn) private pure returns (string memory) {
+        return vm.replace(
+            _config,
+            string.concat(
+                "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",\"requiredConfirmations\":2}]"
+            ),
+            string.concat(
+                "\"srcDvn\":\"", vm.toString(_firstDvn), "\",\"requiredConfirmations\":2},{\"srcEid\":40231,",
+                "\"fdcSourceId\":\"0x7465737441524200000000000000000000000000000000000000000000000000\",",
+                "\"srcDvn\":\"", vm.toString(TESTNET_EXPECTED_DVN_PROXY), "\",\"requiredConfirmations\":2}]"
+            )
+        );
+    }
+
+    function _implementationOf(address _proxy) private view returns (address) {
+        return address(uint160(uint256(vm.load(_proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
+    }
+
+    // A stack as _fullConfig deploys it: owned by GOV behind a one-hour
+    // timelock, with one source.
+    function _deployedStack() private returns (string memory config, FdcVerifierDVN dvn) {
+        MockRelay relay = _relayForStack();
+        config = _fullConfig(address(relay));
+        harness.runWith(config, address(harness));
+        dvn = harness.getDeployedDvn();
     }
 }

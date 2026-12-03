@@ -43,6 +43,36 @@ check "the --resume rejection exits nonzero" 'exit 2'
 # nothing about a real run.
 check "deploy-dvn.sh runs the signer preflight" '^signer_preflight '
 
+# The gate before the record must read this run's addresses: without the
+# flag it reads the record, which still holds the previous run's.
+# shellcheck disable=SC2016
+check "deploy-dvn.sh verifies this run's output" 'verify-deployment\.ts "\$NETWORK" --forge-output'
+# The batch upgrades to whatever the record names, so that address is checked
+# against the frozen builds before the batch is written.
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh verifies the recorded implementation" \
+  'verify-deployment\.ts "\$NETWORK" --implementation-only' "deployment/scripts/prepare-dvn-upgrade.sh"
+# The path that gets signed only ever holds a checksummed batch: the script
+# writes it unchecked elsewhere, and the rename after the checksum publishes
+# it. An interrupted run can leave only the unchecked file and the checksum's
+# partial write, which the next run clears before anything can fail.
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh clears an interrupted run's files first" \
+  '^rm -f "\$BATCH" "\$UNCHECKED" "\$UNCHECKED\.tmp"$' "deployment/scripts/prepare-dvn-upgrade.sh"
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh checksums the unchecked batch" \
+  'checksum-safe-batch\.ts "\$UNCHECKED"' "deployment/scripts/prepare-dvn-upgrade.sh"
+# shellcheck disable=SC2016
+check "prepare-dvn-upgrade.sh publishes the batch only by renaming it" \
+  '^mv "\$UNCHECKED" "\$BATCH"$' "deployment/scripts/prepare-dvn-upgrade.sh"
+if awk '/checksum-safe-batch\.ts "\$UNCHECKED"/ { c = NR } /^mv "\$UNCHECKED" "\$BATCH"$/ { m = NR } END { exit !(c && m && c < m) }' \
+  deployment/scripts/prepare-dvn-upgrade.sh; then
+  echo "ok    prepare-dvn-upgrade.sh renames only after the checksum"
+else
+  echo "FAIL  prepare-dvn-upgrade.sh renames only after the checksum" >&2
+  failed=1
+fi
+
 # The mock's wrapper is a second front door to a deploy, with no
 # canonical-deployer check behind it to catch a wrong signer after the fact -
 # so the same classification has to run, and --resume has to be refused for the
@@ -173,6 +203,6 @@ case_is "-Dnotes alone is not a signer" "0:0" -- -Dnotes
 if [[ $failed -ne 0 ]]; then
   echo "" >&2
   echo "A deploy wrapper lost a guarantee the runbook depends on." >&2
-  echo "Restore it, or update this check together with the runbook in AGENTS.md." >&2
+  echo "Restore it, or update this check together with the runbook in docs/deployment.md." >&2
   exit 1
 fi

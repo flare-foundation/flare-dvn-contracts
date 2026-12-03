@@ -70,11 +70,9 @@ environment of every call. `pnpm test:tooling` runs them, as CI does.
 
 `pnpm wire_myoft <network> <remote-network>` points one chain's token at
 another's. Besides the peer, the libraries and the ULN config, it caps the
-token's message size at the DVN's packet ceiling less the 113 bytes of header
-and guid, as [the integration guide](./specs/Integration.md) asks of any OApp.
-A larger send then reverts at the source. Without the cap it would take a
-nonce the DVN never verifies, and every later packet on that route would wait
-behind it until the delegate skipped it.
+token's message size at 3,983 bytes, so a larger send reverts at the source.
+The DVN doesn't need the cap: its proof carries neither the message nor the
+options.
 
 ## What one run does
 
@@ -102,14 +100,15 @@ parse time rather than defaulting.
 | Key | Meaning |
 |---|---|
 | `relay` | the `Relay` this chain's DVN verifies against — canonical in home mode, a mirror otherwise |
-| `receiveUln302` | LayerZero receive library this DVN votes through |
+| `receiveUln302` | LayerZero receive library this DVN votes through; the run and the verifier require it to report itself a receive library, which a registered send library does not |
+| `endpointV2` | this chain's LayerZero `EndpointV2`, fixed in the DVN implementation's code. Take it from LayerZero's published deployments: the run requires it to equal the script's own per-chain pin (local is unpinned), and to have code, report `localEid`, have `receiveUln302` registered and answer `getSendContext` |
 | `localEid` | this chain's LayerZero endpoint id |
 | `owner` | governance; zero requires `keepDeployerAsOwner` |
 | `timelockDurationSeconds` | 0 disables the delay (warns); capped at 7 days |
 | `keepDeployerAsOwner` | optional bool; declares that the deploying key *is* governance |
 | `pausers`, `unpausers` | optional address arrays; absent or empty both warn |
 | `sendLibs` | optional; send libraries allowed to call `assignJob`. Absent or `[]` means receive-only |
-| `srcConfigs[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcEndpointV2`, `requiredConfirmations` (1-65,535) |
+| `srcConfigs[]` | optional; each entry needs `srcEid`, `fdcSourceId` (bytes32), `srcDvn` (this DVN's proxy on that source chain), `requiredConfirmations` (1-65,535) |
 | `feeLib` | **required in practice** — the block may be omitted, but the run then aborts at `feeLib missing` when the DVN is deployed. Receive-only means a fee lib with empty `dstConfigs`, not an absent block |
 | `feeLib.priceFeed` | LayerZero PriceFeed on this chain; onboard it per the runbook before pricing anything through it |
 | `feeLib.srcNativeDecimals` | this chain's native decimals, 1–36 |
@@ -138,7 +137,9 @@ piece would sell jobs for a route nothing can verify; leaving out
 ## Current readiness
 
 `coston2`, `sepolia`, `arbitrum-sepolia`, `flare-staging` and
-`ethereum-staging` are deployed and their configs describe what is running:
+`ethereum-staging` are deployed and still run the first implementation,
+which proves `PacketSent`. Their configs describe this build, which reaches
+them through the migration in [operations](./operations.md):
 
 - `flare-staging` and `ethereum-staging` are the mainnet mesh's staging
   stacks, at `0x6C15C9444fAcBEC835A55131bC68373d88a37e61` on both chains,
@@ -299,7 +300,8 @@ because their correctness *is* being identical everywhere and a per-chain
 file is the one place that cannot enforce it. Redeploying onto a chain that
 already carries a stack therefore means bumping the version in code,
 deliberately — and that chain's address then stops matching the others, so
-record it as an exception in `deployment/deploys/`.
+record it as an exception in `deployment/deploys/`, and relax the `srcDvn`
+checks below for the sources that name it.
 
 **The address does not commit to the code**, unlike CREATE2. "The DVN is at
 0xABC everywhere" still has to be checked per chain, by code hash.
@@ -308,7 +310,9 @@ An **unsupported** chain id never gets that far: `_network()` rejects it
 before mesh selection, so onboarding a chain means updating `_network()`
 and `_isMainnetChain()` together. Adding it to only the former makes it a
 testnet-mesh chain, where its signer and pin satisfy neither constant and
-the run aborts — wrong, but loudly.
+the run aborts — wrong, but loudly. Its `EndpointV2` needs a pin too, in
+`_requirePinnedEndpoint` and in `verify-deployment.ts`'s `ENDPOINT_V2_PINS`;
+both refuse a chain without one.
 
 Each mesh has two constants in `DeployDvnStack.s.sol` — its account
 (`MAINNET_CANONICAL_DEPLOYER` / `TESTNET_CANONICAL_DEPLOYER`) and its pin
@@ -377,18 +381,35 @@ proxy's constructor arguments from the factory call and from the factory's
 Before anything is recorded, `verify-deployment.ts` reads the chain back
 and checks what actually landed:
 
-- the chain id behind the RPC;
+- the chain id behind the RPC, and `endpointV2` against the script's
+  per-chain pin;
 - **runtime code hashes** against pins, for the keyless CREATE2 deployer
   and the CREATE3 factory — the two fixed-address links;
 - for the application proxies and implementations, that code is
   **present**, that each ERC-1967 slot points at this run's implementation,
   and that each implementation **is one of the frozen reference builds**
-  under `deployment/build-info-v*/` — compared with the UUPS `__self`
-  immutable masked on both sides, since a raw codehash can never match, and
+  under `deployment/build-info-v*/` — compared with each immutable checked
+  by name (`__self` against the implementation's own address, the
+  verifier's `endpoint` against `endpointV2`) and then masked on both
+  sides, since a raw codehash can never match, and
   solc's metadata stripped, since a remapping moves it without changing a
   byte that runs (see `deployment/reference-builds.md`);
+- that the DVN implementation holds an `endpoint`: the configs name each
+  source's DVN, which a build without one would take for its Endpoint. A
+  chain still running such a build fails here, and its sources' emitters
+  are not compared; verify it from the last revision before `srcEndpointV2`
+  became `srcDvn`, whose verifier and configs still describe that build;
+- the DVN's `endpoint` read through the proxy, that Endpoint's eid, that it
+  registers `receiveUln302`, and that its `getSendContext` answers;
+- that `receiveUln302` is a receive library;
+- that each source's `srcDvn` is this chain's own DVN proxy, except on
+  `local`: a mesh shares one address, so any other names another stack's
+  logs, staging's for instance. The deploy script requires the same
+  wherever the mesh pin is active;
 - owner and timelock state, the DVN's wiring and message libraries, and
-  the complete enumerable source and destination configuration.
+  the complete enumerable source and destination configuration. With
+  `VERIFY_SENDS_CLOSED=1`, the message libraries must be none, as during a
+  migration that closes sends.
 
 A mismatch exits nonzero and the recorder never runs: the broadcast is
 final either way, so the gate protects only the curated record.
@@ -429,16 +450,76 @@ because the recorded initcode is another build's.
 ```bash
 pnpm verify_dvn <network>                             # re-run verification
 VERIFY_BLOCK_TAG=finalized pnpm verify_dvn <network>  # reorg-proof, slower
+VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>       # mid-migration, no library allowlisted
 ```
 
-**Prerequisite:** the verifier discovers the four deployed addresses by
-parsing `forge-deploy-output.txt`, which the wrapper writes and which is
-gitignored. A re-run therefore only works while that file is still present
-and belongs to the run you mean to check — it is not standalone against an
-arbitrary deployment.
+A re-run checks the addresses in `deployment/deploys/<network>.json`, and
+reads `<CHAIN>_RPC_URL` from the environment: unlike the wrappers, it does
+not load `.env`. The wrapper's own check passes `--forge-output` instead, so
+the gate before the record checks the run it just made, from the gitignored
+`forge-deploy-output.txt`. It refuses that file unless it holds exactly one
+run, on this network, with one address per name.
 
 Addresses then land in `deployment/deploys/<network>.json`, proxies and
 implementations separately.
+
+## Upgrading the verifier
+
+Two commands prepare an upgrade of a deployed stack's verifier; the owner
+then queues it, and anyone executes it once the timelock has passed. When
+the new version changes what `verifyPacket` accepts, the order across
+chains matters as well: the operations guide covers it
+[with sends closed](./operations.md#when-an-upgrade-changes-what-verifypacket-accepts)
+and [with sends open](./operations.md#upgrading-with-sends-open).
+
+```bash
+pnpm deploy_dvn <network> --implementation-only   # the new implementation
+pnpm prepare_dvn_upgrade <network>                # the owner's Safe batch, rehearsed on a fork
+pnpm verify_dvn <network>                         # once both calls have executed
+```
+
+`--implementation-only` deploys an `FdcVerifierDVN` with the config's
+`endpointV2`, after the same pin and Endpoint checks a full run makes. Any
+account may sign it: an implementation is a nonce deployment, and nothing
+points at it until the owner upgrades. Before recording it, the wrapper
+checks it alone: its code must be a frozen reference build holding the
+configured `endpoint`, and the Endpoint and `receiveUln302` checks repeat.
+The record then names it in place of the old implementation, so
+`pnpm verify_dvn` fails on the ERC-1967 slot until the upgrade executes.
+
+`prepare_dvn_upgrade` reads the proxy and the new implementation from the
+record, and first repeats the implementation-only check on that address. It
+then builds the owner's calls: `upgradeToAndCall` to that implementation
+and, for the sources whose `srcDvn` on chain is another address,
+`setSrcConfigs` with their rows from the config. Upgrading from the first
+version needs both: it stored each source's Endpoint where later versions
+read `srcDvn`. It refuses:
+
+- a config whose sources differ from the chain's in anything but `srcDvn`;
+- a `srcDvn` other than the proxy, except on `local`;
+- an implementation that holds another endpoint, or that the proxy already
+  runs.
+
+It then rehearses the calls on a fork of the chain: queued as the owner,
+executed by another account once the timelock has passed, the upgrade
+first, and read back to check that every source holds its config and that
+nothing else moved. It signs nothing. The calls go to
+`deployment/upgrades/<network>.json` as a Safe Transaction Builder batch,
+with the checksum Transaction Builder verifies on import, and the run
+prints the `executeTimelockedCall` calls that follow, in the order to send
+them. Git ignores `deployment/upgrades/`. A run deletes the network's
+earlier batch first, and the batch reaches that path only once it carries
+its checksum, so a failed or interrupted run leaves none behind. Run only one `prepare_dvn_upgrade` per
+network at a time in a given checkout: runs share those paths, and each
+reads the chain's sources, so two overlapping runs can publish either one's
+batch. An upgrade that needs migration data is not covered: the upgrade
+call carries none.
+
+The checksum covers every field except the batch's name, and not the order
+of keys. A batch whose transactions or other fields were edited by hand
+imports with a warning that it changed since it was saved; `pnpm exec tsx
+deployment/scripts/checksum-safe-batch.ts <batch>` gives it a checksum
+again, so check its calls before running that.
 
 ## Recovering from an interrupted run
 

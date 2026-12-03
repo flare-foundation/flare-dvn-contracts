@@ -68,11 +68,10 @@ and failing tests. To show more information change the verbosity level with the
 - **Upgrade safety** — both implementations (verifier and fee lib) sit behind
   ERC-1967 proxies under UUPS, so their storage layouts must stay
   append-only. The OpenZeppelin `upgrades-core` validator checks the compiled
-  implementation and blocks on failure. After the first implementation
-  is deployed, wire it to also diff storage against that frozen build-info
-  (`--referenceBuildInfoDirs`/`--reference`/`--requireReference`); after later
-  upgrades, validate against every distinct implementation still live on any
-  chain.
+  implementation against the frozen build-info of the deployed one
+  (`--referenceBuildInfoDirs`/`--reference`/`--requireReference`) and blocks
+  on failure; after later upgrades, validate against every distinct
+  implementation still live on any chain (see `docs/development.md`).
 
 ```bash
 # Solidity (solhint)
@@ -131,7 +130,7 @@ unknown words without blocking a merge.
 
 ### Solidity style
 
-- **Version:** `^0.8.27` for implementations, proxies, and deployment
+- **Version:** `^0.8.35` for implementations, proxies, and deployment
   contracts (compiled with solc 0.8.35, EVM target `cancun`, `via_ir`
   enabled). Public and internal interfaces use `>=0.8.4 <0.9`;
   compiler-specific test harnesses may pin an exact version.

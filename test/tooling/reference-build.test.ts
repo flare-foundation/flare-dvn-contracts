@@ -6,6 +6,9 @@
  *     settings that execute nothing;
  *   - one byte of executable code is not;
  *   - an immutable not holding the implementation's own address is not, however identical the rest;
+ *   - an endpoint immutable must hold the configured EndpointV2, at every copy;
+ *   - an immutable with no expected word is not a match, so a new one must be named;
+ *   - immutables are named from the build's own AST, by declaration, never by id alone;
  *   - a shorter runtime is skipped, not thrown on - the __self check must run before any masking;
  *   - a tail without solc's key is not metadata, however plausible its length field;
  *   - a length field longer than the code does not reach back past the start;
@@ -21,9 +24,20 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isCompiledRuntime, isExactBuild, withoutMetadata } from "../../deployment/scripts/reference-build.js";
+import {
+  addressWord,
+  immutableNames,
+  isCompiledRuntime,
+  isExactBuild,
+  withoutMetadata,
+} from "../../deployment/scripts/reference-build.js";
 
 const IMPLEMENTATION = "0x1111111111111111111111111111111111111111";
+const ENDPOINT = "0x3333333333333333333333333333333333333333";
+// The words each immutable must hold, by the AST id the fixtures give them.
+const EXPECTED = { "7": addressWord(IMPLEMENTATION) };
+const EXPECTED_WITH_ENDPOINT = { "7": addressWord(IMPLEMENTATION), "9": addressWord(ENDPOINT) };
+const ENDPOINT_WORD = `${"00".repeat(12)}${"33".repeat(20)}`;
 const SELF = `${"00".repeat(12)}${"11".repeat(20)}`;
 const OTHER = `${"00".repeat(12)}${"22".repeat(20)}`;
 const UNSET = "00".repeat(32);
@@ -52,31 +66,96 @@ function compiled(tail: string): {
 
 void test("a build that differs only in its metadata is the same build", () => {
   // What a remapping for an unrelated contract does: every metadata hash moves, no code does.
-  assert.equal(isCompiledRuntime(compiled(metadata("aa")), runtime(SELF, BODY, metadata("bb")), IMPLEMENTATION), true);
+  assert.equal(isCompiledRuntime(compiled(metadata("aa")), runtime(SELF, BODY, metadata("bb")), EXPECTED), true);
 });
 
 void test("one byte of executable code is a different build", () => {
   const deployed = runtime(SELF, "5b00fe01", metadata("aa"));
-  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, IMPLEMENTATION), false);
+  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, EXPECTED), false);
 });
 
 void test("an immutable not holding the implementation's own address is not a match", () => {
   // A wrong __self would refuse every upgrade, and masking alone would never notice it.
   const deployed = runtime(OTHER, BODY, metadata("aa"));
-  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, IMPLEMENTATION), false);
+  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, EXPECTED), false);
+});
+
+/** A runtime whose __self (id 7) sits at byte 4 and whose endpoint (id 9) sits at bytes 40 and 72. */
+function withEndpoint(
+  self: string,
+  endpoint: string,
+  endpointAgain: string
+): {
+  compiled: { object: string; immutableReferences: Record<string, { start: number; length: number }[]> };
+  deployed: Buffer;
+} {
+  const layout = (a: string, b: string, c: string) => Buffer.from(`${HEAD}${a}${BODY}${b}${c}${metadata("aa")}`, "hex");
+  return {
+    compiled: {
+      object: layout(UNSET, UNSET, UNSET).toString("hex"),
+      immutableReferences: {
+        "7": [{ start: 4, length: 32 }],
+        "9": [
+          { start: 40, length: 32 },
+          { start: 72, length: 32 },
+        ],
+      },
+    },
+    deployed: layout(self, endpoint, endpointAgain),
+  };
+}
+
+void test("an endpoint immutable holding the configured EndpointV2 is a match", () => {
+  const { compiled: reference, deployed } = withEndpoint(SELF, ENDPOINT_WORD, ENDPOINT_WORD);
+  assert.equal(isCompiledRuntime(reference, deployed, EXPECTED_WITH_ENDPOINT), true);
+});
+
+void test("an endpoint immutable holding another address is not a match", () => {
+  // Masking it blindly would accept a verifier asking the wrong Endpoint who is sending.
+  const { compiled: reference, deployed } = withEndpoint(SELF, OTHER, OTHER);
+  assert.equal(isCompiledRuntime(reference, deployed, EXPECTED_WITH_ENDPOINT), false);
+});
+
+void test("one wrong copy of an immutable is not a match", () => {
+  const { compiled: reference, deployed } = withEndpoint(SELF, ENDPOINT_WORD, OTHER);
+  assert.equal(isCompiledRuntime(reference, deployed, EXPECTED_WITH_ENDPOINT), false);
+});
+
+void test("an immutable with no expected word is not a match", () => {
+  // A version that adds an immutable has to say what it holds.
+  const { compiled: reference, deployed } = withEndpoint(SELF, ENDPOINT_WORD, ENDPOINT_WORD);
+  assert.equal(isCompiledRuntime(reference, deployed, EXPECTED), false);
+});
+
+void test("immutables are named from the build's own AST", () => {
+  const sources = {
+    "a.sol": { ast: { nodes: [{ nodeType: "VariableDeclaration", id: 7, name: "__self" }] } },
+    "b.sol": {
+      ast: {
+        nodes: [
+          { nodeType: "VariableDeclaration", id: 9, name: "endpoint" },
+          // Same id in another node type, and an unreferenced declaration: neither is named.
+          { nodeType: "FunctionDefinition", id: 9, name: "wrong" },
+          { nodeType: "VariableDeclaration", id: 11, name: "unrelated" },
+        ],
+      },
+    },
+  };
+  const { compiled: reference } = withEndpoint(SELF, ENDPOINT_WORD, ENDPOINT_WORD);
+  assert.deepEqual(immutableNames(sources, reference), { "7": "__self", "9": "endpoint" });
 });
 
 void test("a runtime shorter than the reference's immutable offsets is skipped, not thrown on", () => {
   // An older reference against newer code: masking at its offsets first would abort the run.
   const deployed = Buffer.from(`${HEAD}${metadata("aa")}`, "hex");
-  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, IMPLEMENTATION), false);
+  assert.equal(isCompiledRuntime(compiled(metadata("aa")), deployed, EXPECTED), false);
 });
 
 void test("a tail without solc's key is compared as code, not stripped as metadata", () => {
   // A plausible length field alone must not do: the bytes it spans would never be compared.
   const reference = compiled("aabbcc0003");
-  assert.equal(isCompiledRuntime(reference, runtime(SELF, BODY, "aabbcc0003"), IMPLEMENTATION), true);
-  assert.equal(isCompiledRuntime(reference, runtime(SELF, BODY, "aabbdd0003"), IMPLEMENTATION), false);
+  assert.equal(isCompiledRuntime(reference, runtime(SELF, BODY, "aabbcc0003"), EXPECTED), true);
+  assert.equal(isCompiledRuntime(reference, runtime(SELF, BODY, "aabbdd0003"), EXPECTED), false);
 });
 
 void test("a length field longer than the code leaves it whole", () => {
@@ -113,7 +192,7 @@ void test("two programs without metadata that differ are not the same build", ()
   // searching for the key alone stripped both to nothing and called them equal.
   const answers42 = Buffer.from("602a60005260206000f364736f6c63000f", "hex");
   const answers43 = Buffer.from("602b60005260206000f364736f6c63000f", "hex");
-  assert.equal(isCompiledRuntime({ object: answers42.toString("hex") }, answers43, IMPLEMENTATION), false);
+  assert.equal(isCompiledRuntime({ object: answers42.toString("hex") }, answers43, EXPECTED), false);
 });
 
 void test("under two bytes is returned as it is", () => {

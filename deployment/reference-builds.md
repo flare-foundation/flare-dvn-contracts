@@ -7,6 +7,57 @@ before it can reach an upgrade. Each directory holds its snapshot alone — the
 validator parses every file in it as build-info — which is why this record
 lives beside the directories rather than inside them.
 
+## Immutables
+
+Each immutable in a snapshot is checked by name, read from that snapshot's
+own AST, since AST ids are numbered per build: `__self` must hold the
+implementation's own address, and the verifier's `endpoint` (from v2) the
+chain config's `endpointV2`. An immutable with any other name fails the
+match, so a version that adds one has to extend the check.
+
+## Allowed renames
+
+`FdcVerifierDVN` is validated with `--unsafeAllowRenames`, for one rename:
+`SrcConfig.srcEndpointV2` became `srcDvn`, same slot and type, when the DVN
+moved from proving `PacketSent` to proving its own `JobAssigned` log. The
+validator's `@custom:oz-renamed-from` annotation cannot express it, since solc
+keeps no documentation on struct members. The flag also hides two fields of
+one type swapping names, so only the v1 comparison carries it: candidates are
+compared against v2 without it. Drop it when no chain runs v1 and v1 leaves
+the references.
+
+## build-info-v2
+
+| | |
+|---|---|
+| Source commit | `e4cb559b5a4396a4be2692d71e11c29b7d003a2b` |
+| Snapshot | `deployment/build-info-v2/0e05df3ae30b561c.json` |
+| sha256 | `22367ebbc9e4ad20ec04ca4288ca49e5d387de996cefafcbfcebac67adb497b2` |
+| Compiler | solc 0.8.35, via-ir, optimizer 200 runs, cancun — the `foundry.toml` default profile, which `upgrade_validation` inherits |
+| Toolchain | forge 1.8.3, commit `cae51ad458f6abb64852b7709eb784352429825d` |
+| Build | `pnpm build:upgrade-info`, run on the source commit's tree. Reproducible in the same checkout path: a second build there matches the sha256. Build-info records absolute paths, so a build elsewhere has another digest, with the same executable code and storage layout |
+
+The verifier that proves its own `JobAssigned` log. It keeps v1's storage,
+with `SrcConfig.srcEndpointV2` renamed `srcDvn`, and adds the `endpoint`
+immutable. The fee lib did not change, and its deployments stay on v1. The
+snapshot is larger than v1's because the tree now also holds the mock OFT, its
+script and more test helpers, which the build compiles: `--skip test --skip
+script` leaves out only `*.t.sol` and `*.s.sol` files.
+
+| Implementation | keccak256 of `deployedBytecode` | immutable ranges (offset, length) |
+|---|---|---|
+| `FdcVerifierDVN` | `0x66ac19d9be751c255fc68d0ed45266cf88898f8d18e0056d93c5fa72240efc42` | `endpoint` (3496, 32), (5161, 32); `__self` (5257, 32), (5445, 32) |
+
+### Deployments
+
+Matched by `pnpm verify_dvn <network>`, as for v1 below.
+
+| Chain | Implementation | Address | Matched |
+|---|---|---|---|
+| Coston2 | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 51/51 |
+| Sepolia | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 52/52 |
+| Arbitrum Sepolia | `FdcVerifierDVN` | `0xf386Fc009F24DdaDbB94Db63e200210E9d3aE474` | 2026-11-30, 52/52 |
+
 ## build-info-v1
 
 | | |
@@ -49,11 +100,8 @@ rather than a claim recorded once.
 
 | Chain | Implementation | Address | Matched |
 |---|---|---|---|
-| Coston2 | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 36/36 |
 | Coston2 | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 36/36 |
-| Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-10, 37/37 |
 | Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-10, 37/37 |
-| Arbitrum Sepolia | `FdcVerifierDVN` | `0x2270698292072081dd8b1B6583E504beA5a53C42` | 2026-09-29, 42/42 |
 | Arbitrum Sepolia | `FdcDVNFeeLib` | `0xE6Cddc6C09a0364D5e2c0d39d878578Aa7fB1b8b` | 2026-09-29, 42/42 |
 
 Each implementation carries the same address on all three chains. Only the

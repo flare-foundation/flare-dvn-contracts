@@ -1,6 +1,7 @@
 {
   "relay": "0x5A2Eb0cdB4Aa8253924a488A77EdfD24Bb64407f",
   "receiveUln302": "0xc02Ab410f0734EFa3F14628780e6e695156024C2",
+  "endpointV2": "0x1a44076050125825900e736c501f859c50fE728c",
   "localEid": 30101,
   "owner": "0x3F6d95f82b4642585D27436c4218214C6C2132e8",
   "timelockDurationSeconds": 3600,
@@ -17,7 +18,7 @@
     {
       "srcEid": 30295,
       "fdcSourceId": "0x464c520000000000000000000000000000000000000000000000000000000000",
-      "srcEndpointV2": "0x1a44076050125825900e736c501f859c50fE728c",
+      "srcDvn": "0x6C15C9444fAcBEC835A55131bC68373d88a37e61",
       "requiredConfirmations": 2
     }
   ],

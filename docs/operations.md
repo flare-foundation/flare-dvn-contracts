@@ -114,7 +114,7 @@ these are off-chain obligations, not alerts the contracts can raise:
 | Lever | Who | Effect | Delay |
 |---|---|---|---|
 | `pause()` | any pauser | stops new `verifyPacket` before any destination gas is spent, both send-side entry points (`getFee`, `assignJob`), and the `needsVerification` probe | none |
-| `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all | none |
+| `removeMessageLibs` | owner | those libraries can no longer sell jobs — the whole send side, if you remove them all. Jobs they already logged stay provable: for a compromised library, also `removeSrcConfigs` this chain on every destination, and know that re-adding it re-admits them | none |
 | `removeUnpausers` | owner | a compromised unpauser can no longer undo a pause; restoring one (`addUnpausers`) is timelocked | none |
 | `removeDstConfigs` | owner | that destination stops quoting | none |
 | `removeSrcConfigs` | owner | stops **new** votes from that source | none |
@@ -128,10 +128,12 @@ undo — prefer the reversible lever when both would work, and expect the
 timelock duration to be your recovery time.
 
 **Know the blast radius before pulling a send-side lever.** `SendUlnBase`
-sums DVN fees in a bare loop with no `try`/`catch`, so any revert from
-`getFee` or `assignJob` fails the OApp's entire `quote()` and `send()` —
-not just the portion involving this DVN. That applies to
-`removeMessageLibs` and `removeDstConfigs` alike.
+sums DVN fees in a bare loop with no `try`/`catch`, so a `getFee` revert
+fails the OApp's entire `quote()` and an `assignJob` revert its entire
+`send()` — not just the portion involving this DVN. `removeDstConfigs`
+makes both revert. `removeMessageLibs` makes only `assignJob` revert:
+`getFee` does not check the allowlist, so quotes keep succeeding for sends
+that will revert.
 
 Being listed as an *optional* DVN buys an OApp no insulation from this:
 `optionalDVNThreshold` is consulted at commit time, never at pricing time,
@@ -279,11 +281,123 @@ The procedure, in order:
 4. **Exercise the migration through the timelock's self-call path** on a
    fork before queueing it. An ordinary `onlyOwner` entry point is not a
    valid migration target just because the owner could call it directly.
+   For a verifier upgrade without migration data, `pnpm
+   prepare_dvn_upgrade` does this ([deployment guide](./deployment.md#upgrading-the-verifier)).
 5. **Queue the exact calldata**, wait out the delay, then execute with
    the identical bytes — the queue is keyed by their hash.
 6. **Read back the ERC-1967 implementation slot and the critical
-   configuration** after execution. The upgrade transaction succeeding is
-   not evidence that the migration produced the state you intended.
+   configuration** after execution, with `pnpm verify_dvn <network>`. The
+   upgrade transaction succeeding is not evidence that the migration
+   produced the state you intended.
+
+### When an upgrade changes what `verifyPacket` accepts
+
+Every proxy is both a source and a destination, so upgrading a chain changes
+what it logs and what it accepts at once, and a packet sent under the old
+version can become unprovable. Moving from proving `PacketSent` to proving
+`JobAssigned` is such an upgrade. Anyone can execute a matured timelocked
+call, so queue nothing early, and stop sales before anything else:
+
+1. **Find the OApps the drain will touch**, from both sides: which list
+   this DVN in their send config, which require it only in their receive
+   config, which send a reply from `lzReceive` through it, and which
+   enforce their own message ordering. Steps 4, 5 and 9 depend on the
+   answers.
+2. **Cancel every pending call that could reopen sales or change the
+   verifier mid-migration**: `addMessageLibs`, `upgradeToAndCall`, and any
+   `setSrcConfigs` written for the old version.
+3. **Deploy the worker build for the new version**, but don't switch to it.
+4. **`removeMessageLibs` on every chain.** Immediate; new sends that assign
+   this DVN revert. An OApp that requires it only on the receive side keeps
+   sending, and the new version can't verify what it sends after the
+   upgrade, since no job was logged. Before this step, have each such OApp
+   stop sending, add this DVN to its send config, or drop it from its
+   receive config. One that stops stays stopped after step 9 until its
+   send config assigns this DVN or its receive quorum no longer needs it.
+   `withdrawFee` needs the library allowlisted, so sweep fees before this
+   step or after step 9.
+5. **Drain**: every in-flight packet verified and committed. A committed
+   packet needs no new proof, so its execution can wait, but one its OApp
+   nilified after the cutover could not be re-verified, so execute what
+   can be executed now. An OApp that replies through this DVN cannot
+   execute until sales reopen; its packets wait committed. A packet
+   abandoned instead needs recovery at the Endpoint - `skip` if it was
+   never verified, `clear` with its guid and message once committed - and,
+   for an OApp that enforces its own ordering, at its own counter too, with
+   any value it carries knowingly given up. Acquire and archive the proofs
+   and relay their roots as you go. Reconcile each source chain up to a
+   finalized block after its step 4, and record that block: every legacy
+   packet up to it is committed or deliberately abandoned, as read at a
+   finalized block on its destination. Before queueing step 7, confirm that
+   each receive-only OApp from step 4 has stopped sending or changed its
+   configuration, and keep the legacy `PacketSent` watcher running until
+   step 7 executes: anyone can execute a matured upgrade, so a packet found
+   only then may be too late to drain.
+6. **Freeze the build-info of the exact final build**, recorded in
+   [`deployment/reference-builds.md`](../deployment/reference-builds.md),
+   then deploy the new implementation on every chain with
+   `pnpm deploy_dvn <network> --implementation-only`, each with that
+   chain's `EndpointV2`. The run records an implementation only after
+   checking that its `endpoint()` is the chain's pinned `EndpointV2`; a
+   wrong one is otherwise found only after the upgrade, and costs another.
+7. **Queue and execute `upgradeToAndCall` and the matching `setSrcConfigs`**
+   on every chain. `pnpm prepare_dvn_upgrade <network>` writes the two as
+   the owner's Safe batch and rehearses them on a fork first. With no library
+   allowlisted, their order does not matter.
+8. **Verify each chain, then switch the worker.** Run
+   `VERIFY_SENDS_CLOSED=1 pnpm verify_dvn <network>`, which expects no
+   library allowlisted. It reads the addresses from the record, which
+   step 6 pointed at the new implementation. Start the new watcher from
+   an explicit block at or before the first upgrade, not from the latest
+   one, and stop legacy submissions. Drop pending legacy FDC work only for
+   packets confirmed complete or deliberately abandoned, and keep the guid
+   and message of every packet left waiting committed: executing or
+   clearing it needs both.
+9. **Only then, queue and execute `addMessageLibs`** on every chain,
+   execute the packets that waited on a reply, and run `pnpm verify_dvn`
+   again without `VERIFY_SENDS_CLOSED`.
+
+No pause is needed: with the libraries removed until step 9, nothing can be
+sold under the old version. Validate later upgrades against both references
+while either version is live.
+
+### Upgrading with sends open
+
+Where every OApp that uses a stack is yours, closing sends buys little. What
+it prevents is a packet sent under the old version and not verified before
+its destination upgrades: no new proof can verify it, and its OApp's
+delegate has to `skip` it, giving up what it carried. Holding your own sends
+for the window, and checking that nothing is in flight, prevents that as
+well.
+
+On each chain the owner queues the upgrade and, from the first version, the
+rewritten sources, in the one batch `pnpm prepare_dvn_upgrade <network>`
+writes. Once the timelock has passed, execute every chain's calls back to
+back, the upgrade first, then run `pnpm verify_dvn <network>`.
+
+Anyone can execute a matured call, so a chain can pass through a state in
+between:
+
+- **Sources rewritten, not yet upgraded.** The first version compares
+  `PacketSent`'s emitter, the Endpoint, with this DVN, and rejects every
+  proof on those routes until the upgrade executes.
+- **Upgraded, sources not yet rewritten.** The new version compares
+  `JobAssigned`'s emitter with the source's Endpoint, and rejects every proof
+  on those routes until the sources are rewritten.
+- **Across chains.** A source still on the first version logs no
+  `JobAssigned`, so an upgraded destination cannot verify what it sends. An
+  upgraded source still emits `PacketSent`, which a destination not yet
+  upgraded verifies as before.
+
+To finish a partly executed upgrade, read the implementation slot, each
+source's `srcDvn` and `getExecuteTimelockedCallTimestamp` for each queued
+call, then execute only what is missing. Change no source between preparing
+the batch and executing it, since the batch writes back the rows it read. If
+one has to change, cancel the queued `setSrcConfigs` with
+`cancelTimelockedCall`. Before the upgrade has executed, cancel it too and
+prepare again. After, `prepare_dvn_upgrade` refuses the implementation the
+proxy already runs, so queue the corrected `setSrcConfigs` alone, execute it
+once the timelock has passed, and run `pnpm verify_dvn <network>`.
 
 
 ## Withdrawing fees
@@ -397,10 +511,10 @@ does not, the route is gone regardless of what we deploy.
 
 - A destination needs `fixedUsd` and an explicit `minFeeWei` (zero is a
   valid, deliberate choice) before it can be quoted.
-- A source needs its FDC source id, the expected source `EndpointV2`, and
-  a confirmations floor — and `setSrcConfigs` is timelocked, because
-  admitting a new packet origin expands trust. It is an upsert, so
-  correcting a live source's floor, source id or endpoint is one queued
+- A source needs its FDC source id, this DVN's proxy on that chain
+  (`srcDvn`), and a confirmations floor — and `setSrcConfigs` is
+  timelocked, because admitting a new packet origin expands trust. It is an
+  upsert, so correcting a live source's floor, source id or `srcDvn` is one queued
   call rather than a remove-then-add that would leave the source verifying
   nothing for the length of the delay.
 - Both setters take arrays, so onboarding a whole mesh is **one** queued

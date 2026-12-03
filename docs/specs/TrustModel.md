@@ -141,9 +141,12 @@ depends on the Relay's role:
 the DVN on that Relay's fee-exemption allowlist before it verifies there,
 and to keep it there for as long as it does.** Free verification by this DVN
 is a deliberate decision, not an accident of how a Relay happens to be
-configured. The exemption is accordingly a deployment precondition rather
-than a nicety: it is asserted against the DVN's own address before a
-deployment is recorded, and it stays set from then on.
+configured. Anyone may call `verifyPacket`, so the exemption serves every
+caller; `verifyPacket` checks the claimed job before asking the Relay, so
+the only proofs checked for free claim one of this DVN's jobs. The
+exemption is accordingly a deployment precondition rather than a nicety: it
+is asserted against the DVN's own address before a deployment is recorded,
+and it stays set from then on.
 [Deployment](../deployment.md) covers that check; [the operator
 runbook](../operations.md) covers the one case that needs it set again, a
 replacement mirror Relay. Paid Relay verification is not planned: the
@@ -173,7 +176,9 @@ also required, but equally an optional-only configuration
 with threshold 1, or one where this DVN appears in both sets and the
 remaining quorum is still satisfiable without anyone else. The failures:
 a dishonest voter quorum, a compromised or upgraded `Relay`, a
-compromised `setSrcConfigs`, or a malicious upgrade of the verifier.
+compromised `setSrcConfigs`, or a malicious upgrade or allowlist entry on
+the verifier - on the destination chain, or on the packet's source chain,
+whose instance logs the job.
 
 Adding a second DVN removes that concentration only if the effective
 quorum actually requires the second vote. Whether the concentration is
@@ -183,56 +188,66 @@ knowingly, not by default.
 
 ## What the contract does not trust
 
-The contract never trusts data decoded off-chain. It re-derives the
-packet header and payload hash from the FDC-attested event, so a faulty
-off-chain decode can only cause a revert, never a false verification. The
+The contract never trusts data decoded off-chain. It reads the packet
+header and payload hash from the FDC-attested `JobAssigned` event, so a
+faulty off-chain decode can only cause a revert, never a false
+verification. The
 worker is a courier, not a trusted party — and `verifyPacket` is
 permissionless, so anyone holding a valid proof can submit it.
 
 One consequence is worth stating plainly: a vote lands at whatever depth the
 submitted proof carries, bounded below only by this DVN's per-source floor
 and, at commit, by the receiver's own `confirmations`. The send-side
-`confirmations` an OApp pays for is not among them — it is source-chain
-calldata, absent from the attested log, so no destination-chain check can
-reach it. It binds the worker as a service commitment; the chain enforces the
-other two. See [the integration guide](./Integration.md).
+`confirmations` an OApp pays for is not among them. `JobAssigned` logs it for
+the worker, but `verifyPacket` deliberately does not enforce it: the logged
+value is fixed at send, so one set too high would strand packets already sent
+even after the OApp lowered it. It binds the worker as a service commitment;
+the chain enforces the other two. See [the integration guide](./Integration.md).
 
-## Accepted risk: the source send library defines a packet's `sender`
+## What a logged job stands for
 
-`EndpointV2` emits `PacketSent(encodedPayload, options, sendLibrary)`
-with `encodedPayload` taken verbatim from whichever send library the
-*sending* application is configured to use; the Endpoint does not check
-that those bytes match the packet it asked the library to build. A
-library registered on that Endpoint can therefore emit a header naming
-any `sender` — including another OApp's trusted peer — for a message that
-OApp never sent. The log is genuine, FDC attests it honestly, and this
-verifier votes for it. A victim OApp cannot prevent this by
-configuration, because the attacker routes through their own application
-and their own library.
+The DVN proves its own `JobAssigned` log, not the Endpoint's `PacketSent`.
+A source instance logs a job only inside the Endpoint send it describes:
+`assignJob` asks the chain's `EndpointV2` for the send in progress and
+requires the caller to be on its allowlist and to be the library the sending
+OApp has selected for that destination, and the job's sender, destination,
+header version and source chain to match. `SendUln302` assigns jobs only
+from its endpoint-only `send`, passing the header and payload hash of the
+packet whose bytes the Endpoint then emits in `PacketSent`. Both logs are
+written inside the same send, so a send that reverts leaves neither, and
+`verifyPacket` accepts only a transaction FDC reports as successful.
 
-The precondition is not attacker-controlled: LayerZero's Endpoint owner
-must register a malicious library, or an already-registered one must be
-compromised.
+A verified job therefore stands for a real send by the OApp it names: the
+Endpoint vouches for the sender and the destination, and the selected
+library - the one the Endpoint's own log already trusts to build the packet
+- vouches for the nonce, the receiver and the payload hash. Two
+consequences:
 
-**This is accepted rather than fixed.** An Endpoint-owner compromise
-opens cheaper doors than this one — swapping a destination's default
-receive library bypasses DVNs entirely for OApps on default configs — and
-the available mitigation carries a liveness risk likelier than the attack
-it prevents. That mitigation, for the record: the third event field is
-written by the Endpoint rather than by the library, so the expected
-library address could be pinned per source chain and checked during
-verification. It is address pinning rather than a complete fix — it
-blocks a *different* registered library, but not compromise or upgrade of
-the pinned library itself. Its costs are that a stale pin after a
-LayerZero library migration takes that route down for the length of the
-governance timelock, and that OApps using a non-default send library
-would stop verifying.
-
-For context, LayerZero's own reference DVN performs no on-chain source
-verification at all — its `execute()` checks a signer quorum over
-arbitrary calldata — so it could not make this check even in principle.
-That is an observation about that one implementation; we have not surveyed
-what every DVN in the ecosystem does.
+- **No library can name a `sender` other than the OApp sending.** Any
+  library registered on an Endpoint can build a packet naming any
+  `sender`, including another OApp's trusted peer, but this DVN logs a job
+  only for the OApp actually sending, through the library it selected, and
+  only from a library on its allowlist, which is timelocked to extend. What
+  remains is a selected library that is compromised or upgraded, forging
+  the packets of the OApps that use it. The selection is read when
+  `assignJob` runs, not when the send began: an OApp that changes it
+  during its own send, from a refund callback say, can have another
+  allowlisted library log a further job, but only for that send's sender
+  and destination - its own packets, which it controls through its
+  selection anyway. A change made earlier in the send, before this DVN is
+  assigned (the library calls the executor first), fails the library
+  already building the packet, and that send reverts: an OApp changes its
+  library between sends.
+  Removing a library stops new jobs but revokes none already logged: they
+  stay provable, so containing a compromised library also takes
+  `removeSrcConfigs` for its chain on every destination. That is
+  containment, not revocation: re-adding the source re-admits every such
+  job that can still be proven.
+- **Every source instance is part of the trust surface.** Destinations
+  vote for whatever a source instance logs, so a malicious upgrade or
+  allowlist entry on one chain forges packets from that chain into every
+  destination. Each chain's governance answers for the packets it sends as
+  well as those it receives.
 
 ## Upgradeability is part of the trust model
 
@@ -246,7 +261,7 @@ decisive event, not the delay that precedes it.
 Both of this repo's contracts are UUPS implementations behind ERC-1967
 proxies — the proxy is the stable address. Verification authenticity
 therefore trusts the dependencies above **and** governance's ability to
-replace the verifier logic — bounded to a governance-only, publicly
+replace the verifier logic, on the destination and on every source chain — bounded to a governance-only, publicly
 visible upgrade, delayed whenever a nonzero timelock duration is
 configured. With a zero duration, an upgrade executes immediately.
 
@@ -294,7 +309,8 @@ sales together on the instance it is called on.
 | `Relay` initialization, mirror mode | correct genesis policy, source chain id, schedule, window | redeploy, reconfigure |
 | Signing-policy setter, home mode | installs well-formed policies | none on-chain |
 | Root relayer, mirror mode | keeps relaying — **liveness only** | anyone may relay |
-| LayerZero `EndpointV2` and its owner | libraries registered honestly | see accepted risk above |
+| `EndpointV2` on each source chain | reports the send in progress and each OApp's selected send library | none on-chain |
+| The selected, allowlisted send library on each source chain (`SendUln302`) | the true nonce, receiver and payload hash of the send in progress | `removeMessageLibs` stops new jobs; jobs already logged stay provable while any destination accepts that chain - including after it is re-added - and votes already stored stand |
 | LayerZero `PriceFeed` — approved updaters | pushed prices are sane | `setPriceFeed`, timelocked |
 | LayerZero `PriceFeed` — owner and upgrade authority | denominator, fee model, compression and updater membership are honest — and the prices too, since the owner always passes the updater check, whether or not the mapping lists it | `setPriceFeed`, timelocked |
 | Predecessor `Relay` chain, where one exists | each link's code is the reviewed one, and any upgrade authority is honest | none on-chain; verify at onboarding |

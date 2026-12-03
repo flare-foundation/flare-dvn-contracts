@@ -41,7 +41,7 @@ contract SequentialStorageLayoutTest is Test {
     address private constant MESSAGE_LIB = address(0x11B5);
     uint32 private constant SRC_EID = 0x0000A1CE;
     bytes32 private constant FDC_SOURCE_ID = bytes32("testSRC");
-    address private constant SRC_ENDPOINT = address(0xE7D0);
+    address private constant SRC_DVN = address(0xE7D0);
     uint16 private constant REQ_CONFS = 7;
 
     function testFeeLibSequentialLayout() public {
@@ -111,7 +111,8 @@ contract SequentialStorageLayoutTest is Test {
         FdcVerifierDVN dvn = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
+                    // Immutable, so outside the layout under test.
+                    address(new FdcVerifierDVN(address(0xE1D))),
                     RELAY,
                     RECEIVE_ULN,
                     LOCAL_EID,
@@ -129,7 +130,7 @@ contract SequentialStorageLayoutTest is Test {
             _srcConfigs(
                 IFdcVerifierDVN.SrcConfig({
                     fdcSourceId: FDC_SOURCE_ID,
-                    srcEndpointV2: SRC_ENDPOINT,
+                    srcDvn: SRC_DVN,
                     requiredConfirmations: REQ_CONFS
                 })
             )
@@ -152,12 +153,12 @@ contract SequentialStorageLayoutTest is Test {
             uint256(FDC_SOURCE_ID),
             "srcConfigs[SRC_EID].fdcSourceId: derived from slot 2"
         );
-        // The struct's second word packs the endpoint and the confirmations.
+        // The struct's second word packs srcDvn and the confirmations.
         uint256 srcConfigWord1 = _load(proxy, srcConfigSlot + 1);
         assertEq(
             _field(srcConfigWord1, 0, 20),
-            uint256(uint160(SRC_ENDPOINT)),
-            "srcConfigs[SRC_EID].srcEndpointV2: word 1 offset 0"
+            uint256(uint160(SRC_DVN)),
+            "srcConfigs[SRC_EID].srcDvn: word 1 offset 0"
         );
         assertEq(_field(srcConfigWord1, 20, 2), REQ_CONFS, "requiredConfirmations: word 1 offset 20");
 

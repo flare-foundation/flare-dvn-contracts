@@ -20,7 +20,8 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
      *         `setReceiveUln302`'s; relay and local eid have no setters.
      * @param _relay The Relay holding the FDC Merkle root on this chain.
      * @param _receiveUln302 The LayerZero `ReceiveUln302` to forward votes to.
-     * @param _localEid This chain's LayerZero endpoint id (expected packet dst).
+     * @param _localEid This chain's LayerZero endpoint id: the destination of
+     *        every packet it verifies and the source of every job it logs.
      * @param _initialOwner The initial owner (governance; deployer during setup).
      * @param _feeLib The pricing fee lib (`setFeeLib` afterwards). Must be
      *        nonzero, so every proxy is born with a pricing hook configured.
@@ -42,7 +43,7 @@ interface IIFdcVerifierDVN is IFdcVerifierDVN {
     /**
      * @notice Sets (or updates) the verification config of one or more source
      *         chains. An upsert, so a source's confirmations floor, FDC source
-     *         id or expected endpoint can be corrected in place, without the
+     *         id or source DVN can be corrected in place, without the
      *         verification gap a remove-then-add would open. All-or-nothing:
      *         one bad entry reverts the batch, and a repeated eid within one
      *         batch leaves the last entry in force.

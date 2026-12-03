@@ -17,9 +17,9 @@ to the trust model (see Trust model). Flare-family chains can themselves be
 LayerZero endpoints.
 
 `FdcVerifierDVN` is one UUPS proxy per stack: a chain's production stack, and
-its staging stack where one is deployed. Its receive side authenticates
-source `PacketSent` logs through FDC and records this DVN's vote in
-`ReceiveUln302`; a later successful `commitVerification` passes the packet to
+its staging stack where one is deployed. Its receive side authenticates,
+through FDC, the `JobAssigned` log its source-chain instance writes in
+`assignJob`, and records this DVN's vote in `ReceiveUln302`; a later successful `commitVerification` passes the packet to
 EndpointV2. Its send side implements `ILayerZeroDVN` (`getFee` permissionless;
 `assignJob` callable only by allowlisted message libraries, and both reject
 non-empty per-DVN options) with a replaceable but never-clearable fee lib,
@@ -37,7 +37,7 @@ this one (`deployment/`).
 
 ## Tech Stack
 
-- Solidity `^0.8.27`, compiled with solc 0.8.35
+- Solidity `^0.8.35`, compiled with solc 0.8.35
 - Foundry (`forge`) for build, test, and coverage
 - Soldeer for Solidity dependency management
 - TypeScript for deployment helpers, run directly through `tsx`
@@ -117,12 +117,14 @@ pnpm audit:deps          # no high or critical advisory left unaccepted
 ```bash
 pnpm deploy_dvn <network>     # coston2 | sepolia | arbitrum-sepolia | flare | ethereum | local
 pnpm deploy_dvn <chain>-staging   # that chain's staging stack
+pnpm deploy_dvn <network> --implementation-only   # a new verifier implementation
+pnpm prepare_dvn_upgrade <network>                # the owner's upgrade batch, rehearsed on a fork
 ```
 
 The [deployment guide](docs/deployment.md) is the reference: what a run does,
 the config schema, everything the run refuses and warns on, the two
 meshes and their pins, the staging stack beside production on each chain,
-post-broadcast verification, recovery from an
+post-broadcast verification, upgrading the verifier, recovery from an
 interrupted run, `Relay` onboarding, and the order production activation has
 to happen in. Read it before changing `DeployDvnStack` or the wrapper.
 
@@ -170,32 +172,37 @@ through the interface, e.g. `IFdcVerifierDVN.WrongSourceId.selector`.
 
 `verifyPacket(IEVMTransaction.Proof)` performs, in order:
 
-1. Calls `relay.verify` with **no value**. `verifyPacket` is non-payable and
-   computes no fee: every supported deployment charges this DVN nothing for
-   protocol 200 — a mirror because it exempts this DVN, a home Relay because
-   its fee is zero by construction and cannot be set. The fail-closed case
-   is a mirror whose exemption lapses while its fee is nonzero: the Relay
-   rejects the zero-value call rather than being paid. Paying Relay fees
-   would first require a separately audited DVN upgrade. See
-   [deployment](docs/deployment.md) for the check that enforces the
-   exemption.
-2. Verifies the FDC attestation leaf against the `Relay` Merkle root
-   (`relay.verify`). Authenticity follows the configured Relay: native Flare
-   consensus, or the mirror trust described in the trust model.
-3. Validates the attested response shape: attestation type is `EVMTransaction`,
+1. Validates the attested response shape: attestation type is `EVMTransaction`,
    `listEvents` is set, exactly one requested and one returned log with
    matching index, transaction status is success, and the log is not removed.
-4. Confirms the single event is `PacketSent`.
-5. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
+2. Confirms the single event is `JobAssigned` and reads the packet header
+   (exactly 81 bytes) and payload hash from it. The log holds only those and
+   the job's confirmations, which `verifyPacket` does not read, so the
+   proof's size does not depend on the message or the options.
+3. Reads the packet header through LayerZero's own `PacketV1Codec`, straight
    from calldata, and checks the packet version and that the destination EID is
    this chain (`localEid`). Using their library rather than replicating the
    offsets keeps one definition of the wire format — the same one
    `ReceiveUln302` parses the header with.
-6. Loads the `SrcConfig` for the header's source EID (must be configured)
+4. Loads the `SrcConfig` for the header's source EID (must be configured)
    and checks the attestation source id, that the requested confirmations meet
-   the config's floor (stronger proofs are accepted), and the `PacketSent`
-   emitter.
-7. Requires the submission to create or **strengthen** this DVN's live ULN vote
+   the config's floor (stronger proofs are accepted), and that the emitter is
+   this DVN's proxy on that chain (`srcDvn`).
+5. Verifies the FDC attestation leaf against the `Relay` Merkle root
+   (`relay.verify`), only now, so a mirror's fee exemption checks only
+   responses claiming one of this DVN's jobs; the Relay decides whether the
+   claim is genuine. Authenticity follows the configured Relay: native
+   Flare consensus, or the mirror trust described in the trust model. The
+   call carries **no value**. `verifyPacket` is non-payable
+   and computes no fee: every supported deployment charges this DVN nothing
+   for protocol 200 — a mirror because it exempts this DVN, a home Relay
+   because its fee is zero by construction and cannot be set. The
+   fail-closed case is a mirror whose exemption lapses while its fee is
+   nonzero: the Relay rejects the zero-value call rather than being paid.
+   Paying Relay fees would first require a separately audited DVN upgrade.
+   See [deployment](docs/deployment.md) for the check that enforces the
+   exemption.
+6. Requires the submission to create or **strengthen** this DVN's live ULN vote
    (no-downgrade guard; a redundant submission reverts with `AlreadyVerified`
    atomically — the gas is still spent), then calls
    `ReceiveUln302.verify(packetHeader, payloadHash, provenConfirmations)` —
@@ -209,7 +216,15 @@ The DVN moves no value at any point and needs no payable `receive` or
 `SendUln302` calls `getFee`/`assignJob` on every DVN in an OApp's send config
 during `quote()`/`send()`. `assignJob` is restricted to allowlisted message
 libraries (set at initialization, then `addMessageLibs`/`removeMessageLibs`);
-`getFee` is permissionless. Both reject non-empty per-DVN options. Fees a
+`getFee` is permissionless. Both reject non-empty per-DVN options.
+`assignJob` logs `JobAssigned(packetHeader, payloadHash, confirmations)` from what the
+library passes, and that log is what the destination proves. It does so only
+inside the Endpoint send it describes: the implementation holds the chain's
+`EndpointV2` (an immutable set by its constructor), asks it for the send in
+progress, and requires the caller to be the sending OApp's selected library
+and the job's sender, destination, header version and source chain to
+match. The Endpoint vouches for sender and destination; the library is
+trusted only for nonce, receiver and payload hash. Fees a
 library accrues are collected with `withdrawFee(lib, to, amount)`.
 
 **[The fee model](docs/specs/FeeModel.md) is the reference** for the quote
@@ -245,8 +260,9 @@ What constrains changes here:
   gas, which it prices from the paired size input.
   `testWorstCaseVerifyGasFitsTheConfiguredBudget` and
   `testWorstCaseProofFitsTheCallDataBudget` assert both budgets at the
-  declared packet ceiling against `FaithfulRelay`, which does the production
-  Merkle walk and exemption-aware fee read.
+  deepest supported Merkle proof - the one thing in a proof that varies -
+  against `FaithfulRelay`, which does the production Merkle walk and
+  exemption-aware fee read.
 
 The confirmation ceiling and the options ban are enforced **twice**, once in
 the DVN and once in the fee lib, and the duplication is deliberate. Both are
@@ -294,8 +310,7 @@ What matters when changing the code:
   verifying, and neither quotes nor advertises a route it cannot serve. For
   a price while paused, read the fee lib directly.
 - Every proxy initializes with duration zero; production must set one
-  explicitly. The deployed testnet configs use zero, so upgrades there
-  execute immediately.
+  explicitly. The deployed testnet and staging configs use one hour.
 
 ### Incident response
 
@@ -322,28 +337,31 @@ Two consequences matter when changing code rather than operating it:
 **[The trust model](docs/specs/TrustModel.md) is the canonical treatment** —
 the signing-policy voter set that authenticates roots, home versus mirror
 mode and what each adds, the per-chain Relay upgrade owner as the strongest
-role in the model, the accepted risk that a packet's `sender` is only as
-honest as the source send library, and why this repo's own upgradeability is
-part of the trust surface.
+role in the model, why a logged job stands for a real send only as far as
+the allowlisted source send library is honest, and why this repo's own
+upgradeability - on the source chain as well as the destination - is part of
+the trust surface.
 
 Two things follow for changes made here:
 
 - **An OApp whose effective receive quorum can be satisfied by this DVN's
   vote alone makes us a single point of failure.** Any forged verification —
   a dishonest voter majority, a compromised mirror `Relay`, a compromised
-  `setSrcConfigs`, or a malicious upgrade — then commits arbitrary inbound
-  packets for it. State that consequence to integrators; do not prescribe
+  `setSrcConfigs`, or a malicious upgrade or allowlist entry on the
+  destination or on the packet's source chain — then commits arbitrary
+  inbound packets for it. State that consequence to integrators; do not prescribe
   their config.
 - **The upgrade delay is not a veto.** It lives in the mutable
   implementation, so an upgrade that already passed the timelock could ship
   one without it. That grants no new power — an implementation able to do
   that could already forge verification — but the first malicious upgrade is
   the decisive event either way, not the delay.
-- **The send-library pin stays available.** The mitigation the trust model
-  records for the `sender` risk — pinning the expected library per source and
-  checking it during verification — is a few lines, and appending to a
-  mapping-value struct is layout-safe, so there is no deploy deadline on the
-  decision.
+- **The message-library allowlist is authenticity-critical.** A library on
+  a source instance's allowlist can make it log a job with any nonce,
+  receiver and payload hash for the sends it is selected for, and every
+  destination votes for what it logs. `addMessageLibs` is a trust extension,
+  not only a fee setting, which is why it is timelocked - and removing a
+  library revokes none of the jobs it already logged.
 
 ### Duplicate handling
 
@@ -373,9 +391,11 @@ authoritative for the exact symbols used.
 - `flare-periphery` — FDC and Relay interfaces
 - `@layerzerolabs-lz-evm-messagelib-v2` — DVN/ULN interfaces, the PriceFeed
   interface, and ULN config types (integration tests compile the real
-  `ReceiveUln302`)
-- `@layerzerolabs-lz-evm-protocol-v2` — `ISendLib` and the EndpointV2 machinery
-  exercised by integration tests
+  `ReceiveUln302`, and deploy `SendUln302` from the package's compiled
+  artifact, since its source needs `solidity-bytes-utils`)
+- `@layerzerolabs-lz-evm-protocol-v2` — `ILayerZeroEndpointV2`, which
+  `assignJob` reads on every job, `ISendLib`, `PacketV1Codec`, and the
+  EndpointV2 machinery exercised by integration tests
 - `@openzeppelin-contracts` / `@openzeppelin-contracts-upgradeable` —
   upgradeable ownership, ERC1967/UUPS proxies, `Math`, `EnumerableSet`
 - `forge-std` — Foundry test utilities

@@ -40,14 +40,15 @@ per-chain upgrade owner can replace the verifying code outright.
 
 | Contract | Role |
 | --- | --- |
-| `FdcVerifierDVN.sol` | One live instance per stack (production, and staging where deployed), as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of source `PacketSent` logs from any configured source chain, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN. |
+| `FdcVerifierDVN.sol` | One live instance per stack (production, and staging where deployed), as a UUPS-upgradeable implementation. **Receive side:** verifies FDC `EVMTransaction` proofs of the `JobAssigned` logs its instances on configured source chains write, then calls `ReceiveUln302.verify(header, payloadHash, confirmations)`. **Send side:** implements `ILayerZeroDVN` (`getFee`/`assignJob`) so the same address can be an OApp's send-config DVN; `assignJob` logs each job as `JobAssigned`. |
 | `FdcVerifierDVNProxy.sol` | The `ERC1967` proxy that fronts the verifier — the stable address OApps configure; upgrades go through the verifier's owner-timelock `upgradeToAndCall` path. |
 | `FdcDVNFeeLib.sol` | Send-side pricing hook (one instance per stack), set on the DVN via `setFeeLib`. |
 | `FdcDVNFeeLibProxy.sol` | The `ERC1967` proxy that fronts the fee lib. |
 
 `FdcVerifierDVN`'s receive side answers one question: *does this FDC proof prove
-that this exact LayerZero packet was emitted by a configured source chain's
-Endpoint, to this chain, with at least that source's required confirmations?*
+that a configured source chain's instance of this DVN was assigned this exact
+LayerZero packet, inside the Endpoint send that emitted it, to this chain,
+with at least that source's required confirmations?*
 Source chains are configured per LayerZero endpoint id, so one contract per
 destination chain covers all inbound pathways. The off-chain attestation, the
 relayer, and message delivery live in other repositories.

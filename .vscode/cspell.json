@@ -57,6 +57,7 @@
     "gasleft",
     "getsourcecode",
     "gwei",
+    "IERC",
     "IEVM",
     "Immunefi",
     "inheritdoc",

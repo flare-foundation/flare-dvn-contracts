@@ -5,7 +5,8 @@ import { chainOf } from "./network-name.js";
 const outputPath = "forge-deploy-output.txt";
 const output = fs.readFileSync(outputPath, "utf8");
 
-const lines = output.split("\n");
+// CRLF too, so it reads the same rows verify-deployment.ts checked.
+const lines = output.split(/\r?\n/);
 type ContractInfo = {
   name: string;
   contractName: string;

@@ -13,8 +13,18 @@ libs = [
 ]
 fs_permissions = [
     { access = "read", path = "deployment/chain-config/" },
+    # prepareUpgrade reads the deployed addresses and writes the Safe batch.
+    { access = "read", path = "deployment/deploys/" },
+    { access = "read-write", path = "deployment/upgrades/" },
+    # The frozen v1 build, for the test that upgrades its bytecode.
+    { access = "read", path = "deployment/build-info-v1/" },
+    # SendUln302's shipped artifact; its source does not compile here.
+    { access = "read", path = "dependencies/@layerzerolabs-lz-evm-messagelib-v2-3.0.159/artifacts/contracts/uln/uln302/SendUln302.sol/" },
 ]
 via_ir = true
+# Each top-level test call is its own transaction; the gas budget tests
+# subtract calldata gas from that transaction's total.
+isolate = true
 
 # Isolated build for the upgrade-safety validator: emits full build-info and
 # per-contract storage layout into dedicated dirs so it never disturbs the main

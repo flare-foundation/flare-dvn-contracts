@@ -7,6 +7,8 @@ broadcast/
 dependencies/
 forge-deploy-output.txt
 deployment/deploys/local.json
+# Safe batches are signing input; the executed Safe transaction is the record.
+deployment/upgrades/
 
 # coverage
 coverage/

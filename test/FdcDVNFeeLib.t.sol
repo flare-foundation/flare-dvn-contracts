@@ -739,7 +739,8 @@ contract FdcDVNFeeLibTest is Test {
         FdcVerifierDVN dvn = FdcVerifierDVN(
             address(
                 new FdcVerifierDVNProxy(
-                    address(new FdcVerifierDVN()),
+                    // getFee never asks the Endpoint.
+                    address(new FdcVerifierDVN(address(0xE1D))),
                     address(new MockRelay()),
                     address(new MockReceiveUln302()),
                     40294,

@@ -1,9 +1,10 @@
 # Flare FDC DVN
 
 Specification documents for the LayerZero V2 DVN in this repository: a
-verifier that proves a source-chain `PacketSent` event using a Flare Data
-Connector (FDC) attestation, and forwards the resulting vote to
-`ReceiveUln302` on the destination chain.
+verifier that proves, using a Flare Data Connector (FDC) attestation, the
+job its own source-chain instance logged when the send library assigned
+it, and forwards the resulting vote to `ReceiveUln302` on the destination
+chain.
 
 These docs describe protocol-level behavior and the contracts that
 implement it. Where a doc cites a contract, the link goes to the actual
@@ -11,19 +12,19 @@ implement it. Where a doc cites a contract, the link goes to the actual
 addresses and per-chain configuration values are deliberately not restated
 here; they live in `deployment/chain-config/*.json`, in
 `deployment/deploys/*.json`, and in the contracts' own getters. Protocol
-constants that an integrator has to reason about — the FDC protocol id, the
-65,535 confirmation ceiling, the 113-byte packet overhead — are stated where
-they matter.
+constants that an integrator has to reason about — the FDC protocol id and
+the 65,535 confirmation ceiling — are stated where they matter.
 
 ## What it is, in one paragraph
 
 The usual DVN shape is a signature relay: an off-chain quorum watches the
 source chain and signs an attestation, and the on-chain contract checks
 those signatures — that is what LayerZero's own reference DVN does. This
-one instead re-derives the packet **on-chain** from an FDC attestation of
-the source transaction, so verification reduces to Flare's signing-policy
+one instead proves the job **on-chain** from an FDC attestation of the
+source transaction, so verification reduces to Flare's signing-policy
 voter set rather than to a DVN operator's own signers, conditional on the
-`Relay` it reads (see [the trust model](./TrustModel.md)). The trade is
+`Relay` it reads and on its own instance on the source chain (see [the
+trust model](./TrustModel.md)). The trade is
 that it inherits FDC's coverage and cadence, and that chains other than
 the FDC home need a mirror `Relay` to verify roots against.
 
@@ -56,9 +57,9 @@ monitoring, incident levers, upgrades and `Relay` migrations.
 | `EndpointV2` | LayerZero entry point; emits `PacketSent`, delivers `lzReceive` | every chain |
 | `SendUln302` | send library: prices and accrues worker fees | source |
 | `ReceiveUln302` | receive library: tallies DVN votes, commits | destination |
-| **`FdcVerifierDVN`** | quotes and sells jobs on the send side; verifies on the receive side | every chain |
+| **`FdcVerifierDVN`** | quotes and sells jobs on the send side, logging each as `JobAssigned`; verifies on the receive side | every chain |
 | Executor | calls `lzReceive` to deliver a committed packet | destination |
-| DVN worker | watches `PacketSent`, buys an FDC proof, calls `verifyPacket` | off-chain |
+| DVN worker | watches `JobAssigned`, buys an FDC proof of it, calls `verifyPacket` | off-chain |
 | FDC and `Relay` | Flare attestation and its Merkle root, canonical or mirrored | Flare, destination |
 
 One asymmetry shapes the whole design: **the DVN is paid on the source
